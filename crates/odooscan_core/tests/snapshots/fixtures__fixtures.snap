@@ -566,12 +566,15 @@ custom/encoded_lost/data/refs.xml:14:5: OD202 model 'encoded.visit' comes from m
 custom/encoded_lost/models/ledger.py:19:18: OD203 'x_lost': encoded.ledger has no field 'x_lost'
 custom/encoded_lost/models/ledger.py:29:18: OD203 'x_lost': res.partner has no field 'x_lost'
 custom/encoded_lost/security/ir.model.access.csv:2:18: OD000 the file is not UTF-8
+custom/encoded_lost17/data/legacy.xml:3:31: OD000 the file is not UTF-8, and its declaration names no other encoding
+custom/encoded_lost17_side/views/note.xml:7:47: OD317 invisible reads field 'state', which the view does not show
+custom/encoded_lost17_side/views/note.xml:8:46: OD316 readonly names 'no_note_flag': lost17.note has no field 'no_note_flag'
 custom/encoded_lost_code/models/ledger.py:8:15: OD212 Monetary field 'balance' has no currency: encoded.ledger has no currency_id, and the field names no currency_field
 custom/encoded_lost_code/models/ledger.py:12:24: OD211 no parent class of encoded.ledger defines 'action_settle', so this super() call fails
 custom/encoded_lost_code/models/ledger.py:15:39: OD224 t.no_such_column: encoded_ledger has no such column, since encoded.ledger has no field no_such_column; name the column of a stored field of encoded.ledger
 custom/encoded_lost_code/models/ledger.py:28:14: OD203 'x_lost': encoded.note has no field 'x_lost'
-custom/encoded_lost_code/models/ledger.py:34:30: OD210 'no_note_search': encoded.note has no field 'no_note_search'
-custom/encoded_lost_code/models/ledger.py:36:18: OD203 'x_lost': encoded.note has no field 'x_lost'
+custom/encoded_lost_code/models/ledger.py:35:30: OD210 'no_note_search': encoded.note has no field 'no_note_search'
+custom/encoded_lost_code/models/ledger.py:37:18: OD203 'x_lost': encoded.note has no field 'x_lost'
 custom/encoded_lost_code/static/src/ledger_form.js:9:22: OD602 neither LedgerForm nor its parents have 'discard', so super.discard() fails
 custom/encoded_lost_code/static/src/ledger_form.js:14:24: OD605 no indexed bundle defines template 'encoded_lost_code.Gone'
 custom/encoded_lost_code/static/src/ledger_form.js:17:48: OD604 model 'encoded.ledger' has no method 'action_gone'
@@ -582,7 +585,10 @@ custom/encoded_lost_code/views/ledger.xml:27:34: OD320 encoded.ledger has no met
 custom/encoded_lost_code/views/note.xml:22:49: OD312 encoded.ledger has no method 'action_nope'
 custom/encoded_lost_code/views/note.xml:23:49: OD313 method '_nope' of encoded.ledger is private, so Odoo refuses to call it from a button
 custom/encoded_lost_code/views/note.xml:31:33: OD318 encoded.note has no field activity_ids, which the activity view searches; inherit mail.activity.mixin
+custom/encoded_lost_code/views/note.xml:31:33: OD318 encoded.note has no primary gantt view, and nothing generates one
 custom/encoded_lost_code/views/note.xml:35:36: OD210 'no_note_rule': encoded.note has no field 'no_note_rule'
+custom/encoded_lost_code/views/note.xml:51:5: OD324 encoded.note.title is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/encoded_lost_code/views/note.xml:54:9: OD309 encoded.note has no field 'no_note_value'
 custom/encoded_lost_csv/security/ir.model.access.csv:2:16: OD000 the file is not UTF-8
 custom/encoded_lost_partners/data/res.partner.csv:2:17: OD000 the file is not UTF-8
 custom/encoded_lost_side/data/refs.xml:9:38: OD321 'encoded_lost.ledger_blank' is a record of encoded.ledger, but res.partner.parent_id takes res.partner

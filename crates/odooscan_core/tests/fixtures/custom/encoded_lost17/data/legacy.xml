@@ -1,0 +1,5 @@
+<odoo>
+    <record id="legacy_ledger" model="lost17.ledger">
+        <field name="code">café</field>
+    </record>
+</odoo>
