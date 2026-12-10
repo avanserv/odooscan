@@ -1,0 +1,146 @@
+<odoo>
+    <template id="qweb_model_page">
+        <div class="qweb-model-page"/>
+    </template>
+
+    <record id="view_qweb_ghost" model="ir.ui.view">
+        <field name="name">ghost.page.qweb</field>
+        <field name="type">qweb</field>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <t t-name="view_qweb_model.ghost">
+                <div/>
+            </t>
+        </field>
+    </record>
+
+    <record id="view_qweb_project" model="ir.ui.view">
+        <field name="name">project.project.qweb</field>
+        <field name="type">qweb</field>
+        <field name="model">project.project</field>
+        <field name="arch" type="xml">
+            <div/>
+        </field>
+    </record>
+
+    <record id="view_qweb_page_extra" model="ir.ui.view">
+        <field name="name">ghost.page.qweb.extra</field>
+        <field name="inherit_id" ref="qweb_model_page"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//div" position="inside">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_partner" model="ir.ui.view">
+        <field name="name">res.partner.qweb</field>
+        <field name="type">qweb</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <div>
+                <field name="no_partner_field"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="view_qweb_ghost_form" model="ir.ui.view">
+        <field name="name">ghost.page.form</field>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_qweb_ghost_bare" model="ir.ui.view">
+        <field name="name">ghost.page.bare</field>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <t>
+                <div/>
+            </t>
+        </field>
+    </record>
+
+    <record id="view_qweb_ghost_form_qweb" model="ir.ui.view">
+        <field name="name">ghost.page.form.qweb</field>
+        <field name="type">qweb</field>
+        <field name="inherit_id" ref="view_qweb_ghost_form"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <field name="no_ghost_field"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_page_form" model="ir.ui.view">
+        <field name="name">ghost.page.qweb.form</field>
+        <field name="type">form</field>
+        <field name="inherit_id" ref="qweb_model_page"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//div" position="inside">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_layout_extra" model="ir.ui.view">
+        <field name="name">ghost.page.layout.extra</field>
+        <field name="inherit_id" search="[('key', '=', 'web.layout')]"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//div" position="inside">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_layout_child" model="ir.ui.view">
+        <field name="name">ghost.page.layout.child</field>
+        <field name="inherit_id" ref="view_qweb_layout_extra"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//span" position="after">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_ghost_form_qweb_child" model="ir.ui.view">
+        <field name="name">ghost.page.form.qweb.child</field>
+        <field name="inherit_id" ref="view_qweb_ghost_form_qweb"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_ghost_form_evaluated" model="ir.ui.view">
+        <field name="name">ghost.page.form.evaluated</field>
+        <field name="inherit_id" eval="ref('view_qweb_ghost_form')"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_qweb_page_form_child" model="ir.ui.view">
+        <field name="name">ghost.page.qweb.form.child</field>
+        <field name="inherit_id" ref="view_qweb_page_form"/>
+        <field name="model">ghost.page</field>
+        <field name="arch" type="xml">
+            <xpath expr="//span" position="after">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+</odoo>
