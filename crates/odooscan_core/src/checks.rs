@@ -889,6 +889,20 @@ fn qweb_view(index: &Index, module: &Module, view: &ViewFact) -> bool {
     root_kind(index, module, view).or(view.kind.as_deref()) == Some(QWEB)
 }
 
+/// Whether `_check_xml` may skip the view before it checks a field or a model, which it does when
+/// the view's own type is QWeb (18.0 `odoo/addons/base/models/ir_ui_view.py:368-369`, 20.0
+/// `:489-490`). `create` keeps a written type, else takes the parent's (18.0 `:498-509`, 20.0
+/// `:613-624`), so a parent the scan cannot read, here or up the chain, may be QWeb. Past an
+/// unindexed view, the view's tree decides.
+fn unvalidated_view(index: &Index, module: &Module, view: &ViewFact) -> bool {
+    let inherited = || index.inherited_type(full_id(&module.name, view.inherit.as_deref()?));
+    match view.written_type.as_deref() {
+        Some(kind) => kind == QWEB,
+        None if view.unread_parent => true,
+        None => inherited().map_or_else(|| qweb_view(index, module, view), |k| k.is_none_or(|k| k == QWEB)),
+    }
+}
+
 /// The first series whose loader waits only for the list given to `odoo.define()`, and no longer
 /// reads the factory's `require` calls (commit `517d3258f23a`; 18.0
 /// `addons/web/static/src/module_loader.js:47-66`).
@@ -4751,11 +4765,15 @@ impl<'m> Ctx<'_, 'm> {
     /// finds up its parents. `None` when it names none and no indexed parent names one, when `view`
     /// gets OD201 or OD202 on it, or when `view_model_gap` holds for the parent that names it: Odoo
     /// raises `Model not found` before it validates any node of the arch (18.0
-    /// `odoo/addons/base/models/ir_ui_view.py:1453-1454`, 20.0 `:1850-1851`).
+    /// `odoo/addons/base/models/ir_ui_view.py:1453-1454`, 20.0 `:1850-1851`). `None` when
+    /// `unvalidated_view` holds, as Odoo then checks no field or model of it.
     fn checked_view_model<'v>(&self, out: &mut Out<'m>, path: &'m Path, view: &'v ViewFact) -> Option<&'v str>
     where
         'm: 'v,
     {
+        if unvalidated_view(self.index, self.module, view) {
+            return None;
+        }
         match (&view.model, &view.inherit) {
             (Some(m), _) if self.data_model_ref(out, path, m) => None,
             (Some(m), _) => Some(m.value.as_str()),
@@ -4834,8 +4852,9 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// The type of the tree a view belongs to, unless it is QWeb, whose attributes are plain HTML. A
-    /// root the index cannot read may be QWeb.
+    /// The type of the tree a view belongs to, unless it is QWeb, whose attributes are plain HTML.
+    /// It ignores the type a view writes over a QWeb root. A root the index cannot read may be
+    /// QWeb.
     fn arch_kind<'a>(&'a self, view: &'a ViewFact) -> Option<&'a str> {
         let kind = if view.inherit.is_some() {
             root_kind(self.index, self.module, view)

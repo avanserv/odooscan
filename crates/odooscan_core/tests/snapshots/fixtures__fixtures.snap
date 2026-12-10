@@ -2136,6 +2136,11 @@ custom/view_modifiers/views/tickets.xml:20:62: OD316 column_invisible names 'par
 custom/view_modifiers/views/tickets.xml:21:62: OD316 column_invisible names 'parent.state.x': Odoo refuses a composed field
 custom/view_modifiers/views/tickets.xml:23:54: OD316 readonly names 'state': modifier.line has no field 'state'
 custom/view_modifiers/views/unlisted.xml:1:1: OD502 'views/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
+custom/view_qweb_model/views/views.xml:50:9: OD201 no indexed module defines model 'ghost.page'
+custom/view_qweb_model/views/views.xml:60:9: OD201 no indexed module defines model 'ghost.page'
+custom/view_qweb_model/views/views.xml:84:9: OD201 no indexed module defines model 'ghost.page'
+custom/view_qweb_model/views/views.xml:128:9: OD201 no indexed module defines model 'ghost.page'
+custom/view_qweb_model/views/views.xml:139:9: OD201 no indexed module defines model 'ghost.page'
 custom/view_unchecked_owner_blind/views/views.xml:7:17: OD304 'no_blind_field': project.project has no field 'no_blind_field'
 custom/view_unchecked_owner_heir/views/views.xml:7:17: OD304 'no_lens_field': project.project has no field 'no_lens_field'
 custom/web_keys/data/actions.xml:19:27: OD331 no indexed bundle registers client action 'web_keys.dashboard'
@@ -2184,6 +2189,7 @@ custom/window_actions/views/actions.xml:182:33: OD318 window.tracked has no prim
 custom/window_actions/views/actions.xml:200:33: OD318 window.unplanned has no primary calendar view, and no date field to generate one from
 custom/window_actions/views/actions.xml:206:33: OD318 window.lent has no primary calendar view, and no date field to generate one from
 custom/window_actions/views/actions.xml:236:33: OD318 window.updated has no primary gantt view, and nothing generates one
+custom/window_actions/views/actions.xml:242:33: OD318 window.promoted has no primary map view, and nothing generates one
 custom/window_actions/views/actions.xml:254:33: OD318 window.demoted has no primary gantt view, and nothing generates one
 custom/window_actions/views/actions.xml:260:33: OD318 window.kept has no primary gantt view, and nothing generates one
 custom/window_actions/views/actions.xml:266:33: OD318 window.chained has no primary gantt view, and nothing generates one
