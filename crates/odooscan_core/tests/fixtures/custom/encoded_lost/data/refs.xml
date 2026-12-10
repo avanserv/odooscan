@@ -12,6 +12,15 @@
         <field name="stage">nope</field>
     </record>
     <record id="visit_outside" model="encoded.visit"/>
+    <record id="ledger_typo" model="encoded.ledger">
+        <field name="code">Typo</field>
+        <field name="no_ledger_field">1</field>
+    </record>
+    <record id="ledger_action" model="ir.actions.act_window">
+        <field name="name">Ledgers</field>
+        <field name="res_model">encoded.ledger</field>
+        <field name="view_mode">activity,gantt</field>
+    </record>
     <record id="ledger_form" model="ir.ui.view">
         <field name="name">encoded.ledger.form</field>
         <field name="model">encoded.ledger</field>

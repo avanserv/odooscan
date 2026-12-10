@@ -1,0 +1,59 @@
+<odoo>
+    <record id="note_form" model="ir.ui.view">
+        <field name="name">lost17.note.form</field>
+        <field name="model">lost17.note</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="state == 'done'"/>
+                <field name="name" readonly="no_note_flag"/>
+            </form>
+        </field>
+    </record>
+    <record id="ledger_side_form" model="ir.ui.view">
+        <field name="name">lost17.ledger.side</field>
+        <field name="model">lost17.ledger</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="code" invisible="state == 'done'"/>
+                <field name="code" readonly="no_ledger_flag"/>
+            </form>
+        </field>
+    </record>
+    <!-- The root is a view of encoded_lost17, whose unread file may show state in it. -->
+    <record id="note_ledger_form" model="ir.ui.view">
+        <field name="name">lost17.note.ledger</field>
+        <field name="model">lost17.note</field>
+        <field name="inherit_id" ref="encoded_lost17.ledger_form"/>
+        <field name="mode">primary</field>
+        <field name="arch" type="xml">
+            <field name="code" position="after">
+                <field name="name" invisible="state == 'done'"/>
+            </field>
+        </field>
+    </record>
+    <record id="note_lines_form" model="ir.ui.view">
+        <field name="name">lost17.note.lines</field>
+        <field name="model">lost17.note</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="ledger_ids">
+                    <form>
+                        <group name="lines"/>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+    <!-- The spec lands in the lost17.ledger subview, where the unread file of encoded_lost17 may
+         add x_flag. -->
+    <record id="note_lines_flag" model="ir.ui.view">
+        <field name="name">lost17.note.lines.flag</field>
+        <field name="model">lost17.note</field>
+        <field name="inherit_id" ref="note_lines_form"/>
+        <field name="arch" type="xml">
+            <group name="lines" position="inside">
+                <field name="code" invisible="x_flag"/>
+            </group>
+        </field>
+    </record>
+</odoo>
