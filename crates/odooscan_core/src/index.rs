@@ -790,6 +790,8 @@ struct ViewNode<'m> {
     inherit: Option<String>,
     /// The node defines the id, rather than extending in place what defines it.
     defines: bool,
+    /// The node comes from a data file the manifest lists, as are those `Ctx::data` checks.
+    listed: bool,
     fact: &'m ViewFact,
 }
 
@@ -1088,6 +1090,7 @@ fn data_ids<'m>(
                     module: mi,
                     inherit: view.inherit.as_deref().map(|i| full_id(name, i)),
                     defines: true,
+                    listed: file.rank.is_some(),
                     fact: view,
                 });
             }
@@ -1863,6 +1866,7 @@ fn template_nodes<'m>(modules: &'m [Module], loaded: &Loaded) -> Nodes<'m> {
                 module: mi,
                 inherit,
                 defines: t.name.is_some(),
+                listed: false,
                 fact: &t.arch,
             });
         }
@@ -4996,11 +5000,18 @@ impl<'m> Index<'m> {
     }
 
     /// The model a view applies to, following `inherit_id` when the view does not name one.
-    pub fn view_model(&self, mut id: String) -> Option<&'m str> {
+    pub fn view_model(&self, id: String) -> Option<&'m str> {
+        self.view_model_owner(id).map(|(_, _, model)| model)
+    }
+
+    /// `view_model`, with the module of the view that names the model and whether the manifest
+    /// lists the file of that view.
+    pub fn view_model_owner(&self, mut id: String) -> Option<(usize, bool, &'m str)> {
         for _ in 0..32 {
             let nodes = self.views.nodes.get(&id)?;
-            if let Some(model) = nodes.iter().find_map(|n| n.fact.model.as_ref()) {
-                return Some(&model.value);
+            let named = nodes.iter().find_map(|n| Some((n, n.fact.model.as_ref()?)));
+            if let Some((node, model)) = named {
+                return Some((node.module, node.listed, &model.value));
             }
             id = nodes.iter().find_map(|n| n.inherit.clone())?;
         }

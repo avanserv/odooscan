@@ -1,0 +1,11 @@
+<odoo>
+    <record id="view_dynamic_project_form_heir" model="ir.ui.view">
+        <field name="name">project.project.dynamic.heir</field>
+        <field name="inherit_id" ref="view_dynamic_owner.view_dynamic_project_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <field name="no_dynamic_heir_field"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

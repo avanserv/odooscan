@@ -444,7 +444,6 @@ custom/dependent_introducer/views/partners.xml:13:17: OD304 'lamp_shade': field 
 custom/dependent_introducer/views/sockets.xml:2:5: OD201 model 'dependent.socket' comes from module dependent_introducer_heir, which depends on this module and so loads after it
 custom/dependent_introducer/views/sockets.xml:7:33: OD201 model 'dependent.socket' comes from module dependent_introducer_heir, which depends on this module and so loads after it
 custom/dependent_introducer/views/sockets.xml:11:9: OD201 model 'dependent.socket' comes from module dependent_introducer_heir, which depends on this module and so loads after it
-custom/dependent_introducer/views/sockets.xml:14:17: OD304 'name': field 'name' of dependent.socket comes from module dependent_introducer_heir, which depends on this module and so loads after it
 custom/dependent_introducer_heir/models/heir.py:19:16: OD201 no indexed class introduces model 'dependent.ghost'; module dependent_introducer only extends it
 custom/depends_unused/__manifest__.py:5:9: OD520 module 'base' already comes with 'sale', also in depends
 custom/depends_unused/__manifest__.py:6:9: OD520 module 'mail' already comes with 'sale', also in depends
@@ -526,7 +525,6 @@ custom/dynamic_models_outside/models/built.py:14:32: OD202 model 'bad.generated.
 custom/dynamic_models_outside/models/built.py:17:25: OD206 no indexed module defines model 'outside.test.model'
 custom/dynamic_models_outside/static/src/large.js:3:30: OD603 model 'bad.generated.large' comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_outside/views/large.xml:4:9: OD202 model 'bad.generated.large' comes from module dynamic_models_side; add it to depends
-custom/dynamic_models_outside/views/large.xml:7:17: OD304 'name': field 'name' of bad.generated.large comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_plain/models/holder.py:7:32: OD202 model 'bad.generated.large' comes from module dynamic_models_side; add it to depends
 custom/dynamic_models_plain/models/holder.py:8:41: OD203 'large_id.no_plain_size': bad.generated.large has no field 'no_plain_size'
 custom/dynamic_models_plain/models/holder.py:9:38: OD203 'large_id.name': field 'name' of bad.generated.large comes from module dynamic_models_side, which is not in depends
@@ -534,7 +532,6 @@ custom/dynamic_models_plain/models/holder.py:12:25: OD206 no indexed module defi
 custom/dynamic_models_plain/models/holder.py:20:37: OD203 'note_id.name': field 'name' of x_side_note comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_plain/static/src/large.js:3:30: OD603 model 'bad.generated.large' comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_plain/views/large.xml:4:9: OD202 model 'bad.generated.large' comes from module dynamic_models_side; add it to depends
-custom/dynamic_models_plain/views/large.xml:7:17: OD304 'name': field 'name' of bad.generated.large comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_plain/views/large.xml:19:17: OD304 'name': field 'name' of x_side_note comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_plain/views/large.xml:27:9: OD210 'name': field 'name' of x_side_note comes from module dynamic_models_side, which is not in depends
 custom/dynamic_models_settled/data/records.xml:2:5: OD201 no indexed module defines model 'ghost.settled'
@@ -2095,6 +2092,10 @@ custom/unversioned_logs/models/orchard.py:8:5: OD217 drift.orchard sets _parent_
 custom/unversioned_logs/models/orchard.py:11:32: OD220 'title' has the label 'Label' of field 'name' of drift.orchard, so Odoo logs a warning and users cannot tell them apart; give it another string
 custom/unversioned_logs/models/probes.py:39:39: OD224 s.create_uid: drift_sensor has no such column, since drift.sensor.create_uid is not created, as drift.sensor sets _log_access to False; drop it from the query, or log access on the model
 custom/unversioned_logs/models/probes.py:59:58: OD218 'country_id' has delegate=True, so it must be required with ondelete 'cascade' or 'restrict'; give it ondelete="cascade"
+custom/view_dynamic_owner_heir/views/views.xml:7:17: OD304 'no_dynamic_heir_field': project.project has no field 'no_dynamic_heir_field'
+custom/view_hidden_model/views/views.xml:4:9: OD202 model 'project.project' comes from module project; add it to depends
+custom/view_hidden_model/views/views.xml:30:17: OD304 'no_partner_field': res.partner has no field 'no_partner_field'
+custom/view_hidden_model_sighted/views/views.xml:7:17: OD304 'no_sighted_field': project.project has no field 'no_sighted_field'
 custom/view_modifiers/models/tickets.py:76:17: OD201 no indexed module defines model 'modifier.ghost'
 custom/view_modifiers/views/chained.xml:7:47: OD316 invisible names 'no_chained_stamp': modifier.chained has no field 'no_chained_stamp'
 custom/view_modifiers/views/chained.xml:18:47: OD316 invisible names 'no_noted_flag': modifier.noted has no field 'no_noted_flag'
@@ -2135,6 +2136,8 @@ custom/view_modifiers/views/tickets.xml:20:62: OD316 column_invisible names 'par
 custom/view_modifiers/views/tickets.xml:21:62: OD316 column_invisible names 'parent.state.x': Odoo refuses a composed field
 custom/view_modifiers/views/tickets.xml:23:54: OD316 readonly names 'state': modifier.line has no field 'state'
 custom/view_modifiers/views/unlisted.xml:1:1: OD502 'views/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
+custom/view_unchecked_owner_blind/views/views.xml:7:17: OD304 'no_blind_field': project.project has no field 'no_blind_field'
+custom/view_unchecked_owner_heir/views/views.xml:7:17: OD304 'no_lens_field': project.project has no field 'no_lens_field'
 custom/web_keys/data/actions.xml:19:27: OD331 no indexed bundle registers client action 'web_keys.dashboard'
 custom/web_keys/data/actions.xml:24:27: OD331 no indexed bundle registers client action 'web_keys.stray'
 custom/web_keys/data/actions.xml:29:28: OD331 no indexed bundle registers client action ' web_keys.board '
