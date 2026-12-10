@@ -746,7 +746,12 @@ impl Walker<'_> {
                 view.model_unread = model.is_none();
                 view.model = model.flatten().map(|value| Spanned { value, pos });
             }
-            "inherit_id" => view.inherit = field.attribute("ref").filter(|r| !r.is_empty()).map(str::to_owned),
+            // A literal `ref()` in an `eval` names the parent as a `ref` does.
+            "inherit_id" => {
+                view.inherit = record_ref(field, self.lines)
+                    .map(|id| id.value)
+                    .filter(|id| !id.is_empty())
+            }
             // A `type` wins over the arch's root wherever the record sets it.
             "type" => {
                 view.kind = field.text().map(|t| t.trim().to_owned());
@@ -4529,9 +4534,19 @@ mod tests {
         assert!(!unread(
             r#"<field name="inherit_id" eval="ref('y')"/><field name="inherit_id" ref="y"/>"#
         ));
-        assert!(unread(r#"<field name="inherit_id" eval="ref('y')"/>"#));
+        assert!(!unread(r#"<field name="inherit_id" eval="ref('y')"/>"#));
+        assert!(unread(r#"<field name="inherit_id" eval="ref('y') or False"/>"#));
         assert!(unread(r#"<field name="inherit_id" search="[('name', '=', 'y')]"/>"#));
         assert!(unread(r#"<field name="inherit_id" ref="" eval="x"/>"#));
+        assert!(unread(
+            r#"<field name="inherit_id" search="[('name', '=', 'y')]" ref="y"/>"#
+        ));
+        let parent = |field: &str| view(&format!(r#"<record id="x" model="ir.ui.view">{field}</record>"#)).inherit;
+        assert_eq!(
+            parent(r#"<field name="inherit_id" eval="ref('m.y')"/>"#).as_deref(),
+            Some("m.y")
+        );
+        assert_eq!(parent(r#"<field name="inherit_id" eval="ref('')"/>"#), None);
     }
 
     #[test]

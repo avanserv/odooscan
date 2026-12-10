@@ -33,7 +33,7 @@
     <record id="view_adopted_gantt" model="ir.ui.view">
         <field name="name">window.adopted.gantt</field>
         <field name="model">window.adopted</field>
-        <field name="inherit_id" eval="ref('view_shown_gantt')"/>
+        <field name="inherit_id" model="ir.ui.view" search="[('name', '=', 'window.shown.gantt')]"/>
         <field name="mode">primary</field>
         <field name="arch" type="xml">
             <xpath expr="." position="attributes">
@@ -77,7 +77,8 @@
     <record id="view_updated_extension" model="ir.ui.view">
         <field name="name">window.updated.gantt</field>
         <field name="model">window.updated</field>
-        <field name="inherit_id" eval="ref('view_shown_gantt')"/>
+        <field name="inherit_id" model="ir.ui.view" search="[('name', '=', 'window.shown.gantt')]"/>
+        <field name="mode">extension</field>
         <field name="arch" type="xml">
             <xpath expr="." position="attributes">
                 <attribute name="string">Updated</attribute>
@@ -107,7 +108,8 @@
     <record id="view_unparented_extension" model="ir.ui.view">
         <field name="name">window.unparented.gantt</field>
         <field name="model">window.unparented</field>
-        <field name="inherit_id" eval="ref('view_shown_gantt')"/>
+        <field name="inherit_id" model="ir.ui.view" search="[('name', '=', 'window.shown.gantt')]"/>
+        <field name="mode">extension</field>
         <field name="arch" type="xml">
             <xpath expr="." position="attributes">
                 <attribute name="string">Unparented</attribute>
