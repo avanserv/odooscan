@@ -324,25 +324,8 @@ pub fn check_module<'m>(index: &Index<'m>, mi: usize, series: Option<Series>) ->
         let setup = index.setup_scope(mi);
         let installs = index.install_scope(mi, series);
         let loaded = index.loaded_scope(mi, &scope, &installs);
-        let scope_built = BuiltModels::of_scope(index, mi, &scope, |_| true);
-        let ahead_built = BuiltModels::of_scope(index, mi, &scope, |i| !index.follows(i, mi));
-        let ctx = Ctx {
-            index,
-            mi,
-            module,
-            scope: &scope,
-            setup: &setup,
-            installs: &installs,
-            loaded: &loaded,
-            dynamic: names_models_at_runtime(module),
-            scope_built: &scope_built,
-            ahead_built: &ahead_built,
-            partial: index.partial_scope(&scope),
-            lost: index.lost_scope(&scope),
-            unread_text: index.unread_in(&scope),
-            series,
-            grants: &grants,
-        };
+        let own = ModuleScope::of(index, mi, scope);
+        let ctx = Ctx::new(index, &own, &setup, &installs, &loaded, series, &grants);
         ctx.dependencies(&mut out);
         ctx.addon_imports(&mut out);
         ctx.python(&mut out);
@@ -2256,6 +2239,25 @@ struct Present<'a, 'm> {
     built: &'a BuiltModels<'m>,
 }
 
+/// A module's scope and what its `Ctx` reads of it, built the same way for each module checked.
+struct ModuleScope<'m> {
+    mi: usize,
+    scope: Scope,
+    scope_built: BuiltModels<'m>,
+    ahead_built: BuiltModels<'m>,
+}
+
+impl<'m> ModuleScope<'m> {
+    fn of(index: &Index<'m>, mi: usize, scope: Scope) -> Self {
+        Self {
+            mi,
+            scope_built: BuiltModels::of_scope(index, mi, &scope, |_| true),
+            ahead_built: BuiltModels::of_scope(index, mi, &scope, |i| !index.follows(i, mi)),
+            scope,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ctx<'a, 'm> {
     index: &'a Index<'m>,
@@ -2290,6 +2292,37 @@ struct Ctx<'a, 'm> {
     series: Option<Series>,
     /// The access rows in scope that let public or portal users at a model.
     grants: &'a Grants<'m>,
+}
+
+impl<'a, 'm> Ctx<'a, 'm> {
+    fn new(
+        index: &'a Index<'m>,
+        own: &'a ModuleScope<'m>,
+        setup: &'a Scope,
+        installs: &'a Scope,
+        loaded: &'a Scope,
+        series: Option<Series>,
+        grants: &'a Grants<'m>,
+    ) -> Self {
+        let module = &index.modules[own.mi];
+        Ctx {
+            index,
+            mi: own.mi,
+            module,
+            scope: &own.scope,
+            setup,
+            installs,
+            loaded,
+            dynamic: names_models_at_runtime(module),
+            scope_built: &own.scope_built,
+            ahead_built: &own.ahead_built,
+            partial: index.partial_scope(&own.scope),
+            lost: index.lost_scope(&own.scope),
+            unread_text: index.unread_in(&own.scope),
+            series,
+            grants,
+        }
+    }
 }
 
 impl<'m> Ctx<'_, 'm> {
@@ -2409,23 +2442,30 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// A dependency outside the index may load a model the scope does not reach, or define one no
-    /// indexed module does. `class` is the class that lists `model` as a parent.
-    fn model_ref(&self, out: &mut Out<'m>, path: &'m Path, model: &Spanned<String>, class: Option<&ClassFact>) {
+    /// indexed module does. `class` is the class that lists `model` as a parent. Returns whether it
+    /// reported OD201 or OD202.
+    fn model_ref(&self, out: &mut Out<'m>, path: &'m Path, model: &Spanned<String>, class: Option<&ClassFact>) -> bool {
         let name = &model.value;
         let late = || class.and_then(|_| self.late_introducer(name));
-        match self.index.model_status(name, self.scope, Some((self.mi, class))) {
-            Status::Visible => {}
-            Status::Hidden(_) if self.partial || self.scope_built.fit(name) => {}
-            Status::Hidden(m) => {
-                let message =
-                    late().unwrap_or_else(|| format!("model '{name}' comes from module {m}; add it to depends"));
-                out.push(path, "OD202", model.pos, message);
-            }
-            Status::Missing if self.partial || self.may_build(name, self.ahead_built) => {}
-            Status::Missing => {
-                let message = late().unwrap_or_else(|| self.missing_model(name, class));
-                out.push(path, "OD201", model.pos, message);
-            }
+        let (code, message) = match self.model_gap(name, class) {
+            None => return false,
+            Some(Status::Hidden(m)) => (
+                "OD202",
+                late().unwrap_or_else(|| format!("model '{name}' comes from module {m}; add it to depends")),
+            ),
+            Some(_) => ("OD201", late().unwrap_or_else(|| self.missing_model(name, class))),
+        };
+        out.push(path, code, model.pos, message);
+        true
+    }
+
+    /// The `Hidden` or `Missing` status `model_ref` reports for `model`, none when it stays silent.
+    fn model_gap(&self, model: &str, class: Option<&ClassFact>) -> Option<Status<'m>> {
+        match self.index.model_status(model, self.scope, Some((self.mi, class))) {
+            Status::Visible => None,
+            Status::Hidden(_) if self.partial || self.scope_built.fit(model) => None,
+            Status::Missing if self.partial || self.may_build(model, self.ahead_built) => None,
+            gap => Some(gap),
         }
     }
 
@@ -2473,11 +2513,53 @@ impl<'m> Ctx<'_, 'm> {
 
     /// `model_ref` for a data file. An unread file in scope may hold the `ir.model` record of a model
     /// no class defines, but not the class of one a module outside `depends` defines.
-    fn data_model_ref(&self, out: &mut Out<'m>, path: &'m Path, model: &Spanned<String>) {
-        let status = self.index.model_status(&model.value, self.scope, Some((self.mi, None)));
-        if !(self.lost && matches!(status, Status::Missing)) {
-            self.model_ref(out, path, model, None);
+    fn data_model_ref(&self, out: &mut Out<'m>, path: &'m Path, model: &Spanned<String>) -> bool {
+        !self.lost_model(&model.value) && self.model_ref(out, path, model, None)
+    }
+
+    /// Whether `data_model_ref` skips `model`, as an unread file may hold its `ir.model` record.
+    fn lost_model(&self, model: &str) -> bool {
+        self.lost
+            && matches!(
+                self.index.model_status(model, self.scope, Some((self.mi, None))),
+                Status::Missing
+            )
+    }
+
+    /// Whether `data_model_ref` reports OD201 or OD202 on `model` in this module's data.
+    fn data_gap(&self, model: &str) -> bool {
+        !self.lost_model(model) && self.model_gap(model, None).is_some()
+    }
+
+    /// Whether an extension of a view that `owner` names `model` in, from a file the manifest
+    /// `listed`, skips its arch: OD201 or OD202 lands on the view of a checked `owner`, on the
+    /// scope of its main data, and the scope of this module does not see `model` either, so the
+    /// extension never loads where the model exists.
+    fn view_model_gap(&self, owner: usize, listed: bool, model: &str) -> bool {
+        if !listed || !self.data_gap(model) {
+            return false;
         }
+        if owner == self.mi {
+            return true;
+        }
+        let index = self.index;
+        let scope = index.scope(owner);
+        // Most views extend one whose model its module sees: skip building that module's context.
+        let visible = matches!(index.model_status(model, &scope, Some((owner, None))), Status::Visible);
+        if visible || !index.modules[owner].checked {
+            return false;
+        }
+        let own = ModuleScope::of(index, owner, scope);
+        Ctx::new(
+            index,
+            &own,
+            self.setup,
+            self.installs,
+            self.loaded,
+            self.series,
+            self.grants,
+        )
+        .data_gap(model)
     }
 
     fn dependencies(&self, out: &mut Out<'m>) {
@@ -4665,16 +4747,30 @@ impl<'m> Ctx<'_, 'm> {
         Some(self.index.guard_scope(self.mi, named, self.series))
     }
 
-    fn view(&self, out: &mut Out<'m>, path: &'m Path, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) {
-        let model = match (&view.model, &view.inherit) {
-            (Some(m), _) => {
-                self.data_model_ref(out, path, m);
-                Some(m.value.as_str())
+    /// The model to check the arch of `view` on: its own, else the one `Index::view_model_owner`
+    /// finds up its parents. `None` when it names none and no indexed parent names one, when `view`
+    /// gets OD201 or OD202 on it, or when `view_model_gap` holds for the parent that names it: Odoo
+    /// raises `Model not found` before it validates any node of the arch (18.0
+    /// `odoo/addons/base/models/ir_ui_view.py:1453-1454`, 20.0 `:1850-1851`).
+    fn checked_view_model<'v>(&self, out: &mut Out<'m>, path: &'m Path, view: &'v ViewFact) -> Option<&'v str>
+    where
+        'm: 'v,
+    {
+        match (&view.model, &view.inherit) {
+            (Some(m), _) if self.data_model_ref(out, path, m) => None,
+            (Some(m), _) => Some(m.value.as_str()),
+            (None, Some(parent)) => {
+                let (owner, listed, model) = self.index.view_model_owner(full_id(&self.module.name, parent))?;
+                (!self.view_model_gap(owner, listed, model)).then_some(model)
             }
-            (None, Some(parent)) => self.index.view_model(full_id(&self.module.name, parent)),
             (None, None) => None,
+        }
+    }
+
+    fn view(&self, out: &mut Out<'m>, path: &'m Path, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) {
+        let Some(model) = self.checked_view_model(out, path, view) else {
+            return;
         };
-        let Some(model) = model else { return };
         self.view_domains(out, path, model, view, trees);
         self.buttons(out, path, model, view, trees);
         self.modifiers(out, path, model, view, trees);
