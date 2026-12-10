@@ -1,0 +1,12 @@
+<odoo>
+    <record id="ledger_form" model="ir.ui.view">
+        <field name="name">lost17.ledger.form</field>
+        <field name="model">lost17.ledger</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="code" invisible="state == 'done'"/>
+                <field name="code" readonly="no_ledger_flag"/>
+            </form>
+        </field>
+    </record>
+</odoo>
