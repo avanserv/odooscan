@@ -1,0 +1,31 @@
+<odoo>
+    <template id="quill_page">
+        <div class="quill-page"/>
+    </template>
+
+    <template id="quill_card">
+        <div class="quill-card"/>
+    </template>
+
+    <record id="view_quill_form" model="ir.ui.view">
+        <field name="name">res.partner.quill.form</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_quill_form_qweb" model="ir.ui.view">
+        <field name="name">res.partner.quill.form.qweb</field>
+        <field name="type">qweb</field>
+        <field name="inherit_id" ref="view_quill_form"/>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <span/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

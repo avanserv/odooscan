@@ -792,6 +792,11 @@ struct ViewNode<'m> {
     defines: bool,
     /// The node comes from a data file the manifest lists, as are those `Ctx::data` checks.
     listed: bool,
+    /// Where the record loads within its module: the file's manifest rank, a code-loaded file
+    /// last, then the file's place among the loaded files, then the record's place in it. A
+    /// data-file `<template>` gets one too. Zero for an Owl template of `template_nodes`, which is
+    /// safe as their inheritance never sorts by it.
+    order: (usize, usize, usize),
     fact: &'m ViewFact,
 }
 
@@ -1080,17 +1085,18 @@ fn data_ids<'m>(
     series: Option<Series>,
 ) {
     let name = module.name.as_str();
-    for file in loaded_data(module, series) {
+    for (fi, file) in loaded_data(module, series).enumerate() {
         for key in &file.facts.view_keys {
             view_keys.entry(key).or_default().push(mi);
         }
-        for view in &file.facts.views {
+        for (vi, view) in file.facts.views.iter().enumerate() {
             if let Some(id) = &view.id {
                 views.entry(full_id(name, id)).or_default().push(ViewNode {
                     module: mi,
                     inherit: view.inherit.as_deref().map(|i| full_id(name, i)),
                     defines: true,
                     listed: file.rank.is_some(),
+                    order: (file.rank.unwrap_or(usize::MAX), fi, vi),
                     fact: view,
                 });
             }
@@ -1867,6 +1873,7 @@ fn template_nodes<'m>(modules: &'m [Module], loaded: &Loaded) -> Nodes<'m> {
                 inherit,
                 defines: t.name.is_some(),
                 listed: false,
+                order: (0, 0, 0),
                 fact: &t.arch,
             });
         }
@@ -5050,6 +5057,49 @@ impl<'m> Index<'m> {
         None
     }
 
+    /// The type the record `at` of module `by` sees when it updates the view `id` in place, as only
+    /// `create` sets one: the last `type` a record loading before `at` writes on `id`, from modules
+    /// `by` depends on or earlier files and records of `by`, else the type the creator's record
+    /// gives. That is the type its `inherit_id` gives, `Some(None)` when the scan cannot read that
+    /// parent, else, with no parent or an unindexed one, the kind of its root. An `inherit_id` an
+    /// updater writes never changes the type. A module `by` does not depend on may be missing from
+    /// the database, so a `type` it writes never counts. None when no record of the module `id`
+    /// names loads before `at`: `at` creates the view, or its creator is not indexed.
+    pub fn updated_type(&self, id: String, at: &ViewFact, by: usize) -> Option<Option<&'m str>> {
+        let nodes = self.views.nodes.get(&id)?;
+        let here = nodes.iter().find(|n| std::ptr::eq(n.fact, at)).map(|n| n.order);
+        let earlier = |n: &&ViewNode<'m>| {
+            if n.module == by {
+                here.is_some_and(|here| n.order < here)
+            } else {
+                self.loads_before(n.module, by)
+            }
+        };
+        let owner = id.split_once('.').map(|(owner, _)| owner);
+        let creator = nodes
+            .iter()
+            .filter(|n| Some(self.modules[n.module].name.as_str()) == owner)
+            .filter(earlier)
+            .min_by_key(|n| n.order)?;
+        let written = nodes
+            .iter()
+            .filter(earlier)
+            .filter(|n| n.module == by || self.loads_after(by, n.module))
+            .filter_map(|n| Some(((self.load_rank[n.module], n.order), n.fact.written_type.as_deref()?)))
+            .max_by_key(|&(rank, _)| rank);
+        if let Some((_, kind)) = written {
+            return Some(Some(kind));
+        }
+        if creator.fact.unread_parent {
+            return Some(None);
+        }
+        let root = || creator.fact.kind.as_deref().map(Some);
+        match &creator.inherit {
+            Some(parent) => self.inherited_type(parent.clone()).or_else(root),
+            None => root(),
+        }
+    }
+
     /// The id and nodes of the view at the root of `id`'s inheritance. None when the top is a view
     /// only other modules' untyped records write, none of them a parent: Odoo sets the type only at
     /// create, from the owner's record, which gives the parent too unless a later record writes it.
@@ -7803,6 +7853,113 @@ mod tests {
         let index = Index::build(&rehomed, None);
         assert!(index.view_types.contains(&("res.partner", Some("gantt"))));
         assert_eq!(index.view_kind("ghost.v".to_owned()), Some("gantt"));
+    }
+
+    #[test]
+    fn updated_type_reads_the_records_loading_first() {
+        // `b` and `m` sort first, as checked modules do, though Odoo loads `a`, then `m`, then `b`.
+        // `a_x` loads before `b` without being one of its dependencies.
+        let mut modules = [
+            module("b", "{'version': '18.0.1.0', 'depends': ['m']}"),
+            module("m", "{'version': '18.0.1.0', 'depends': ['a']}"),
+            module("a", "{'version': '18.0.1.0', 'depends': []}"),
+            module("a_x", "{'version': '18.0.1.0', 'depends': ['a']}"),
+        ];
+        let record = |id: &str, fields: &str| format!(r#"<record id="{id}" model="ir.ui.view">{fields}</record>"#);
+        let form = r#"<field name="arch" type="xml"><form/></field>"#;
+        let div = r#"<field name="arch" type="xml"><div/></field>"#;
+        let qweb = r#"<field name="type">qweb</field>"#;
+        let analyze =
+            |records: &[String]| xml::analyze(&format!("<odoo>{}</odoo>", records.concat()), Series::parse("18.0"));
+        let a = [
+            r#"<template id="page"><div/></template><template id="tpl"><div/></template>"#.to_owned(),
+            record("form", form),
+            record("plain", form),
+            record("other", form),
+            record("ext", &format!(r#"<field name="inherit_id" ref="tpl"/>{div}"#)),
+            record(
+                "blind",
+                &format!(r#"<field name="inherit_id" search="[('name', '=', 'x')]"/>{div}"#),
+            ),
+        ];
+        let m = [
+            record("a.plain", r#"<field name="inherit_id" search="[('name', '=', 'x')]"/>"#),
+            record("a.ext", r#"<field name="inherit_id" ref="a.other"/>"#),
+            record("a.form", div),
+        ];
+        let first = [
+            record("a.page", r#"<field name="type">form</field>"#),
+            record("a.form", qweb),
+            record("own", form),
+        ];
+        let later = [
+            record("a.page", &format!(r#"<field name="inherit_id" ref="a.form"/>{div}"#)),
+            record("a.form", div),
+            record("a.plain", div),
+            record("a.ext", div),
+            record("a.blind", div),
+            record("own", div),
+        ];
+        modules[0].data.push(data_file("views/first.xml", analyze(&first)));
+        let mut second = data_file("views/later.xml", analyze(&later));
+        second.rank = Some(1);
+        modules[0].data.push(second);
+        modules[1].data.push(data_file("views/views.xml", analyze(&m)));
+        modules[2].data.push(data_file("views/views.xml", analyze(&a)));
+        let x = [record("a.page", r#"<field name="type">form</field>"#)];
+        modules[3].data.push(data_file("views/views.xml", analyze(&x)));
+        let index = Index::build(&modules, None);
+        let updated = |mi: usize, file: usize, record: usize| {
+            let view = &modules[mi].data[file].facts.views[record];
+            index.updated_type(super::full_id(&modules[mi].name, view.id.as_deref().unwrap()), view, mi)
+        };
+        // A type a record writes counts for the records loading after it, not for itself, and
+        // not for a module that does not depend on it.
+        assert_eq!(updated(0, 0, 0), Some(Some("qweb")));
+        assert_eq!(updated(0, 1, 0), Some(Some("form")));
+        assert_eq!(updated(0, 0, 1), Some(Some("form")));
+        assert_eq!(updated(0, 1, 1), Some(Some("qweb")));
+        assert_eq!(updated(1, 0, 2), Some(Some("form")));
+        // Only the creator's parent counts, not one an updater writes.
+        assert_eq!(updated(0, 1, 2), Some(Some("form")));
+        assert_eq!(updated(0, 1, 3), Some(Some("qweb")));
+        assert_eq!(updated(0, 1, 4), Some(None));
+        // `b` creates `own` in its first file and updates it in the second.
+        assert_eq!(updated(0, 0, 2), None);
+        assert_eq!(updated(0, 1, 5), Some(Some("form")));
+    }
+
+    #[test]
+    fn updated_type_loads_data_then_demo_then_code_loaded_files() {
+        let mut modules = [
+            module("b", "{'version': '18.0.1.0', 'depends': ['a']}"),
+            module("a", "{'version': '18.0.1.0', 'depends': []}"),
+        ];
+        let analyze = |text: &str| xml::analyze(text, Series::parse("18.0"));
+        let page = |fields: &str| {
+            analyze(&format!(
+                r#"<odoo><record id="a.page" model="ir.ui.view">{fields}</record></odoo>"#
+            ))
+        };
+        let div = r#"<field name="arch" type="xml"><div/></field>"#;
+        // Listed against load order, so that the rank, not the place in `data`, decides.
+        let mut code = data_file("data/template/page.xml", page(div));
+        code.rank = None;
+        let mut demo = data_file("demo/page.xml", page(r#"<field name="type">kanban</field>"#));
+        demo.rank = Some(1);
+        demo.demo = true;
+        let data = data_file("views/page.xml", page(r#"<field name="type">form</field>"#));
+        modules[0].data.extend([code, demo, data]);
+        let tpl = analyze(r#"<odoo><template id="page"><div/></template></odoo>"#);
+        modules[1].data.push(data_file("views/views.xml", tpl));
+        let index = Index::build(&modules, None);
+        let updated = |file: usize| {
+            let view = &modules[0].data[file].facts.views[0];
+            index.updated_type("a.page".to_owned(), view, 0)
+        };
+        assert_eq!(updated(2), Some(Some("qweb")));
+        assert_eq!(updated(1), Some(Some("form")));
+        assert_eq!(updated(0), Some(Some("kanban")));
     }
 
     #[test]

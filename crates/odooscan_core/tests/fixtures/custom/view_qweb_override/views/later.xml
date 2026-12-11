@@ -1,0 +1,10 @@
+<odoo>
+    <record id="prov_quill.quill_page" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <div>
+                <button type="object" name="action_quill_ghost"/>
+            </div>
+        </field>
+    </record>
+</odoo>
