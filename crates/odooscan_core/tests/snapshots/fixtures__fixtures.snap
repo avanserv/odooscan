@@ -2141,6 +2141,8 @@ custom/view_qweb_model/views/views.xml:60:9: OD201 no indexed module defines mod
 custom/view_qweb_model/views/views.xml:84:9: OD201 no indexed module defines model 'ghost.page'
 custom/view_qweb_model/views/views.xml:128:9: OD201 no indexed module defines model 'ghost.page'
 custom/view_qweb_model/views/views.xml:139:9: OD201 no indexed module defines model 'ghost.page'
+custom/view_qweb_override/views/later.xml:6:45: OD312 res.partner has no method 'action_quill_ghost'
+custom/view_qweb_override/views/views.xml:27:45: OD312 res.partner has no method 'action_quill_ghost'
 custom/view_unchecked_owner_blind/views/views.xml:7:17: OD304 'no_blind_field': project.project has no field 'no_blind_field'
 custom/view_unchecked_owner_heir/views/views.xml:7:17: OD304 'no_lens_field': project.project has no field 'no_lens_field'
 custom/web_keys/data/actions.xml:19:27: OD331 no indexed bundle registers client action 'web_keys.dashboard'
