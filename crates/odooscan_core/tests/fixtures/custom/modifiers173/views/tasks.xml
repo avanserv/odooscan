@@ -9,4 +9,45 @@
             </form>
         </field>
     </record>
+
+    <record id="task_stints" model="ir.ui.view">
+        <field name="name">modifier.task.stints</field>
+        <field name="model">modifier.task</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="stint_ids">
+                    <tree>
+                        <field name="peer_ids">
+                            <tree/>
+                        </field>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The groupby lands in the peer_ids tree inside stint_ids, on the crew, which has rank. -->
+    <record id="task_stints_crew" model="ir.ui.view">
+        <field name="name">modifier.task.stints.crew</field>
+        <field name="model">modifier.task</field>
+        <field name="inherit_id" ref="task_stints"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='peer_ids']/tree" position="inside">
+                <groupby name="crew_id">
+                    <button name="action_rank" type="object"/>
+                </groupby>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="task_stints_rank" model="ir.ui.view">
+        <field name="name">modifier.task.stints.rank</field>
+        <field name="model">modifier.task</field>
+        <field name="inherit_id" ref="task_stints"/>
+        <field name="arch" type="xml">
+            <button name="action_rank" position="after">
+                <field name="name" invisible="rank"/>
+            </button>
+        </field>
+    </record>
 </odoo>

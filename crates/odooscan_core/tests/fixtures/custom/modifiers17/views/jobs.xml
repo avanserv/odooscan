@@ -537,4 +537,151 @@
             </xpath>
         </field>
     </record>
+
+    <record id="job_peers" model="ir.ui.view">
+        <field name="name">modifier.job.peers</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="name"/>
+                        <field name="phase"/>
+                        <field name="peer_ids">
+                            <tree/>
+                        </field>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The form lands beside the peer_ids tree, inside step_ids, not on a peer_ids of the job. -->
+    <record id="job_peers_beside" model="ir.ui.view">
+        <field name="name">modifier.job.peers.beside</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_peers"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='peer_ids']/tree" position="after">
+                <form/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The first name is in the step_ids tree, which shows phase. -->
+    <record id="job_peers_note" model="ir.ui.view">
+        <field name="name">modifier.job.peers.note</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_peers"/>
+        <field name="arch" type="xml">
+            <xpath expr="/form" position="inside">
+                <field name="note" invisible="deadline"/>
+            </xpath>
+            <field name="name" position="after">
+                <field name="start" invisible="phase"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- step_ids matches the job's own field first, whatever the form beside the peer_ids tree. -->
+    <record id="job_peers_inside" model="ir.ui.view">
+        <field name="name">modifier.job.peers.inside</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_peers"/>
+        <field name="arch" type="xml">
+            <field name="step_ids" position="inside">
+                <form>
+                    <field name="deadline"/>
+                </form>
+            </field>
+        </field>
+    </record>
+
+    <record id="job_rows" model="ir.ui.view">
+        <field name="name">modifier.job.rows</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="name"/>
+                        <field name="peer_ids">
+                            <tree/>
+                        </field>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The scan cannot follow the step back to the parent, so it cannot tell where the form lands
+         and leaves the tree's extensions alone. -->
+    <record id="job_rows_beside" model="ir.ui.view">
+        <field name="name">modifier.job.rows.beside</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_rows"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']//field[@name='name']/../field[@name='peer_ids']/tree" position="after">
+                <form/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Odoo refuses deadline, which neither model has, but the scan cannot tell: the form
+         job_rows_beside places through a step it cannot follow keeps the tree silent. Reporting
+         it would be right. -->
+    <record id="job_rows_note" model="ir.ui.view">
+        <field name="name">modifier.job.rows.note</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_rows"/>
+        <field name="arch" type="xml">
+            <xpath expr="/form" position="inside">
+                <field name="note" invisible="deadline"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="board_peers" model="ir.ui.view">
+        <field name="name">modifier.board.peers</field>
+        <field name="model">modifier.board</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="peer_ids">
+                            <tree/>
+                        </field>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- A board may get peer_ids from a base the scan does not read, so the form may sit on it. -->
+    <record id="board_peers_beside" model="ir.ui.view">
+        <field name="name">modifier.board.peers.beside</field>
+        <field name="model">modifier.board</field>
+        <field name="inherit_id" ref="board_peers"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='peer_ids']/tree" position="after">
+                <form/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Odoo refuses deadline, which modifier.step lacks, but the scan cannot tell: the form
+         board_peers_beside places may sit in a peer_ids of the board, which it does not fully
+         see. Reporting it would be right. -->
+    <record id="board_peers_inside" model="ir.ui.view">
+        <field name="name">modifier.board.peers.inside</field>
+        <field name="model">modifier.board</field>
+        <field name="inherit_id" ref="board_peers"/>
+        <field name="arch" type="xml">
+            <field name="step_ids" position="inside">
+                <form>
+                    <field name="deadline"/>
+                </form>
+            </field>
+        </field>
+    </record>
 </odoo>
