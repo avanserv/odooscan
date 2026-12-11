@@ -941,12 +941,14 @@ impl Walker<'_> {
         let parsed = found
             .into_iter()
             .filter(|(_, value)| joins.is_some() || !modifier::constant(&value.value));
+        let spec_start = node.ancestors().find(|a| spec(*a)).map(|a| self.pos(a));
         view.modifiers.extend(parsed.map(|(attr, value)| ArchModifier {
             path: path.to_vec(),
             subviews: self.around.clone(),
             attr,
             value,
             joins: joins.clone(),
+            spec: spec_start,
         }));
     }
 

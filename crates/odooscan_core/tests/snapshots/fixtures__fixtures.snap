@@ -1224,6 +1224,11 @@ custom/modifiers17/views/jobs.xml:728:47: OD317 invisible reads field 'start', w
 custom/modifiers17/views/jobs.xml:1002:47: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17/views/jobs.xml:1057:47: OD316 invisible names 'deadline': modifier.job has no field 'deadline'
 custom/modifiers17/views/jobs.xml:1073:21: OD304 'step_ids.deadline': modifier.step has no field 'deadline'
+custom/modifiers17/views/jobs.xml:1192:51: OD317 invisible reads field 'remark', which the view does not show
+custom/modifiers17/views/jobs.xml:1223:47: OD317 invisible reads field 'state', which the view does not show
+custom/modifiers17/views/jobs.xml:1253:47: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:1281:47: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:1323:47: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17/views/unlisted.xml:1:1: OD502 'views/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
 custom/modifiers173/views/tasks.xml:8:47: OD316 invisible names 'active_id': modifier.task has no field 'active_id'
 custom/modifiers17_use/views/uses.xml:34:47: OD317 invisible reads field 'start', which the view does not show
