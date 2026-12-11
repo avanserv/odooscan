@@ -5486,14 +5486,26 @@ fn subview_steps(path: &[String]) -> impl Iterator<Item = &String> {
 /// (18.0 `odoo/addons/base/models/ir_ui_view.py:1614-1621`), so this counts only on its own level. The
 /// subview the arch shows there decides, or for a calendar an xpath only names, the calendars of the
 /// tree. A spec that reaches in unnamed may land in any subview of the level, so all must load it.
+/// A calendar also loads what the tree's specs add to a calendar of the level, or to one they name
+/// by tag alone or by an xpath whose place is unknown, which may be at any level.
 fn takes_attribute_field(tree: &ViewTree, n: &ModifierName) -> bool {
     let at_level = |s: &&ArchSubview| subview_steps(&s.path).eq(&n.level);
     let loads = |s: &ArchSubview| s.attribute_fields.iter().any(|field| field == n.field);
+    let unplaced = |s: &&ArchSubview| s.path.iter().any(|segment| segment == UNKNOWN_CONTEXT);
+    let added = tree
+        .extended
+        .iter()
+        .copied()
+        .filter(|s| at_level(s) || unplaced(s))
+        .any(loads);
+    let calendar_loads = |s: &ArchSubview| loads(s) || s.tag == ATTRIBUTE_SUBVIEW && added;
     let mut subviews = tree.subviews.iter().copied().filter(at_level).peekable();
     match n.arch_subviews.iter().rev().find(at_level) {
-        Some(shown) if shown.tag == ATTRIBUTE_SUBVIEW && shown.attribute_fields.is_empty() => subviews.any(loads),
-        Some(shown) => loads(shown),
-        None => subviews.peek().is_some() && subviews.all(loads),
+        Some(shown) if shown.tag == ATTRIBUTE_SUBVIEW && shown.attribute_fields.is_empty() => {
+            added || subviews.any(loads)
+        }
+        Some(shown) => calendar_loads(shown),
+        None => subviews.peek().is_some() && subviews.all(calendar_loads),
     }
 }
 

@@ -33,18 +33,20 @@ static UPDATE_XMLID: LazyLock<Regex> =
 static CONTEXT_DEFAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdefault_(\w+)").unwrap());
 /// The key of a context that makes Odoo take a view for a type by its id.
 static CONTEXT_VIEW_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)_view_ref\b").unwrap());
-/// A field step of an xpath.
-static XPATH_FIELD_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"field\[@name=['"](\w+)['"]\]"#).unwrap());
-/// The step right after a field step, which reaches into the field's subview, as in
-/// `//field[@name='line_ids']//field[...]`.
-static XPATH_NEXT_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/+([\w*.-]+)(::)?").unwrap());
-/// An xpath ending on a field step locates that field wherever it is, subviews included.
-static XPATH_LAST_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"field\[@name=['"](\w+)['"]\]$"#).unwrap());
+/// The node test of an xpath step on a field by its name.
+static XPATH_FIELD_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^field\[@name=['"](\w+)['"]\]$"#).unwrap());
 /// An xpath ending on the step right under a field locates a subview of that field.
 static XPATH_LAST_SUBVIEW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"field\[@name=['"]\w+['"]\]/+([\w-]+)(\[[^\]]*\])*$"#).unwrap());
 /// A step on a view tag other than through a field may land in the main view or in any subview.
-static XPATH_AMBIGUOUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|/)(list|tree|kanban|column)\b").unwrap());
+static XPATH_AMBIGUOUS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(^|/)(list|tree|kanban|column|calendar)\b").unwrap());
+/// An xpath ending on a calendar step.
+static XPATH_CALENDAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|/)calendar(\[[^\]]*\])*$").unwrap());
+/// An xpath ending on a child step of a calendar step, beside which a spec adds children of the
+/// calendar.
+static XPATH_CALENDAR_CHILD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(^|/)calendar(\[[^\]]*\])*/[\w*-]+(\[[^\]]*\])*$").unwrap());
 /// An xpath that names `tree` as a tag, in a step or an axis, rather than in an attribute or a string.
 static XPATH_TREE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(^|[^\w.@'"-])tree($|[^\w.'"-])"#).unwrap());
 /// A call to `name()` or `local-name()`. Beside the string `tree`, it may test an element's name in
@@ -87,7 +89,7 @@ const CALENDAR_FIELD_ATTRS: [&str; 5] = ["date_start", "date_delay", "date_stop"
 const MODIFIERS: [&str; 4] = ["column_invisible", "invisible", "readonly", "required"];
 
 /// Tags a spec may locate in the main view or in the subview of any x2many field.
-const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column"];
+const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column", "calendar"];
 
 const CRON: &str = "ir.cron";
 
@@ -825,6 +827,9 @@ impl Walker<'_> {
             arch_domain(pos, path.clone(), fields, true, view);
         }
         self.arch_context(node, tag, path, view);
+        if spec(node) {
+            view.extended.extend(calendar_extension(node, path, self.series, pos));
+        }
         self.arch_children(node, path, depth, view);
         path.truncate(depth);
         self.around.truncate(around);
@@ -2261,16 +2266,82 @@ fn attribute_fields(node: Node) -> Vec<String> {
     }
     let attributes = CALENDAR_FIELD_ATTRS
         .iter()
-        .filter_map(|attr| node.attribute(*attr)?.split('.').next());
-    let filters = node
-        .children()
+        .filter_map(|attr| calendar_field(node.attribute(*attr)?));
+    attributes.chain(calendar_filters(node)).map(str::to_owned).collect()
+}
+
+/// The field a calendar attribute's value starts with.
+fn calendar_field(value: &str) -> Option<&str> {
+    value.split('.').next().filter(|name| !name.is_empty())
+}
+
+/// The names of the direct `<filter>` children of `node`, which a calendar loads as fields.
+fn calendar_filters<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+    node.children()
         .filter(|c| c.has_tag_name("filter"))
-        .filter_map(|c| c.attribute("name"));
-    attributes
-        .chain(filters)
+        .filter_map(|c| c.attribute("name"))
         .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect()
+}
+
+/// The fields a spec at `path` makes the calendar it lands on load, as `attribute_fields` reads
+/// them: the direct `<filter>` children it puts inside the calendar or beside a child of it, and
+/// the calendar attributes its `<attribute>` children set (18.0
+/// `odoo/tools/template_inheritance.py:225-301`, 20.0 `:235-311`).
+fn calendar_extension(spec: Node, path: &[String], series: Option<Series>, pos: Pos) -> Option<ArchSubview> {
+    let (on_calendar, beside_child) = calendar_target(spec)?;
+    let position = spec.attribute("position");
+    let fields: Vec<&str> = if on_calendar && position == Some("attributes") {
+        set_calendar_fields(spec).collect()
+    } else if on_calendar && puts_inside(spec, series) || beside_child && matches!(position, Some("before" | "after")) {
+        calendar_filters(spec).collect()
+    } else {
+        vec![]
+    };
+    (!fields.is_empty()).then(|| ArchSubview {
+        attribute_fields: fields.into_iter().map(str::to_owned).collect(),
+        spec: Some(pos),
+        ..subview(path, "calendar")
+    })
+}
+
+/// Whether a spec locates a calendar, and whether it locates a child of one. None for a spec that
+/// is neither an xpath nor a `<calendar>`.
+fn calendar_target(spec: Node) -> Option<(bool, bool)> {
+    match spec.tag_name().name() {
+        "calendar" => Some((true, false)),
+        "xpath" => {
+            let expr = spec.attribute("expr")?.trim();
+            Some((XPATH_CALENDAR.is_match(expr), XPATH_CALENDAR_CHILD.is_match(expr)))
+        }
+        _ => None,
+    }
+}
+
+/// The fields of the calendar attributes the `<attribute>` children of `spec` set.
+fn set_calendar_fields<'a>(spec: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+    spec.descendants()
+        .filter(|a| a.has_tag_name("attribute"))
+        .filter(|a| CALENDAR_FIELD_ATTRS.contains(&a.attribute("name").unwrap_or_default()))
+        .flat_map(set_values)
+        .filter_map(calendar_field)
+}
+
+/// The values an `<attribute>` spec may start its attribute with. On an absent attribute, `add`
+/// sets just the values it adds, and the old value comes first otherwise, so each added one counts
+/// to stay on the side of silence. A `remove` alone keeps the start of what it finds.
+fn set_values<'a>(attribute: Node<'a, '_>) -> Vec<&'a str> {
+    match attribute.attribute("add").filter(|v| !v.is_empty()) {
+        Some(added) => match attribute
+            .attribute("separator")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(",")
+        {
+            " " => added.split_whitespace().collect(),
+            separator => added.split(separator).map(str::trim).collect(),
+        },
+        None if filled(attribute, "remove") => vec![],
+        None => attribute.text().map(str::trim).into_iter().collect(),
+    }
 }
 
 /// The path of the subview `node` opens when a spec puts it inside the field `path` locates, as a
@@ -2286,13 +2357,18 @@ fn spec_subview(node: Node, path: &[String], series: Option<Series>) -> Option<V
         return beside_subview(spec).then(|| path.to_vec());
     };
     let is_spec = spec.has_tag_name("xpath") || locates(spec);
-    let inside = match spec.attribute("position") {
+    let opened = path.iter().map(String::as_str).chain([field]);
+    (is_spec && puts_inside(spec, series)).then(|| opened.map(str::to_owned).collect())
+}
+
+/// Whether `spec` puts its children inside the node it locates, as a `replace` with `mode="inner"`
+/// does from `INNER_REPLACE` on.
+fn puts_inside(spec: Node, series: Option<Series>) -> bool {
+    match spec.attribute("position") {
         None | Some("inside") => true,
         Some("replace") => spec.attribute("mode") == Some("inner") && series.is_none_or(|s| s >= INNER_REPLACE),
         _ => false,
-    };
-    let opened = path.iter().map(String::as_str).chain([field]);
-    (is_spec && inside).then(|| opened.map(str::to_owned).collect())
+    }
 }
 
 /// Whether `spec` is an xpath that puts its content where a subview of a field sits, or next to it.
@@ -2307,34 +2383,207 @@ fn beside_subview(spec: Node) -> bool {
 
 /// Extends `path` with where an xpath's target sits: the subviews it reaches into and the field it
 /// locates. `around` gets those it names by tag, since only the xpath tells them apart when a field
-/// holds more than one.
+/// holds more than one. A target no step tells the place of gets `?`.
 fn xpath_steps(expr: &str, path: &mut Vec<String>, around: &mut Vec<ArchSubview>) {
+    let Some(frames) = xpath_containers(expr) else {
+        path.push(UNKNOWN_CONTEXT.to_owned());
+        return;
+    };
     let before = path.len();
-    for (field, next) in xpath_containers(expr) {
-        path.push(field.to_owned());
-        if SUBVIEWS.contains(&next) {
-            around.push(subview(path, next));
+    let mut located = None;
+    for (at, frame) in frames.iter().enumerate() {
+        match frame.place {
+            FramePlace::Subview { tag, .. } => {
+                path.push(frame.field.to_owned());
+                if SUBVIEWS.contains(&tag) {
+                    around.push(subview(path, tag));
+                }
+            }
+            FramePlace::Field if at + 1 == frames.len() => located = Some(frame),
+            FramePlace::Field | FramePlace::Unknown => {}
         }
     }
-    if path.len() == before && XPATH_AMBIGUOUS.is_match(expr) {
+    // The steps up to a located field decide where it may be; those after it stay under it.
+    let leading = located.map_or(expr, |frame| &expr[..frame.at]);
+    if path.len() == before && XPATH_AMBIGUOUS.is_match(leading) {
         path.push(UNKNOWN_CONTEXT.to_owned());
     }
-    if let Some(c) = XPATH_LAST_FIELD.captures(expr.trim()) {
-        path.push(format!("{LOCATOR}{}", &c[1]));
+    if let Some(frame) = located {
+        path.push(format!("{LOCATOR}{}", frame.field));
     }
 }
 
-/// Each field an xpath reaches into, with the step right after it. The next step is read from the
-/// end of the field step, so a field step that follows another counts too. Axes such as `/..` or
-/// `/following-sibling::x` stay in the field's own view.
-fn xpath_containers(expr: &str) -> impl Iterator<Item = (&str, &str)> {
-    XPATH_FIELD_STEP.captures_iter(expr).filter_map(|field| {
-        let rest = &expr[field.get(0)?.end()..];
-        let next = XPATH_NEXT_STEP.captures(rest).filter(|c| c.get(2).is_none())?;
-        let next = next.get(1)?.as_str();
-        let field = field.get(1)?.as_str();
-        (next != "..").then_some((field, next))
-    })
+/// Where an xpath's target sits from a field one of its steps names.
+#[derive(Clone, Copy)]
+enum FramePlace<'a> {
+    /// On the field itself.
+    Field,
+    /// Under the field, in the subview whose root the step into it names, at a depth below that
+    /// root, None once a `//` leaves it unknown.
+    Subview { tag: &'a str, depth: Option<usize> },
+    /// Left the field by an axis that may reach anywhere.
+    Unknown,
+}
+
+struct Frame<'a> {
+    field: &'a str,
+    /// The offset of the field's step in the xpath.
+    at: usize,
+    place: FramePlace<'a>,
+}
+
+/// How an xpath step moves from the node before it.
+enum StepMove<'a> {
+    Stay,
+    Child(&'a str),
+    Descendant(&'a str),
+    Parent,
+    Sibling(&'a str),
+    /// `ancestor::`, `following::` or `preceding::`, which may land in any subview or none.
+    Away,
+}
+
+/// A frame for each field an xpath steps on and the target is still under, outermost first, each
+/// moved by every step after it: one leaving its field by `..` or an axis is dropped. None when the
+/// target may have left a subview by a way that does not tell where to.
+fn xpath_containers(expr: &str) -> Option<Vec<Frame<'_>>> {
+    let mut frames: Vec<Frame> = vec![];
+    for (descendant, at, text) in xpath_step_texts(expr) {
+        let (step, test) = step_move(descendant, text);
+        frames.retain_mut(|frame| match moved(frame.place, &step) {
+            Some(place) => {
+                frame.place = place;
+                true
+            }
+            None => false,
+        });
+        let field = XPATH_FIELD_STEP.captures(test).and_then(|c| c.get(1));
+        if let Some(field) = field.filter(|f| !back_on(&frames, &step, f.as_str())) {
+            frames.push(Frame {
+                field: field.as_str(),
+                at,
+                place: FramePlace::Field,
+            });
+        }
+    }
+    let unknown = frames.iter().any(|f| matches!(f.place, FramePlace::Unknown));
+    (!unknown).then_some(frames)
+}
+
+/// Whether `step`, by `parent::` or `self::`, lands on the field `field` whose frame is innermost,
+/// which needs no frame of its own.
+fn back_on(frames: &[Frame], step: &StepMove, field: &str) -> bool {
+    let innermost = frames.last().filter(|f| matches!(f.place, FramePlace::Field));
+    matches!(step, StepMove::Parent | StepMove::Stay) && innermost.is_some_and(|f| f.field == field)
+}
+
+/// Where `step` takes a frame at `place`, None when it leaves the field. A sibling of a subview's
+/// root is the root of another subview of the field.
+fn moved<'a>(place: FramePlace<'a>, step: &StepMove<'a>) -> Option<FramePlace<'a>> {
+    match place {
+        FramePlace::Unknown => Some(place),
+        FramePlace::Field => match *step {
+            StepMove::Stay => Some(place),
+            StepMove::Child(tag) => Some(FramePlace::Subview { tag, depth: Some(0) }),
+            StepMove::Descendant(tag) => Some(FramePlace::Subview { tag, depth: None }),
+            _ => None,
+        },
+        FramePlace::Subview { tag, depth } => Some(in_subview(tag, depth, step)),
+    }
+}
+
+/// Where `step` takes a frame in the subview whose root is `tag`, `depth` below it.
+fn in_subview<'a>(tag: &'a str, depth: Option<usize>, step: &StepMove<'a>) -> FramePlace<'a> {
+    match (depth, step) {
+        (_, StepMove::Child(_)) => FramePlace::Subview {
+            tag,
+            depth: depth.map(|d| d + 1),
+        },
+        (_, StepMove::Descendant(_)) => FramePlace::Subview { tag, depth: None },
+        (Some(0), StepMove::Parent) => FramePlace::Field,
+        (Some(d), StepMove::Parent) => FramePlace::Subview {
+            tag,
+            depth: Some(d - 1),
+        },
+        (Some(0), StepMove::Sibling(sibling)) => FramePlace::Subview {
+            tag: sibling,
+            depth: Some(0),
+        },
+        (Some(_), StepMove::Sibling(_)) | (_, StepMove::Stay) => FramePlace::Subview { tag, depth },
+        _ => FramePlace::Unknown,
+    }
+}
+
+/// How an xpath step moves, and its node test with its predicates. A `//` before a step other than
+/// a child one may go anywhere.
+fn step_move(descendant: bool, text: &str) -> (StepMove<'_>, &str) {
+    let text = text.trim();
+    let (axis, test) = match text.split_once("::").filter(|(axis, _)| !axis.contains('[')) {
+        Some((axis, test)) => (axis.trim(), test.trim()),
+        None => ("", text),
+    };
+    let step = match axis_move(axis, test) {
+        StepMove::Child(tag) if descendant => StepMove::Descendant(tag),
+        step @ (StepMove::Child(_) | StepMove::Descendant(_)) => step,
+        _ if descendant => StepMove::Away,
+        step => step,
+    };
+    (step, test)
+}
+
+/// How a step along `axis`, empty for an abbreviated one, moves to the nodes `test` matches.
+fn axis_move<'a>(axis: &str, test: &'a str) -> StepMove<'a> {
+    let tag = test.split('[').next().unwrap_or_default().trim();
+    match axis {
+        "" if test == ".." => StepMove::Parent,
+        "" if test == "." || test.starts_with('@') => StepMove::Stay,
+        "" | "child" => StepMove::Child(tag),
+        _ => named_axis_move(axis, tag),
+    }
+}
+
+/// How a step along an axis written out, other than `child`, moves to the elements named `tag`.
+fn named_axis_move<'a>(axis: &str, tag: &'a str) -> StepMove<'a> {
+    match axis {
+        "parent" => StepMove::Parent,
+        "self" | "attribute" | "namespace" => StepMove::Stay,
+        "descendant" | "descendant-or-self" => StepMove::Descendant(tag),
+        "following-sibling" | "preceding-sibling" => StepMove::Sibling(tag),
+        _ => StepMove::Away,
+    }
+}
+
+/// The steps of an xpath at its top level, each with whether a `//` leads to it and its offset. A
+/// `/` inside a predicate, a call or a literal separates nothing.
+fn xpath_step_texts(expr: &str) -> Vec<(bool, usize, &str)> {
+    let bytes = expr.as_bytes();
+    let mut steps = vec![];
+    let (mut depth, mut start, mut descendant, mut at) = (0usize, 0, false, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\'' | b'"' => {
+                at = literal_end(expr, at);
+                continue;
+            }
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 => {
+                if !expr[start..at].trim().is_empty() {
+                    steps.push((descendant, start, &expr[start..at]));
+                }
+                descendant = bytes.get(at + 1) == Some(&b'/');
+                at += 1 + usize::from(descendant);
+                start = at;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if !expr[start..].trim().is_empty() {
+        steps.push((descendant, start, &expr[start..]));
+    }
+    steps
 }
 
 #[cfg(test)]
@@ -3395,6 +3644,59 @@ mod tests {
     }
 
     #[test]
+    fn records_the_fields_a_spec_adds_to_a_calendar() {
+        let extended = |spec: &str| {
+            let view = inheriting(spec);
+            assert!(view.subviews.is_empty(), "{spec}");
+            view.extended
+                .into_iter()
+                .map(|s| (s.path.join("/"), s.attribute_fields.join(",")))
+                .collect::<Vec<_>>()
+        };
+        let on = |expr: &str, position: &str, content: &str| {
+            extended(&format!(r#"<xpath expr="{expr}" {position}>{content}</xpath>"#))
+        };
+        let filters = r#"<filter name="f"/><group><filter name="deep"/></group><field name="n"/>"#;
+        let calendar = "//field[@name='a']/calendar";
+        for position in ["", r#"position="inside""#, r#"position="replace" mode="inner""#] {
+            assert_eq!(on(calendar, position, filters), [("a".to_owned(), "f".to_owned())]);
+        }
+        for position in ["before", "after"] {
+            let position = format!(r#"position="{position}""#);
+            let beside = on("//field[@name='a']/calendar/field[@name='n']", &position, filters);
+            assert_eq!(beside, [("a/~n".to_owned(), "f".to_owned())]);
+            assert!(on(calendar, &position, filters).is_empty());
+            assert!(on("//field[@name='a']/calendar//field[@name='n']", &position, filters).is_empty());
+        }
+        assert!(on(calendar, r#"position="replace""#, filters).is_empty());
+        assert!(
+            on(
+                "//field[@name='a']/calendar/field[@name='n']",
+                r#"position="inside""#,
+                filters
+            )
+            .is_empty()
+        );
+        let attributes = concat!(
+            r#"<attribute name="color">c.x</attribute><attribute name="date_stop" add="e.y,g"/>"#,
+            r#"<attribute name="all_day" remove="y"/><attribute name="string">s</attribute>"#,
+            r#"<attribute name="date_delay"></attribute>"#,
+            r#"<attribute name="date_start" add="h i" remove="j" separator=" "/>"#,
+            r#"<attribute name="string" add="k"/>"#,
+        );
+        assert_eq!(
+            on(calendar, r#"position="attributes""#, attributes),
+            [("a".to_owned(), "c,e,g,h,i".to_owned())]
+        );
+        assert_eq!(on("//calendar", "", filters), [("?".to_owned(), "f".to_owned())]);
+        let spec = r#"<calendar position="attributes"><attribute name="date_start">s</attribute></calendar>"#;
+        assert_eq!(extended(spec), [("?".to_owned(), "s".to_owned())]);
+        let spec = r#"<calendar><filter name="f"/></calendar>"#;
+        assert_eq!(extended(spec), [("?".to_owned(), "f".to_owned())]);
+        assert!(extended(r#"<field name="a" position="inside"><filter name="f"/></field>"#).is_empty());
+    }
+
+    #[test]
     fn an_xpath_on_a_subview_opens_what_it_puts_beside_it() {
         let spec =
             |position| format!(r#"<xpath expr="//field[@name='a']/tree" position="{position}"><calendar/></xpath>"#);
@@ -3497,7 +3799,79 @@ mod tests {
             r#"<xpath expr="//field[@name='a']/field[@name='b']" position="after"><field name="c"/></xpath>"#;
         assert_eq!(field_paths(&inheriting(adjacent)), [vec!["a", "~b", "c"]]);
         let up = r#"<xpath expr="//field[@name='a']/field[@name='b']/.." position="inside"><field name="c"/></xpath>"#;
-        assert_eq!(field_paths(&inheriting(up)), [vec!["a", "c"]]);
+        assert_eq!(field_paths(&inheriting(up)), [vec!["~a", "c"]]);
+    }
+
+    /// The path an xpath gives its content, and the subviews it names on the way, by path and tag.
+    fn xpath_place(expr: &str) -> (Vec<String>, Vec<(Vec<String>, String)>) {
+        let (mut path, mut around) = (vec![], vec![]);
+        xpath_steps(expr, &mut path, &mut around);
+        (path, around.into_iter().map(|s| (s.path, s.tag)).collect())
+    }
+
+    fn named(path: &[&str], tag: &str) -> (Vec<String>, String) {
+        (path.iter().map(|s| (*s).to_owned()).collect(), tag.to_owned())
+    }
+
+    #[test]
+    fn an_xpath_step_leaving_a_subview_drops_it() {
+        let (path, around) = xpath_place("//field[@name='a']/calendar/following-sibling::tree/field[@name='b']");
+        assert_eq!(
+            (path, around),
+            (vec!["a".to_owned(), "~b".to_owned()], vec![named(&["a"], "tree")])
+        );
+        let (path, around) = xpath_place("//field[@name='a']/calendar/..");
+        assert_eq!((path, around.len()), (vec!["~a".to_owned()], 0));
+        let (path, around) = xpath_place("//field[@name='a']/calendar/field[@name='b']/../..");
+        assert_eq!((path, around.len()), (vec!["~a".to_owned()], 0));
+        let (path, around) = xpath_place("//field[@name='a']/calendar/field[@name='b']/..");
+        assert_eq!((path, around), (vec!["a".to_owned()], vec![named(&["a"], "calendar")]));
+        let (path, around) = xpath_place("//field[@name='a']/calendar/group/following-sibling::div");
+        assert_eq!((path, around), (vec!["a".to_owned()], vec![named(&["a"], "calendar")]));
+        let (path, around) = xpath_place("//field[@name='a']/calendar/parent::field/list");
+        assert_eq!((path, around), (vec!["a".to_owned()], vec![named(&["a"], "list")]));
+        let (path, around) = xpath_place("//field[@name='a']/calendar/parent::field[@name='a']/list");
+        assert_eq!((path, around), (vec!["a".to_owned()], vec![named(&["a"], "list")]));
+        let (path, around) = xpath_place("//field[@name='a']/self::field[@name='a']/calendar");
+        assert_eq!((path, around), (vec!["a".to_owned()], vec![named(&["a"], "calendar")]));
+        assert_eq!(
+            xpath_place("//field[@name='a']/calendar/parent::field[@name='a']").0,
+            ["~a"]
+        );
+        assert_eq!(xpath_place("//field[@name='a']/..").0, [""; 0]);
+        assert_eq!(xpath_place("//field[@name='a']/following-sibling::group").0, [""; 0]);
+        assert_eq!(xpath_place("//calendar/field[@name='b']").0, ["?", "~b"]);
+        assert_eq!(xpath_place("//calendar/field[@name='b']/..").0, ["?"]);
+    }
+
+    #[test]
+    fn an_xpath_step_that_may_leave_a_subview_anywhere_has_an_unknown_place() {
+        for expr in [
+            "//field[@name='a']/list/field[@name='b']/ancestor::group",
+            "//field[@name='a']/list/following::div",
+            "//field[@name='a']/list/field[@name='b']/preceding::field[@name='c']",
+            "//field[@name='a']//group/..",
+            "//field[@name='a']/list//group/following-sibling::div",
+        ] {
+            let (path, around) = xpath_place(expr);
+            assert_eq!((path, around.len()), (vec!["?".to_owned()], 0), "{expr}");
+        }
+    }
+
+    #[test]
+    fn an_xpath_reads_only_its_top_level_steps() {
+        let (path, _) = xpath_place("//div[field[@name='a']/form]/field[@name='b']");
+        assert_eq!(path, ["~b"]);
+        let (path, around) = xpath_place("//field[@name='a']/list[@string='a/b']/field[@name='b']");
+        assert_eq!(
+            (path, around),
+            (vec!["a".to_owned(), "~b".to_owned()], vec![named(&["a"], "list")])
+        );
+        let (path, around) = xpath_place("//field[@name='a']/child::form//descendant::field[@name='b']");
+        assert_eq!(
+            (path, around),
+            (vec!["a".to_owned(), "~b".to_owned()], vec![named(&["a"], "form")])
+        );
     }
 
     #[test]
@@ -3505,8 +3879,12 @@ mod tests {
         for spec in [
             r#"<list><field name="c"/></list>"#,
             r#"<kanban position="inside"><field name="c"/></kanban>"#,
+            r#"<calendar position="inside"><field name="c"/></calendar>"#,
+            r#"<calendar><field name="c"/></calendar>"#,
+            r#"<xpath expr="//calendar" position="inside"><field name="c"/></xpath>"#,
+            r#"<xpath expr="/calendar"><field name="c"/></xpath>"#,
         ] {
-            assert_eq!(field_paths(&inheriting(spec)), [vec!["?", "c"]]);
+            assert_eq!(field_paths(&inheriting(spec)), [vec!["?", "c"]], "{spec}");
         }
         let added = r#"<field name="a" position="after"><list><field name="c"/></list></field>"#;
         assert_eq!(field_paths(&inheriting(added)), [vec!["~a", "c"]]);
