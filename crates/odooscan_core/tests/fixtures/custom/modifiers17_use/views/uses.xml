@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Silent on purpose: this module does not depend on modifiers17_cut, so its specs do not
+         count, though the two modules cannot both be installed. -->
+    <record id="use_lap_names" model="ir.ui.view">
+        <field name="name">modifier.job.lap.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_lap"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="use_shade_names" model="ir.ui.view">
+        <field name="name">modifier.job.shade.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_shade"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- A dependency's replace loads first, whatever the place of its record in its own module. -->
+    <record id="use_turn_names" model="ir.ui.view">
+        <field name="name">modifier.job.turn.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_turn"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The overwrite of job_rota_finish loads first, so it misses the calendar put here. -->
+    <record id="use_rota" model="ir.ui.view">
+        <field name="name">modifier.job.rota.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_rota"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="replace">
+                <calendar date_start="start">
+                    <field name="name" invisible="start"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The overwrite of job_dial_finish loads first, so it misses the calendar put here. -->
+    <record id="use_dial" model="ir.ui.view">
+        <field name="name">modifier.job.dial.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_dial"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/*[1]" position="replace">
+                <calendar date_start="start">
+                    <field name="name" invisible="start"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="use_dial_field" model="ir.ui.view">
+        <field name="name">modifier.job.dial.field</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_dial"/>
+        <field name="arch" type="xml">
+            <field name="step_ids" position="replace">
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name" invisible="start"/>
+                    </calendar>
+                </field>
+            </field>
+        </field>
+    </record>
+</odoo>
