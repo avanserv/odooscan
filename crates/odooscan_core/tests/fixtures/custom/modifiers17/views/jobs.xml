@@ -538,6 +538,485 @@
         </field>
     </record>
 
+    <record id="job_shift" model="ir.ui.view">
+        <field name="name">modifier.job.shift</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="name"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The first child of step_ids is its tree, so the calendar lands beside it, in step_ids. -->
+    <record id="job_shift_calendar" model="ir.ui.view">
+        <field name="name">modifier.job.shift.calendar</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_shift"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/*[1]" position="after">
+                <calendar date_start="start">
+                    <field name="name"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_shift_names" model="ir.ui.view">
+        <field name="name">modifier.job.shift.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_shift"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+                <field name="name" invisible="finish"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_chain" model="ir.ui.view">
+        <field name="name">modifier.job.chain</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="name"/>
+                        <field name="peer_ids">
+                            <tree>
+                                <field name="name"/>
+                                <field name="step_ids">
+                                    <calendar date_start="start">
+                                        <field name="name"/>
+                                    </calendar>
+                                </field>
+                            </tree>
+                        </field>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The outer step_ids holds no calendar, so the xpath lands in the one of the inner step_ids,
+         which the scan does not tell from the outer one. -->
+    <record id="job_chain_names" model="ir.ui.view">
+        <field name="name">modifier.job.chain.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_chain"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_turn" model="ir.ui.view">
+        <field name="name">modifier.job.turn</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_turn_finish" model="ir.ui.view">
+        <field name="name">modifier.job.turn.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_turn"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="replace">
+                <calendar date_start="finish">
+                    <field name="name"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The calendar on start is gone: only the one on finish is left. -->
+    <record id="job_turn_names" model="ir.ui.view">
+        <field name="name">modifier.job.turn.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_turn"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_term" model="ir.ui.view">
+        <field name="name">modifier.job.term</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_term_names" model="ir.ui.view">
+        <field name="name">modifier.job.term.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_term"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Loading after job_term_names, the replace takes its field away with the calendar. -->
+    <record id="job_term_finish" model="ir.ui.view">
+        <field name="name">modifier.job.term.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_term"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="replace">
+                <calendar date_start="finish">
+                    <field name="name"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_stint" model="ir.ui.view">
+        <field name="name">modifier.job.stint</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name" invisible="start"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The calendar no longer loads start, so neither modifier reading it finds it. -->
+    <record id="job_stint_finish" model="ir.ui.view">
+        <field name="name">modifier.job.stint.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_stint"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="date_start">finish</attribute>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_stint_names" model="ir.ui.view">
+        <field name="name">modifier.job.stint.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_stint"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_hue" model="ir.ui.view">
+        <field name="name">modifier.job.hue</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start" color="job_id">
+                        <field name="name" invisible="job_id"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- An add keeps the old value first: the color reads job_id.note, so the calendar still loads
+         job_id. -->
+    <record id="job_hue_note" model="ir.ui.view">
+        <field name="name">modifier.job.hue.note</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_hue"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="color" add="note" separator="."/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_hue_names" model="ir.ui.view">
+        <field name="name">modifier.job.hue.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_hue"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="job_id"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_draft" model="ir.ui.view">
+        <field name="name">modifier.job.draft</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- A primary child applies its specs to its own arch only: job_draft keeps start. -->
+    <record id="job_draft_finish" model="ir.ui.view">
+        <field name="name">modifier.job.draft.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_draft"/>
+        <field name="mode">primary</field>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="replace">
+                <calendar date_start="finish">
+                    <field name="name"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_draft_names" model="ir.ui.view">
+        <field name="name">modifier.job.draft.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_draft"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_sketch" model="ir.ui.view">
+        <field name="name">modifier.job.sketch</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_sketch_names" model="ir.ui.view">
+        <field name="name">modifier.job.sketch.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_sketch"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- As a primary child its arch receives the field job_sketch_names adds, and the name[2]
+         replace removes that field as the overwrite drops start. -->
+    <record id="job_sketch_finish" model="ir.ui.view">
+        <field name="name">modifier.job.sketch.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_sketch"/>
+        <field name="mode">primary</field>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="date_start">finish</attribute>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name'][2]" position="replace"/>
+        </field>
+    </record>
+
+    <record id="job_mill" model="ir.ui.view">
+        <field name="name">modifier.job.mill</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_mill_names" model="ir.ui.view">
+        <field name="name">modifier.job.mill.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_mill"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- On another model, Odoo leaves this extension out of the arch it checks job_mill_names on,
+         and its own arch drops the field that view adds, as job_sketch_finish does. -->
+    <record id="job_mill_board" model="ir.ui.view">
+        <field name="name">modifier.board.mill</field>
+        <field name="model">modifier.board</field>
+        <field name="inherit_id" ref="job_mill"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="date_start">finish</attribute>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name'][2]" position="replace"/>
+        </field>
+    </record>
+
+    <!-- The records from here to job_dial_finish, and job_turn with job_turn_finish, serve the
+         cases of modifiers17_use and modifiers17_cut. -->
+    <record id="job_rota" model="ir.ui.view">
+        <field name="name">modifier.job.rota</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_rota_finish" model="ir.ui.view">
+        <field name="name">modifier.job.rota.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_rota"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="date_start">finish</attribute>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_lap" model="ir.ui.view">
+        <field name="name">modifier.job.lap</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_shade" model="ir.ui.view">
+        <field name="name">modifier.job.shade</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_dial" model="ir.ui.view">
+        <field name="name">modifier.job.dial</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_dial_finish" model="ir.ui.view">
+        <field name="name">modifier.job.dial.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_dial"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="date_start">finish</attribute>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_dock" model="ir.ui.view">
+        <field name="name">modifier.job.dock</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_dock_finish" model="ir.ui.view">
+        <field name="name">modifier.job.dock.finish</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_dock"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="date_start">finish</attribute>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Odoo checks this view before job_dock_start loads, on the calendar the overwrite left. -->
+    <record id="job_dock_names" model="ir.ui.view">
+        <field name="name">modifier.job.dock.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_dock"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_dock_start" model="ir.ui.view">
+        <field name="name">modifier.job.dock.start</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_dock"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="replace">
+                <calendar date_start="start">
+                    <field name="name"/>
+                </calendar>
+            </xpath>
+        </field>
+    </record>
+
     <record id="job_peers" model="ir.ui.view">
         <field name="name">modifier.job.peers</field>
         <field name="model">modifier.job</field>

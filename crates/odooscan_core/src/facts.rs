@@ -1199,13 +1199,19 @@ pub struct ArchEmptied {
 pub struct ArchSubview {
     pub path: Vec<String>,
     pub tag: String,
-    /// The fields it loads without showing them in a `<field>`.
-    pub attribute_fields: Vec<String>,
+    /// The fields it loads without showing them in a `<field>`, each with the calendar attribute
+    /// that names it, None for a `<filter>`.
+    pub attribute_fields: Vec<(String, Option<&'static str>)>,
+    /// The calendar attributes a spec's `<attribute>` children set outright, whatever the value,
+    /// so the field the old value named no longer loads.
+    pub overwrites: Vec<&'static str>,
     /// Where the spec of an inheriting arch that adds it starts, telling apart the view's specs.
     pub spec: Option<Pos>,
     /// Put beside a subview an xpath locates, so `path` lacks the steps above the located field
     /// when that field sits in another subview.
     pub beside_located: bool,
+    /// Put in place of the subview an xpath locates, so a replace of that tag leaves it.
+    pub replacing: bool,
 }
 
 /// A widget an arch names, which the web client looks up in a registry by its name.
@@ -1243,9 +1249,12 @@ pub struct ViewFact {
     pub buttons: Vec<ArchButton>,
     pub modifiers: Vec<ArchModifier>,
     pub subviews: Vec<ArchSubview>,
-    /// The fields each spec landing on a calendar makes it load, at the spec's path. They open no
-    /// subview, so `subviews` leaves them out.
+    /// The fields each spec landing on a calendar makes it load and the attributes it overwrites,
+    /// at the spec's path. They open no subview, so `subviews` leaves them out.
     pub extended: Vec<ArchSubview>,
+    /// The subviews an xpath on a field's direct child replaces outright, by the field's path and
+    /// the tag it names.
+    pub replaced: Vec<ArchSubview>,
     /// The widgets the arch adds or its specs set, not those its specs locate by.
     pub widgets: Vec<ArchWidget>,
     /// Literal targets of `t-call`, in the arch or set by an `<attribute>` spec.
