@@ -1,0 +1,45 @@
+<odoo>
+    <record id="prov_quill.quill_page" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <div>
+                <button type="object" name="action_quill_ghost"/>
+                <span invisible="quill_ghost"/>
+                <span invisible="state =="/>
+                <field name="quill_ghost"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="prov_quill.view_quill_form_qweb" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <div>
+                <button type="object" name="action_quill_ghost"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="prov_quill.view_quill_form" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <button type="object" name="action_quill_ghost"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="prov_quill.quill_card" model="ir.ui.view">
+        <field name="inherit_id" ref="prov_quill.view_quill_form"/>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <div>
+                <button type="object" name="action_quill_ghost"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="prov_quill.quill_page" model="ir.ui.view">
+        <field name="type">form</field>
+    </record>
+</odoo>
