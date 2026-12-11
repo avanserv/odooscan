@@ -783,12 +783,21 @@ impl Walker<'_> {
             return;
         }
         view.has_arch = true;
+        let before = view.modifiers.len();
         for root in field.children().filter(Node::is_element) {
             let tag = root.tag_name().name();
             if view.kind.is_none() && !UNTYPED_ROOTS.contains(&tag) {
                 view.kind = Some(tag.to_owned());
             }
             self.arch(root, &mut Vec::new(), view);
+        }
+        if view.modifiers.len() == before {
+            return;
+        }
+        // The loader rewrites each arch field alone, so a second one's ids never reach this one's.
+        let ids = modifier::arch_ids(arch_pieces(field));
+        for m in &mut view.modifiers[before..] {
+            m.arch_ids.clone_from(&ids);
         }
     }
 
@@ -951,6 +960,7 @@ impl Walker<'_> {
             value,
             joins: joins.clone(),
             spec: spec_start,
+            arch_ids: Vec::new(),
         }));
     }
 
@@ -1863,6 +1873,22 @@ fn arch_from_elements(field: Node) -> bool {
     }
     let mut text = field.children().take_while(Node::is_text).filter_map(|t| t.text());
     !set("file") && text.all(|t| t.trim().is_empty())
+}
+
+/// The values, text, comments and processing instructions the loader serializes from an arch field
+/// and rewrites ids in: each child but the text before the first, with its tail, and an element's
+/// attributes in source order ahead of its content (18.0 `odoo/tools/convert.py:107-130`). An
+/// instruction's target is an XML name, which holds no `%`.
+fn arch_pieces<'a>(field: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+    field
+        .children()
+        .skip_while(Node::is_text)
+        .flat_map(|child| child.descendants())
+        .flat_map(|n| {
+            let content = n.text().filter(|_| n.is_text() || n.is_comment());
+            let instruction = n.pi().and_then(|pi| pi.value);
+            n.attributes().map(|a| a.value()).chain(content).chain(instruction)
+        })
 }
 
 /// The string a record's char or selection field writes, such as a view's `model` or `type`, None
@@ -3410,6 +3436,28 @@ mod tests {
 
     fn spec_values(arch: &str) -> Vec<String> {
         read_modifiers(&inheriting(arch)).into_iter().map(|m| m.2).collect()
+    }
+
+    #[test]
+    fn collects_the_ids_of_the_whole_arch_once_each() {
+        let arch = r#"%(lead)d<!-- %(a)d --><form string="%(b)d" invisible="v">%(c)s<div>%(b)d</div>
+<?x %(p)d?>%(d)d</form>%(e)d"#;
+        assert_eq!(
+            second_line(arch).modifiers[0].arch_ids,
+            ["%(a)d", "%(b)d", "%(c)s", "%(p)d", "%(d)d", "%(e)d"]
+        );
+    }
+
+    #[test]
+    fn each_arch_field_keeps_its_own_ids() {
+        let view = view(
+            r#"<record id="x" model="ir.ui.view">
+<field name="arch" type="xml"><form invisible="a %%%(x)d"><button name="%(y)d"/></form></field>
+<field name="arch" type="xml"><form invisible="b %%%(y)d"><button name="%(x)d"/></form></field>
+</record>"#,
+        );
+        let ids: Vec<_> = view.modifiers.iter().map(|m| m.arch_ids.clone()).collect();
+        assert_eq!(ids, [["%(y)d"], ["%(x)d"]]);
     }
 
     #[test]

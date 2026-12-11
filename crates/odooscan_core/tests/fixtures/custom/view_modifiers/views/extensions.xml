@@ -521,6 +521,34 @@
         </field>
     </record>
 
+    <record id="ticket_form_ids_shared" model="ir.ui.view">
+        <field name="name">modifier.ticket.form.ids.shared</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_form"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible">state %%%(base.action_partner)d</attribute>
+            </field>
+            <field name="state" position="after">
+                <button name="%(base.action_partner)d" type="action" string="Partners"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="ticket_form_ids_other" model="ir.ui.view">
+        <field name="name">modifier.ticket.form.ids.other</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_form"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible">state %%%(view_modifiers.ticket_form)d</attribute>
+            </field>
+            <field name="state" position="after">
+                <button name="%(base.action_partner)d" type="action" string="Partners"/>
+            </field>
+        </field>
+    </record>
+
     <record id="ticket_unseen" model="ir.ui.view">
         <field name="name">modifier.ticket.unseen</field>
         <field name="model">modifier.ticket</field>

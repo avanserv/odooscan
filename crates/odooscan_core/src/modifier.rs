@@ -43,9 +43,10 @@ pub fn constant(value: &str) -> bool {
 }
 
 /// The fields an expression reads: `parent.x` whole, and otherwise the name a path starts from. An
-/// expression Odoo refuses, for its syntax or a construct its walk leaves out, is the error.
-pub fn names(text: &str) -> Result<Vec<String>, String> {
-    let parsed = parse_expression(loaded(text).trim()).map_err(|e| e.error.to_string())?;
+/// expression Odoo refuses, for its syntax or a construct its walk leaves out, is the error. `arch`
+/// holds the ids the loader takes anywhere in the expression's arch, as `arch_ids` reads them.
+pub fn names(text: &str, arch: &[String]) -> Result<Vec<String>, String> {
+    let parsed = parse_expression(loaded(text, arch).trim()).map_err(|e| e.error.to_string())?;
     let mut names = BTreeSet::new();
     for name in values(parsed.expr())? {
         let root = name.split('.').next().unwrap_or_default();
@@ -59,18 +60,34 @@ pub fn names(text: &str) -> Result<Vec<String>, String> {
 }
 
 /// `text` as the data loader leaves it, with each id at `0`. Ids go first and `%%` becomes `%` after,
-/// which only `a %%%(x)d` tells apart: the loader leaves `a %%(x)d`, the other order `a %0`. An id it
-/// takes is rewritten wherever that text stands, even behind a `%`.
-fn loaded(text: &str) -> String {
-    let rewritten = ids(text)
-        .into_iter()
+/// which only `a %%%(x)d` tells apart: the loader leaves `a %%(x)d`, the other order `a %0`. An id
+/// it takes anywhere in the arch is rewritten wherever that text stands, even behind a `%`.
+fn loaded(text: &str, arch: &[String]) -> String {
+    let own = ids(text).into_iter().filter(|id| !arch.iter().any(|a| a == id));
+    let rewritten = arch
+        .iter()
+        .map(String::as_str)
+        .chain(own)
         .fold(text.to_owned(), |text, id| text.replace(id, "0"));
     rewritten.replace("%%", "%")
 }
 
+/// The ids the data loader takes in the serialized arch made of `pieces`, each once, in the order
+/// it meets them.
+pub fn arch_ids<'a>(pieces: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for id in pieces.into_iter().flat_map(ids) {
+        if !found.iter().any(|f| f == id) {
+            found.push(id.to_owned());
+        }
+    }
+    found
+}
+
 /// The `%(id)d` and `%(id)s` the data loader takes. It needs a character other than `%` ahead of one,
 /// outside the id before it, so the second of `%(a)d%(b)d` stays too. The start of `text` passes:
-/// the loader reads the serialized arch, where a quote or `>` stands before every value.
+/// the loader reads the serialized arch, where a quote, `>`, `<!--` or a blank stands before every
+/// value, text, comment and processing instruction.
 fn ids(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut taken = 0;
@@ -155,7 +172,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Vec<String> {
-        names(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+        names(text, &[]).unwrap_or_else(|e| panic!("{text}: {e}"))
     }
 
     #[test]
@@ -207,7 +224,7 @@ mod tests {
         assert_eq!(read("a == %(base.x)d"), ["a"]);
         assert_eq!(read("a == %(base.x)s"), ["a"]);
         assert_eq!(read("a %% 2"), ["a"]);
-        assert!(names("a == %%(base.x)d").is_err());
+        assert!(names("a == %%(base.x)d", &[]).is_err());
     }
 
     #[test]
@@ -218,42 +235,56 @@ mod tests {
 
     #[test]
     fn an_id_behind_a_percent_or_another_id_stays() {
-        assert!(names("a %%%(x)d").is_err());
-        assert!(names("%(x)d%(y)d").is_err());
+        assert!(names("a %%%(x)d", &[]).is_err());
+        assert!(names("%(x)d%(y)d", &[]).is_err());
     }
 
     #[test]
     fn ids_go_before_the_percent_escape() {
-        assert_eq!(loaded("a %%%(x)d"), "a %%(x)d");
-        assert_eq!(loaded("a == %%(x)d"), "a == %(x)d");
-        assert_eq!(loaded("a %% 2"), "a % 2");
-        assert_eq!(loaded("a %% %(x)d"), "a % 0");
+        assert_eq!(loaded("a %%%(x)d", &[]), "a %%(x)d");
+        assert_eq!(loaded("a == %%(x)d", &[]), "a == %(x)d");
+        assert_eq!(loaded("a %% 2", &[]), "a % 2");
+        assert_eq!(loaded("a %% %(x)d", &[]), "a % 0");
     }
 
     #[test]
     fn an_id_cannot_lead_the_next() {
-        assert_eq!(loaded("%(a)d%(b)d"), "0%(b)d");
-        assert_eq!(loaded("%(a)d+%(b)d"), "0+0");
+        assert_eq!(loaded("%(a)d%(b)d", &[]), "0%(b)d");
+        assert_eq!(loaded("%(a)d+%(b)d", &[]), "0+0");
     }
 
     #[test]
     fn an_id_is_rewritten_wherever_its_text_stands() {
-        assert_eq!(loaded("%(x)d %%%(x)d"), "0 %0");
+        assert_eq!(loaded("%(x)d %%%(x)d", &[]), "0 %0");
+    }
+
+    #[test]
+    fn an_id_the_arch_takes_elsewhere_is_rewritten_behind_a_percent() {
+        let x = ["%(x)d".to_owned()];
+        assert_eq!(names("a %%%(x)d", &x), Ok(vec!["a".to_owned()]));
+        assert!(names("a %%%(x)d", &["%(y)d".to_owned()]).is_err());
+        assert_eq!(loaded("a %%%(x)d", &x), "a %0");
+    }
+
+    #[test]
+    fn the_arch_ids_are_each_taken_once_in_order() {
+        assert_eq!(arch_ids(["a %%%(x)d", "%(x)d", "%(x)d %(y)s"]), ["%(x)d", "%(y)s"]);
+        assert!(arch_ids([""; 0]).is_empty());
     }
 
     #[test]
     fn an_id_ends_at_the_first_close_on_its_line() {
-        assert_eq!(loaded("%(a)q %(b)d"), "0");
-        assert_eq!(loaded("%()d"), "0");
-        assert_eq!(loaded("%(a\n)d"), "%(a\n)d");
+        assert_eq!(loaded("%(a)q %(b)d", &[]), "0");
+        assert_eq!(loaded("%()d", &[]), "0");
+        assert_eq!(loaded("%(a\n)d", &[]), "%(a\n)d");
     }
 
     #[test]
     fn refuses_a_syntax_error() {
-        assert!(names("a and").is_err());
-        assert!(names("  ").is_err());
-        assert!(names("a = 1").is_err());
-        assert!(names("a and\nb").is_err());
+        assert!(names("a and", &[]).is_err());
+        assert!(names("  ", &[]).is_err());
+        assert!(names("a = 1", &[]).is_err());
+        assert!(names("a and\nb", &[]).is_err());
     }
 
     #[test]
@@ -272,7 +303,7 @@ mod tests {
             "f(*a)",
             "{**a}",
         ] {
-            assert_eq!(names(text), Err(REFUSED.to_owned()), "{text}");
+            assert_eq!(names(text, &[]), Err(REFUSED.to_owned()), "{text}");
         }
     }
 
