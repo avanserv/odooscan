@@ -404,4 +404,137 @@
             </form>
         </field>
     </record>
+
+    <record id="job_span" model="ir.ui.view">
+        <field name="name">modifier.job.span</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                    <tree>
+                        <field name="name" invisible="remark"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- A spec naming a calendar by its tag alone may land on one in any subview. -->
+    <record id="job_span_calendar" model="ir.ui.view">
+        <field name="name">modifier.job.span.calendar</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_span"/>
+        <field name="arch" type="xml">
+            <xpath expr="//calendar" position="inside">
+                <field name="phase"/>
+                <field name="name" invisible="start"/>
+                <filter name="remark"/>
+            </xpath>
+            <calendar position="inside">
+                <field name="name" invisible="start"/>
+            </calendar>
+        </field>
+    </record>
+
+    <record id="job_span_steps" model="ir.ui.view">
+        <field name="name">modifier.job.span.steps</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_span"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/following-sibling::tree/field[@name='name']" position="after">
+                <field name="name" invisible="start"/>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']/calendar/.." position="inside">
+                <tree>
+                    <field name="name" invisible="start"/>
+                </tree>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']/.." position="inside">
+                <field name="name" invisible="start"/>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="remark"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_slot" model="ir.ui.view">
+        <field name="name">modifier.job.slot</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="name"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- A calendar loads its direct filters and the field its color starts with, not a nested filter. -->
+    <record id="job_slot_filters" model="ir.ui.view">
+        <field name="name">modifier.job.slot.filters</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_slot"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar" position="inside">
+                <filter name="phase"/>
+                <group>
+                    <filter name="remark"/>
+                </group>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
+                <attribute name="color">job_id.note</attribute>
+                <attribute name="date_stop" add="finish"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_slot_names" model="ir.ui.view">
+        <field name="name">modifier.job.slot.names</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_slot"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='step_ids']/calendar/field[@name='name']" position="after">
+                <field name="name" invisible="phase"/>
+                <field name="name" invisible="job_id"/>
+                <field name="name" invisible="finish"/>
+                <field name="name" invisible="remark"/>
+            </xpath>
+            <xpath expr="//field[@name='step_ids']//field[@name='name']" position="after">
+                <field name="name" invisible="phase"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="job_lane" model="ir.ui.view">
+        <field name="name">modifier.job.lane</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- A calendar an extension adds loads the filters a later spec of it puts inside. -->
+    <record id="job_lane_calendar" model="ir.ui.view">
+        <field name="name">modifier.job.lane.calendar</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_lane"/>
+        <field name="arch" type="xml">
+            <field name="step_ids" position="inside">
+                <calendar date_start="start">
+                    <field name="name" invisible="phase"/>
+                </calendar>
+            </field>
+            <xpath expr="//field[@name='step_ids']/calendar" position="inside">
+                <filter name="phase"/>
+            </xpath>
+        </field>
+    </record>
 </odoo>
