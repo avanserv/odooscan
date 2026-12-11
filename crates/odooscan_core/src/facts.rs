@@ -1203,6 +1203,9 @@ pub struct ArchSubview {
     pub attribute_fields: Vec<String>,
     /// Where the spec of an inheriting arch that adds it starts, telling apart the view's specs.
     pub spec: Option<Pos>,
+    /// Put beside a subview an xpath locates, so `path` lacks the steps above the located field
+    /// when that field sits in another subview.
+    pub beside_located: bool,
 }
 
 /// A widget an arch names, which the web client looks up in a registry by its name.
