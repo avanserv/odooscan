@@ -5107,7 +5107,7 @@ impl<'m> Ctx<'_, 'm> {
             .filter(|m| !self.lone_constant(m, view, trees))
             .collect();
         for m in read {
-            match modifier::names(&m.value.value) {
+            match modifier::names(&m.value.value, &m.arch_ids) {
                 Ok(names) => {
                     for name in &names {
                         let Some(name) = self.modifier_name(model, view, kind, m, name) else {
