@@ -83,7 +83,9 @@ const INDIRECT_VALUE: [&str; 4] = ["ref", "search", "file", "type"];
 /// Tags under which a `<field>` opens a subview on the field's comodel.
 const SUBVIEWS: &[&str] = &["list", "tree", "form", "kanban", "graph", "pivot", "calendar", "search"];
 
-/// Attributes of a calendar whose value starts with a field the view loads.
+/// Attributes of a calendar whose value starts with a field the view loads, through 19.0. saas~19.1
+/// drops `date_delay` (`40c75d3635b4`, 20.0 `odoo/addons/base/models/ir_ui_view.py:1943-1949`), so
+/// a rule reading these fields from saas~19.1 must leave it out.
 const CALENDAR_FIELD_ATTRS: [&str; 5] = ["date_start", "date_delay", "date_stop", "color", "all_day"];
 
 /// Attributes Odoo reads as Python expressions on the records of an arch.
@@ -2274,7 +2276,8 @@ fn subview(path: &[String], tag: &str) -> ArchSubview {
 }
 
 /// What `_validate_tag_calendar` adds to the view's fields (18.0
-/// `odoo/addons/base/models/ir_ui_view.py:1550-1556`). No other subview loads a field without a `<field>`.
+/// `odoo/addons/base/models/ir_ui_view.py:1550-1556`, 20.0 `:1943-1949` without `date_delay`). No
+/// other subview loads a field without a `<field>`.
 fn attribute_fields(node: Node) -> Vec<(String, Option<&'static str>)> {
     if !node.has_tag_name("calendar") {
         return vec![];
