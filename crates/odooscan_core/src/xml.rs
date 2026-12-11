@@ -33,10 +33,11 @@ static UPDATE_XMLID: LazyLock<Regex> =
 static CONTEXT_DEFAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdefault_(\w+)").unwrap());
 /// The key of a context that makes Odoo take a view for a type by its id.
 static CONTEXT_VIEW_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)_view_ref\b").unwrap());
-/// A field step followed by more steps, as in `//field[@name='line_ids']//field[...]`, reaches into
-/// the subview of line_ids.
-static XPATH_CONTAINER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"field\[@name=['"](\w+)['"]\]/+([\w*.-]+)(::)?"#).unwrap());
+/// A field step of an xpath.
+static XPATH_FIELD_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"field\[@name=['"](\w+)['"]\]"#).unwrap());
+/// The step right after a field step, which reaches into the field's subview, as in
+/// `//field[@name='line_ids']//field[...]`.
+static XPATH_NEXT_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/+([\w*.-]+)(::)?").unwrap());
 /// An xpath ending on a field step locates that field wherever it is, subviews included.
 static XPATH_LAST_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"field\[@name=['"](\w+)['"]\]$"#).unwrap());
 /// An xpath ending on the step right under a field locates a subview of that field.
@@ -800,7 +801,7 @@ impl Walker<'_> {
         }
         let depth = path.len();
         let around = self.around.len();
-        let opened = spec_subview(node, path);
+        let opened = spec_subview(node, path, self.series);
         if let Some(opened) = &opened {
             self.open_subview(opened, node, view);
         }
@@ -870,9 +871,7 @@ impl Walker<'_> {
     fn arch_context(&mut self, node: Node, tag: &str, path: &mut Vec<String>, view: &mut ViewFact) {
         match tag {
             "xpath" => xpath_steps(node.attribute("expr").unwrap_or_default(), path, &mut self.around),
-            _ if AMBIGUOUS_SPECS.contains(&tag) && node.has_attribute("position") => {
-                path.push(UNKNOWN_CONTEXT.to_owned())
-            }
+            _ if AMBIGUOUS_SPECS.contains(&tag) && spec(node) => path.push(UNKNOWN_CONTEXT.to_owned()),
             "groupby" => {
                 if let Some(name) = node.attribute("name") {
                     path.push(name.to_owned());
@@ -886,6 +885,7 @@ impl Walker<'_> {
     fn open_subview(&mut self, path: &[String], node: Node, view: &mut ViewFact) {
         let opened = ArchSubview {
             attribute_fields: attribute_fields(node),
+            spec: node.ancestors().find(|a| spec(*a)).map(|a| self.pos(a)),
             ..subview(path, node.tag_name().name())
         };
         self.around.push(opened.clone());
@@ -1286,6 +1286,11 @@ const BOOL_TEXT_CONVERTED: Series = Series { major: 10, minor: 0 };
 /// The first series that reads an empty field as the empty string (18.0
 /// `odoo/tools/convert.py:140`, 20.0 `:150`). Before, it gives `None`, which no conversion takes.
 const EMPTY_TEXT_AS_STRING: Series = Series { major: 11, minor: 0 };
+
+/// The first series in which a `replace` with `mode="inner"` puts the spec's children inside the
+/// node (18.0 `odoo/tools/template_inheritance.py:213-221`, 20.0 `:214-230`), added by
+/// `be43710ab8da` in saas~14.5. Before, Odoo ignores `mode` and replaces the node outright.
+const INNER_REPLACE: Series = Series { major: 14, minor: 5 };
 
 /// The operations an `ir.access` spells as letters of `operation`, in the order of `Perms`.
 pub fn operation_perms(operation: &str) -> [Flag; 4] {
@@ -2244,6 +2249,7 @@ fn subview(path: &[String], tag: &str) -> ArchSubview {
         path: path.to_vec(),
         tag: tag.to_owned(),
         attribute_fields: vec![],
+        spec: None,
     }
 }
 
@@ -2267,11 +2273,11 @@ fn attribute_fields(node: Node) -> Vec<String> {
         .collect()
 }
 
-/// The path of the subview `node` opens when a spec puts it inside the field `path` locates. Odoo
-/// reads only a field's direct children on the comodel, so a subview beside the field or wrapped in
-/// another element stays on the model around it. Beside a subview an xpath locates, `path` is
-/// already inside the field.
-fn spec_subview(node: Node, path: &[String]) -> Option<Vec<String>> {
+/// The path of the subview `node` opens when a spec puts it inside the field `path` locates, as a
+/// `replace` with `mode="inner"` does from `INNER_REPLACE` on. Odoo reads only a field's direct
+/// children on the comodel, so a subview beside the field or wrapped in another element stays on
+/// the model around it. Beside a subview an xpath locates, `path` is already inside the field.
+fn spec_subview(node: Node, path: &[String], series: Option<Series>) -> Option<Vec<String>> {
     if !SUBVIEWS.contains(&node.tag_name().name()) {
         return None;
     }
@@ -2280,7 +2286,11 @@ fn spec_subview(node: Node, path: &[String]) -> Option<Vec<String>> {
         return beside_subview(spec).then(|| path.to_vec());
     };
     let is_spec = spec.has_tag_name("xpath") || locates(spec);
-    let inside = matches!(spec.attribute("position"), None | Some("inside"));
+    let inside = match spec.attribute("position") {
+        None | Some("inside") => true,
+        Some("replace") => spec.attribute("mode") == Some("inner") && series.is_none_or(|s| s >= INNER_REPLACE),
+        _ => false,
+    };
     let opened = path.iter().map(String::as_str).chain([field]);
     (is_spec && inside).then(|| opened.map(str::to_owned).collect())
 }
@@ -2300,14 +2310,10 @@ fn beside_subview(spec: Node) -> bool {
 /// holds more than one.
 fn xpath_steps(expr: &str, path: &mut Vec<String>, around: &mut Vec<ArchSubview>) {
     let before = path.len();
-    // Axes such as `/..` or `/following-sibling::x` stay in the field's own view.
-    let containers = XPATH_CONTAINER
-        .captures_iter(expr)
-        .filter(|c| c.get(3).is_none() && &c[2] != "..");
-    for c in containers {
-        path.push(c[1].to_owned());
-        if SUBVIEWS.contains(&&c[2]) {
-            around.push(subview(path, &c[2]));
+    for (field, next) in xpath_containers(expr) {
+        path.push(field.to_owned());
+        if SUBVIEWS.contains(&next) {
+            around.push(subview(path, next));
         }
     }
     if path.len() == before && XPATH_AMBIGUOUS.is_match(expr) {
@@ -2316,6 +2322,19 @@ fn xpath_steps(expr: &str, path: &mut Vec<String>, around: &mut Vec<ArchSubview>
     if let Some(c) = XPATH_LAST_FIELD.captures(expr.trim()) {
         path.push(format!("{LOCATOR}{}", &c[1]));
     }
+}
+
+/// Each field an xpath reaches into, with the step right after it. The next step is read from the
+/// end of the field step, so a field step that follows another counts too. Axes such as `/..` or
+/// `/following-sibling::x` stay in the field's own view.
+fn xpath_containers(expr: &str) -> impl Iterator<Item = (&str, &str)> {
+    XPATH_FIELD_STEP.captures_iter(expr).filter_map(|field| {
+        let rest = &expr[field.get(0)?.end()..];
+        let next = XPATH_NEXT_STEP.captures(rest).filter(|c| c.get(2).is_none())?;
+        let next = next.get(1)?.as_str();
+        let field = field.get(1)?.as_str();
+        (next != "..").then_some((field, next))
+    })
 }
 
 #[cfg(test)]
@@ -3437,6 +3456,60 @@ mod tests {
         );
         let nested = r#"<field name="a" position="inside"><list><field name="b"><form/></field></list></field>"#;
         assert_eq!(spec_subviews(nested), [vec!["~a", "a"], vec!["~a", "a", "b"]]);
+        let inner = r#"<field name="a" position="replace" mode="inner"><list/></field>"#;
+        assert_eq!(spec_subviews(inner), [vec!["~a", "a"]]);
+        let inner = r#"<xpath expr="//field[@name='a']" position="replace" mode="inner"><list/></xpath>"#;
+        assert_eq!(spec_subviews(inner), [vec!["~a", "a"]]);
+        assert_eq!(
+            spec_subviews(r#"<field name="a" position="replace"><list/></field>"#),
+            [[""; 0]; 0]
+        );
+    }
+
+    #[test]
+    fn a_replace_in_inner_mode_opens_a_subview_from_saas_14_5() {
+        let record = r#"<odoo><record id="x" model="ir.ui.view"><field name="inherit_id" ref="y"/><field name="arch" type="xml"><field name="a" position="replace" mode="inner"><tree/></field></field></record></odoo>"#;
+        let opened = |series: &str| {
+            super::analyze(record, Series::parse(series))
+                .views
+                .swap_remove(0)
+                .subviews
+                .len()
+        };
+        assert_eq!(opened("14.0"), 0);
+        assert_eq!(opened("saas~14.5"), 1);
+        assert_eq!(opened("none"), 1);
+    }
+
+    fn field_paths(view: &ViewFact) -> Vec<Vec<String>> {
+        view.fields.iter().map(|f| f.path.clone()).collect()
+    }
+
+    #[test]
+    fn reads_every_field_step_of_an_xpath() {
+        let deep = r#"<xpath expr="//field[@name='a']//field[@name='b']/list" position="inside"><field name="c" invisible="d"/></xpath>"#;
+        let view = inheriting(deep);
+        assert_eq!(field_paths(&view), [vec!["a", "b", "c"]]);
+        let around = &view.modifiers[0].subviews;
+        let around: Vec<_> = around.iter().map(|s| (s.path.clone(), s.tag.as_str())).collect();
+        assert_eq!(around, [(vec!["a".to_owned(), "b".to_owned()], "list")]);
+        let adjacent =
+            r#"<xpath expr="//field[@name='a']/field[@name='b']" position="after"><field name="c"/></xpath>"#;
+        assert_eq!(field_paths(&inheriting(adjacent)), [vec!["a", "~b", "c"]]);
+        let up = r#"<xpath expr="//field[@name='a']/field[@name='b']/.." position="inside"><field name="c"/></xpath>"#;
+        assert_eq!(field_paths(&inheriting(up)), [vec!["a", "c"]]);
+    }
+
+    #[test]
+    fn a_tag_spec_on_a_subview_tag_has_an_unknown_place() {
+        for spec in [
+            r#"<list><field name="c"/></list>"#,
+            r#"<kanban position="inside"><field name="c"/></kanban>"#,
+        ] {
+            assert_eq!(field_paths(&inheriting(spec)), [vec!["?", "c"]]);
+        }
+        let added = r#"<field name="a" position="after"><list><field name="c"/></list></field>"#;
+        assert_eq!(field_paths(&inheriting(added)), [vec!["~a", "c"]]);
     }
 
     #[test]

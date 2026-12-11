@@ -1,0 +1,24 @@
+<odoo>
+    <record id="inner_form" model="ir.ui.view">
+        <field name="name">si.order.inner</field>
+        <field name="model">si.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="plain_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- Up to saas~14.4, Odoo ignores mode and puts the tree in the field's place on si.order. -->
+    <record id="inner_form_weight" model="ir.ui.view">
+        <field name="name">si.order.inner.weight</field>
+        <field name="inherit_id" ref="inner_form"/>
+        <field name="arch" type="xml">
+            <field name="plain_ids" position="replace" mode="inner">
+                <tree>
+                    <field name="weight"/>
+                </tree>
+            </field>
+        </field>
+    </record>
+</odoo>

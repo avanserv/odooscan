@@ -1,0 +1,8 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_sl_order,sl.order,model_sl_order,base.group_user,1,1,1,1
+access_sl_line,sl.line,model_sl_line,base.group_user,1,1,1,1
+access_sl_sub,sl.sub,model_sl_sub,base.group_user,1,1,1,1
+access_sl_plain,sl.plain,model_sl_plain,base.group_user,1,1,1,1
+access_sl_tag,sl.tag,model_sl_tag,base.group_user,1,1,1,1
+access_sl_line_tag,sl.line.tag,model_sl_line_tag,base.group_user,1,1,1,1
+access_sl_sub_tag,sl.sub.tag,model_sl_sub_tag,base.group_user,1,1,1,1
