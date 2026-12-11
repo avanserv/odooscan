@@ -21,6 +21,9 @@
                 <button type="object" name="action_dnoe"/>
                 <button type="object" name="limit"/>
                 <button type="object" name="state"/>
+                <button type="object" name="floor"/>
+                <button type="object" name="period"/>
+                <button type="object" name="pair"/>
                 <field name="name"/>
             </form>
         </field>

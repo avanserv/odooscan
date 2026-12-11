@@ -19,6 +19,9 @@ class MethodTicket(models.Model):
     state = fields.Char()
     weight = fields.Integer(compute="_compute_weight")
     limit = 3
+    floor = -1
+    period = 60 * 60
+    pair = [STRICT] + [LOOSE]
 
     def _set_state(self, state):
         self.state = state

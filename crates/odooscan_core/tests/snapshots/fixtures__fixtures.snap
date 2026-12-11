@@ -1067,6 +1067,9 @@ custom/method_aliases/data/calls.xml:20:34: OD320 method.ticket has no method 'a
 custom/method_aliases/views/tickets.xml:21:45: OD312 method.ticket has no method 'action_dnoe'
 custom/method_aliases/views/tickets.xml:22:45: OD312 method.ticket has no method 'limit'
 custom/method_aliases/views/tickets.xml:23:45: OD312 method.ticket has no method 'state'
+custom/method_aliases/views/tickets.xml:24:45: OD312 method.ticket has no method 'floor'
+custom/method_aliases/views/tickets.xml:25:45: OD312 method.ticket has no method 'period'
+custom/method_aliases/views/tickets.xml:26:45: OD312 method.ticket has no method 'pair'
 custom/migration_folders/migrations/1.3/post-shelves.py:1:1: OD514 folder '1.3' is above the module version 18.0.1.2.0, so Odoo never runs its scripts
 custom/migration_folders/migrations/18.0.1.3.0/post-shelves.py:1:1: OD514 folder '18.0.1.3.0' is above the module version 18.0.1.2.0, so Odoo never runs its scripts
 custom/migration_folders/migrations/19.0.1.0/end-shelves.py:1:1: OD514 folder '19.0.1.0' is above the module version 18.0.1.2.0, so Odoo never runs its scripts
