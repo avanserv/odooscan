@@ -262,8 +262,9 @@ struct ModifierName<'a> {
     level: Vec<String>,
     /// The subviews the modifier's own arch shows, which take precedence over `ViewTree::subviews`.
     arch_subviews: &'a [ArchSubview],
-    /// The field a spec locates to open the enclosing subview, which may match in any subview.
-    locator: Option<&'a str>,
+    /// The field a spec locates for the modifier, which may match in any subview under the steps
+    /// before it.
+    locator: Option<(&'a [String], &'a str)>,
 }
 
 pub struct Out<'m> {
@@ -5173,7 +5174,7 @@ impl<'m> Ctx<'_, 'm> {
             field,
             level: steps,
             arch_subviews: &m.subviews,
-            locator: spec_locator(&m.path),
+            locator: beside_locator(&m.path),
         })
     }
 
@@ -5219,15 +5220,32 @@ impl<'m> Ctx<'_, 'm> {
 
     /// Whether an extension's element may have landed in a subview of the tree, where the name
     /// would be a field of the comodel: a spec on a plain element can match inside one. A field
-    /// spec takes the first match anywhere, so a subview on a model with the locator leaves the
-    /// owner unknown too. None when the tree is unknown.
+    /// spec takes the first match under the steps before it, the subview of a field another spec
+    /// placed beside it included, so a subview there on a model with the locator leaves the owner
+    /// unknown too. None when the tree is unknown.
     fn anchored_in_subview(&self, n: &ModifierName, trees: &mut FxHashMap<String, ViewTree<'m>>) -> Option<bool> {
-        let names = [n.locator.unwrap_or(n.field), n.field];
-        self.subview_may_have(n.model, n.view, &names, trees)
+        let Some(parent) = n.view.inherit.as_deref() else {
+            return Some(false);
+        };
+        let tree = self.view_tree(full_id(&self.module.name, parent), trees)?;
+        let (under, locator) = n.locator.unwrap_or((&[], n.field));
+        let has = |comodel: String| [locator, n.field].iter().any(|name| self.may_have(&comodel, name));
+        // A subview behind a field spec that may match elsewhere is on an unknown model.
+        let may_have = |subview: &ArchSubview| {
+            self.locator_may_land(n.model, tree, &subview.path)
+                || self.arch_model(n.model, &subview.path).is_none_or(has)
+        };
+        let beside = |subview: &&ArchSubview| {
+            n.locator.is_none_or(|(under, locator)| {
+                outside(subview, under, locator) && !opens_beside(n, subview, under, locator)
+            })
+        };
+        Some(subviews_under(tree, under).filter(beside).any(may_have))
     }
 
     /// Whether the spec subview at `path` may sit in another field than the one its path resolves:
-    /// a field spec takes the first match anywhere, so the comodel is then unknown.
+    /// a field spec takes the first match under the steps before it, so the comodel is then
+    /// unknown. It may when the tree is unknown.
     fn unsure_spec_subview(
         &self,
         model: &str,
@@ -5235,28 +5253,24 @@ impl<'m> Ctx<'_, 'm> {
         path: &[String],
         trees: &mut FxHashMap<String, ViewTree<'m>>,
     ) -> bool {
-        spec_locator(path).is_some_and(|locator| self.subview_may_have(model, view, &[locator], trees) != Some(false))
+        let Some(parent) = view.inherit.as_deref().filter(|_| spec_locator(path).is_some()) else {
+            return false;
+        };
+        let tree = self.view_tree(full_id(&self.module.name, parent), trees);
+        tree.is_none_or(|tree| self.locator_may_land(model, tree, path))
     }
 
-    /// Whether a subview of the view's tree is on a model that may have one of `names`, or on an
-    /// unknown model. None when the tree is unknown.
-    fn subview_may_have(
-        &self,
-        model: &str,
-        view: &ViewFact,
-        names: &[&str],
-        trees: &mut FxHashMap<String, ViewTree<'m>>,
-    ) -> Option<bool> {
-        let Some(parent) = view.inherit.as_deref() else {
-            return Some(false);
+    /// Whether the field a spec locates to open the subview at `path` may match in a subview of
+    /// `tree` under the steps before it rather than where `path` resolves it. Those subviews are
+    /// read by their own path, so a locator of theirs counts no further.
+    fn locator_may_land(&self, model: &str, tree: &ViewTree, path: &[String]) -> bool {
+        let Some((under, locator)) = spec_locator(path) else {
+            return false;
         };
-        let tree = self.view_tree(full_id(&self.module.name, parent), trees)?;
-        let has = |comodel: String| names.iter().any(|name| self.may_have(&comodel, name));
-        Some(
-            tree.subviews
-                .iter()
-                .any(|subview| self.arch_model(model, &subview.path).is_none_or(has)),
-        )
+        let may_have = |comodel: String| self.may_have(&comodel, locator);
+        subviews_under(tree, under)
+            .filter(|subview| outside(subview, under, locator))
+            .any(|subview| self.arch_model(model, &subview.path).is_none_or(may_have))
     }
 
     /// Whether `field` may exist on `model`, even if only outside `depends` or the scan's reach. An
@@ -5483,13 +5497,64 @@ fn takes_attribute_field(tree: &ViewTree, n: &ModifierName) -> bool {
     }
 }
 
-/// The field a spec locates to open the subview `path` runs through. A locator followed by another
-/// name is a field the spec adds beside it, whose subview reads that field as any other.
-fn spec_locator(path: &[String]) -> Option<&str> {
-    match path {
-        [first, opened, ..] => first.strip_prefix(LOCATOR).filter(|locator| locator == opened),
-        _ => None,
-    }
+/// The subviews below the steps `under`: deeper ones on those steps, and any placed by a locator
+/// whose earlier steps lead to `under` or above. One at `under` exactly is where the path goes.
+fn subviews_under<'t>(tree: &'t ViewTree, under: &[String]) -> impl Iterator<Item = &'t ArchSubview> {
+    let under: Vec<&String> = subview_steps(under).collect();
+    tree.subviews.iter().copied().filter(move |subview| {
+        let mut steps = subview_steps(&subview.path);
+        let inside = under.iter().all(|u| steps.next() == Some(u)) && steps.next().is_some();
+        inside || located_under(&subview.path, &under)
+    })
+}
+
+/// Whether a locator in `path` may put the subview under the steps `under`: what follows the first
+/// one lands anywhere under the steps before it, so those must lead to `under` or above it.
+fn located_under(path: &[String], under: &[&String]) -> bool {
+    let Some(at) = path.iter().position(|s| s.starts_with(LOCATOR)) else {
+        return false;
+    };
+    at <= under.len() && path[..at].iter().zip(under).all(|(step, u)| step == *u)
+}
+
+/// Whether `subview` is one the modifier's own spec opens at the field it locates by `locator`
+/// under `under`, beside that field or inside it. Odoo locates the field before it adds the spec's
+/// content, so the match is never in there, but an earlier spec of the view applies first and may
+/// move it (18.0 `odoo/tools/template_inheritance.py:148-156`).
+fn opens_beside(n: &ModifierName, subview: &ArchSubview, under: &[String], locator: &str) -> bool {
+    let located = subview.path.get(under.len()).and_then(|s| s.strip_prefix(LOCATOR));
+    let own_spec = n.arch_subviews.iter().find_map(|s| s.spec);
+    own_spec.is_some_and(|spec| subview.spec == Some(spec))
+        && n.view.subviews.iter().any(|own| std::ptr::eq(own, subview))
+        && subview.path.starts_with(under)
+        && located == Some(locator)
+}
+
+/// Whether `subview` sits outside every field named `locator` right under the steps of `under`.
+/// Such a field comes before what it holds, so a spec's first match is never inside it.
+fn outside(subview: &ArchSubview, under: &[String], locator: &str) -> bool {
+    let depth = subview_steps(under).count();
+    subview_steps(&subview.path)
+        .nth(depth)
+        .is_none_or(|step| step != locator)
+}
+
+/// The field a spec locates to open the subview `path` runs through, with the steps before it. A
+/// locator followed by another name is a field the spec adds beside it, whose subview reads that
+/// field as any other.
+fn spec_locator(path: &[String]) -> Option<(&[String], &str)> {
+    path.windows(2).enumerate().find_map(|(at, pair)| {
+        let locator = pair[0].strip_prefix(LOCATOR).filter(|locator| *locator == pair[1])?;
+        Some((&path[..at], locator))
+    })
+}
+
+/// The first field a spec locates in `path` with something placed against it, inside the field or
+/// beside it, with the steps before it.
+fn beside_locator(path: &[String]) -> Option<(&[String], &str)> {
+    path.windows(2)
+        .enumerate()
+        .find_map(|(at, pair)| Some((&path[..at], pair[0].strip_prefix(LOCATOR)?)))
 }
 
 /// Fields of a record the XML loader fills itself (`odoo/tools/convert.py:472,476` on 20.0).
@@ -8389,13 +8454,14 @@ mod tests {
     use rustc_hash::FxHashSet;
 
     use super::{
-        CACHE_KEY_GLOBALS, MEMBER_SERIES, MagicEra, Merged, Paths, REPORT_TAG, Reach, applies, bundle_list,
-        cache_global, cached_member, callable_attr, check_module, csv_label, derived_label, exported_text,
+        CACHE_KEY_GLOBALS, MEMBER_SERIES, MagicEra, Merged, Paths, REPORT_TAG, Reach, applies, beside_locator,
+        bundle_list, cache_global, cached_member, callable_attr, check_module, csv_label, derived_label, exported_text,
         fetches_own_view, field_name, generated_view, has_last_update, hoot_adds, keeps_set, labels_at_end,
         labels_before_ondelete, lacks_domain, lone_add_applied, magic_era, may_clear, may_label, no_access_message,
         page_miss, parent_path_children, patch_form, public_write_message, qweb_asset_glob, reads_model_access,
-        reads_requires, shadowed_member, static_only, stores_parent_path, surely_clears, tuple_add_refused,
-        tuple_checked, tuple_listed, types_differ, unknown_dependency, unmatched_asset, warns_on_labels,
+        reads_requires, shadowed_member, spec_locator, static_only, stores_parent_path, surely_clears,
+        tuple_add_refused, tuple_checked, tuple_listed, types_differ, unknown_dependency, unmatched_asset,
+        warns_on_labels,
     };
     use crate::facts::{AccessRow, DefinitionSource, JsName, OptionValue, Perms, Pos, RowsClear, Spanned, UNREAD_TYPE};
     use crate::index::Index;
@@ -8417,6 +8483,34 @@ mod tests {
             model_access: true,
             domain: None,
         }
+    }
+
+    type Locate = for<'p> fn(&'p [String]) -> Option<(&'p [String], &'p str)>;
+
+    /// What `locate` finds in `segments`, owned.
+    fn locator_of(locate: Locate, segments: &[&str]) -> Option<(Vec<String>, String)> {
+        let path: Vec<String> = segments.iter().map(|s| (*s).to_owned()).collect();
+        locate(&path).map(|(before, locator)| (before.to_vec(), locator.to_owned()))
+    }
+
+    fn found(before: &[&str], locator: &str) -> Option<(Vec<String>, String)> {
+        Some((before.iter().map(|s| (*s).to_owned()).collect(), locator.to_owned()))
+    }
+
+    #[test]
+    fn a_spec_locator_opens_the_subview_of_its_own_field_anywhere_on_the_path() {
+        assert_eq!(locator_of(spec_locator, &["~a", "a"]), found(&[], "a"));
+        assert_eq!(locator_of(spec_locator, &["b", "~a", "a"]), found(&["b"], "a"));
+        assert_eq!(locator_of(spec_locator, &["~a", "b"]), None);
+        assert_eq!(locator_of(spec_locator, &["~a"]), None);
+    }
+
+    #[test]
+    fn a_beside_locator_also_takes_a_field_placed_beside_it() {
+        assert_eq!(locator_of(beside_locator, &["~a", "a"]), found(&[], "a"));
+        assert_eq!(locator_of(beside_locator, &["b", "~a", "a"]), found(&["b"], "a"));
+        assert_eq!(locator_of(beside_locator, &["~a", "b"]), found(&[], "a"));
+        assert_eq!(locator_of(beside_locator, &["~a"]), None);
     }
 
     #[test]

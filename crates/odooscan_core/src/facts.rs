@@ -1201,6 +1201,8 @@ pub struct ArchSubview {
     pub tag: String,
     /// The fields it loads without showing them in a `<field>`.
     pub attribute_fields: Vec<String>,
+    /// Where the spec of an inheriting arch that adds it starts, telling apart the view's specs.
+    pub spec: Option<Pos>,
 }
 
 /// A widget an arch names, which the web client looks up in a registry by its name.

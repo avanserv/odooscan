@@ -2011,6 +2011,21 @@ custom/sql_objects/models/pallets.py:14:64: OD227 bin: freight_pallet has no suc
 custom/sql_view_builders/models/builders.py:8:29: OD225 the view parcel_manifest of parcel.manifest selects no column weight_total, which the stored field parcel.manifest.weight_total of sql_columns needs; select one AS weight_total
 custom/sql_view_users/__manifest__.py:4:17: OD521 nothing of module 'sql_view_builders' is used, nor of what only it brings
 custom/sql_view_users/models/summary.py:7:5: OD226 _auto = False leaves drawer.summary without a table, and nothing creates the view drawer_summary; create it in init(), or drop _auto = False
+custom/subview_inner14/views/orders.xml:19:21: OD304 'weight': si.order has no field 'weight'
+custom/subview_locators/views/orders.xml:201:17: OD304 'line_ids.sub_ids.deptt': sl.sub has no field 'deptt'
+custom/subview_locators/views/orders.xml:201:48: OD316 invisible names 'deptt': sl.sub has no field 'deptt'
+custom/subview_locators/views/orders.xml:235:21: OD304 'line_ids.tag_ids.shade': sl.line.tag has no field 'shade'
+custom/subview_locators/views/orders.xml:235:52: OD316 invisible names 'shade': sl.line.tag has no field 'shade'
+custom/subview_locators/views/orders.xml:257:21: OD304 'plain_ids.weigth': sl.plain has no field 'weigth'
+custom/subview_locators/views/orders.xml:257:53: OD316 invisible names 'weigth': sl.plain has no field 'weigth'
+custom/subview_locators/views/orders.xml:280:21: OD304 'tag_ids.hue': sl.tag has no field 'hue'
+custom/subview_locators/views/orders.xml:280:50: OD316 invisible names 'hue': sl.tag has no field 'hue'
+custom/subview_locators/views/orders.xml:308:55: OD316 invisible names 'hue': sl.tag has no field 'hue'
+custom/subview_locators/views/orders.xml:360:21: OD304 'child_ids.naem': sl.order has no field 'naem'
+custom/subview_locators/views/orders.xml:360:51: OD316 invisible names 'naem': sl.order has no field 'naem'
+custom/subview_locators/views/orders.xml:371:45: OD316 invisible names 'titel': sl.order has no field 'titel'
+custom/subview_locators/views/orders.xml:395:55: OD316 invisible names 'hue': sl.tag has no field 'hue'
+custom/subview_locators/views/orders.xml:419:60: OD316 invisible names 'naem': sl.order has no field 'naem'
 custom/supers/models/supers.py:29:24: OD211 no parent class of bad.super defines '_prepare_gone', so this super() call fails
 custom/supers/models/supers.py:74:24: OD211 no parent class of bad.super.child defines '_stamp', so this super() call fails
 custom/supers/models/supers.py:85:31: OD211 no parent class of bad.super defines '_own_gone', so this super() call fails
