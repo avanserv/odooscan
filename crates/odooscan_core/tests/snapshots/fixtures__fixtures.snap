@@ -1217,10 +1217,16 @@ custom/modifiers17/views/jobs.xml:418:55: OD317 invisible reads field 'remark', 
 custom/modifiers17/views/jobs.xml:448:47: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17/views/jobs.xml:452:51: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17/views/jobs.xml:506:47: OD317 invisible reads field 'remark', which the view does not show
-custom/modifiers17/views/jobs.xml:578:47: OD316 invisible names 'deadline': modifier.job has no field 'deadline'
-custom/modifiers17/views/jobs.xml:594:21: OD304 'step_ids.deadline': modifier.step has no field 'deadline'
+custom/modifiers17/views/jobs.xml:576:47: OD317 invisible reads field 'finish', which the view does not show
+custom/modifiers17/views/jobs.xml:652:47: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:703:55: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:728:47: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:1002:47: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:1057:47: OD316 invisible names 'deadline': modifier.job has no field 'deadline'
+custom/modifiers17/views/jobs.xml:1073:21: OD304 'step_ids.deadline': modifier.step has no field 'deadline'
 custom/modifiers17/views/unlisted.xml:1:1: OD502 'views/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
 custom/modifiers173/views/tasks.xml:8:47: OD316 invisible names 'active_id': modifier.task has no field 'active_id'
+custom/modifiers17_use/views/uses.xml:34:47: OD317 invisible reads field 'start', which the view does not show
 custom/nameless_models/models/desk_lamp.py:10:7: OD401 model 'DeskShade' has no ir.model.access rule, so only the superuser can use it
 custom/nameless_models/models/desk_lamp.py:29:7: OD401 model 'DeskHood' has no ir.model.access rule, so only the superuser can use it
 custom/nameless_models/models/foreign.py:15:7: OD401 model 'DeskClamp' has no ir.model.access rule, so only the superuser can use it

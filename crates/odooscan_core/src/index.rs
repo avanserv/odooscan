@@ -814,14 +814,27 @@ pub struct ViewTree<'m> {
     pub visible: FxHashSet<ArchElement>,
     pub hidden: FxHashMap<ArchElement, &'m str>,
     /// The subviews every view of the tree opens, in scope or not, each relative to its own view.
-    pub subviews: Vec<&'m ArchSubview>,
+    pub subviews: Vec<SubviewAt<'m>>,
     /// The fields the specs of every view of the tree add to a calendar, as `ViewFact::extended`.
     pub extended: Vec<&'m ArchSubview>,
+    /// The entries of `extended` that overwrite a calendar attribute, from the views in scope that
+    /// Odoo applies with the root: one outside the scope may be missing from the database, and a
+    /// primary child applies only to its own arch.
+    pub overwrites: Vec<SubviewAt<'m>>,
+    /// The subviews those same views replace, as `ViewFact::replaced`.
+    pub replaced: Vec<SubviewAt<'m>>,
     /// The elements the own tags of the tree's views add, in scope or not, repeated when several
     /// add one.
     pub valued: Vec<ArchValued>,
     /// What the specs of the tree may leave empty, in scope or not.
     pub emptied: Vec<ArchEmptied>,
+}
+
+/// A subview or a spec on one, with its view's module and where the view's record loads in it.
+pub struct SubviewAt<'m> {
+    pub subview: &'m ArchSubview,
+    pub module: usize,
+    pub order: (usize, usize, usize),
 }
 
 /// `%(id)d` names an action by XML id, which Odoo resolves against the module of the view.
@@ -5081,8 +5094,8 @@ impl<'m> Index<'m> {
     /// the database, so a `type` it writes never counts. None when no record of the module `id`
     /// names loads before `at`: `at` creates the view, or its creator is not indexed.
     pub fn updated_type(&self, id: String, at: &ViewFact, by: usize) -> Option<Option<&'m str>> {
+        let here = self.views.place(&id, at);
         let nodes = self.views.nodes.get(&id)?;
-        let here = nodes.iter().find(|n| std::ptr::eq(n.fact, at)).map(|n| n.order);
         let earlier = |n: &&ViewNode<'m>| {
             if n.module == by {
                 here.is_some_and(|here| n.order < here)
@@ -5146,6 +5159,12 @@ impl<'m> Inheritance<'m> {
         Self { nodes, children }
     }
 
+    /// Where the record of `id` whose view is `fact` loads within its module, as `ViewNode::order`.
+    pub fn place(&self, id: &str, fact: &ViewFact) -> Option<(usize, usize, usize)> {
+        let nodes = self.nodes.get(id)?;
+        nodes.iter().find(|n| std::ptr::eq(n.fact, fact)).map(|n| n.order)
+    }
+
     /// Whether a node inherits `id` and defines another id, as a primary child does.
     pub fn has_children(&self, id: &str) -> bool {
         self.children.contains_key(id)
@@ -5185,10 +5204,17 @@ impl<'m> Inheritance<'m> {
     /// The elements of every node in the tree under `root`.
     pub fn tree(&self, root: String, modules: &'m [Module], sees: impl Fn(usize) -> bool) -> ViewTree<'m> {
         let mut tree = ViewTree::default();
+        let applied = self.walk(&root, |parent, id| self.extends(parent, id, modules));
+        let applied: FxHashSet<*const ViewNode> = applied.into_iter().map(std::ptr::from_ref).collect();
         for node in self.under(&root) {
             let module = modules[node.module].name.as_str();
             let elements = node.fact.elements.iter().map(|e| located(e, module));
-            tree.subviews.extend(node.fact.subviews.iter());
+            let at = |subview| SubviewAt {
+                subview,
+                module: node.module,
+                order: node.order,
+            };
+            tree.subviews.extend(node.fact.subviews.iter().map(at));
             tree.extended.extend(node.fact.extended.iter());
             tree.valued.extend(node.fact.valued.iter().map(|v| ArchValued {
                 path: v.path.clone(),
@@ -5199,16 +5225,42 @@ impl<'m> Inheritance<'m> {
                 attr: e.attr,
                 target: e.target.as_ref().map(|t| located(t, module)),
             }));
-            if sees(node.module) {
-                tree.visible.extend(elements);
-            } else {
+            if !sees(node.module) {
                 for e in elements {
                     tree.hidden.entry(e).or_insert(module);
                 }
+                continue;
+            }
+            tree.visible.extend(elements);
+            if applied.contains(&std::ptr::from_ref(node)) {
+                let overwrites = node.fact.extended.iter().filter(|s| !s.overwrites.is_empty());
+                tree.overwrites.extend(overwrites.map(at));
+                tree.replaced.extend(node.fact.replaced.iter().map(at));
             }
         }
         tree.root = root;
         tree
+    }
+
+    /// Whether Odoo applies the view `id` with the arch of its `parent`, as an extension of the
+    /// same model, rather than only to its own as a primary child or not at all (18.0
+    /// `odoo/addons/base/models/ir_ui_view.py:645-646`, 20.0 `:762-763`). Only a record that writes
+    /// `mode` or `inherit_id` sets the mode, and any one that may leave it primary counts as such:
+    /// coarser than the fold of `stored_primary`, and safe, as a view it wrongly leaves out can
+    /// only fail to take a field away, which keeps the rule silent.
+    fn extends(&self, parent: &str, id: &str, modules: &[Module]) -> bool {
+        let nodes = self.nodes.get(id).into_iter().flatten();
+        let mut setting = nodes.filter(|n| n.fact.writes_mode || n.fact.writes_parent);
+        let model = |id| self.sole_model(id, modules);
+        setting.all(|n| n.fact.primary == Some(false)) && model(id).is_some_and(|m| model(parent) == Some(m))
+    }
+
+    /// The model the records of `id` leave it with, empty when none names one, as `coalesce` reads
+    /// it. None when they name two or the scan cannot tell.
+    fn sole_model(&self, id: &str, modules: &[Module]) -> Option<&'m str> {
+        let mut named = self.stored(id, modules)?.into_iter().flatten();
+        let model = named.next().unwrap_or_default();
+        named.all(|m| m == model).then_some(model)
     }
 
     /// The arch positions where the records of `root` put `element`, located per module: each
@@ -5255,6 +5307,12 @@ impl<'m> Inheritance<'m> {
 
     /// The nodes of the tree under `root`, each once.
     fn under(&self, root: &str) -> Vec<&ViewNode<'m>> {
+        self.walk(root, |_, _| true)
+    }
+
+    /// The nodes of `root` and of the ids below it, going down only into the children `follow`
+    /// accepts with their parent, each once.
+    fn walk(&self, root: &str, follow: impl Fn(&str, &str) -> bool) -> Vec<&ViewNode<'m>> {
         let mut nodes = vec![];
         let mut seen = FxHashSet::default();
         let mut stack = vec![root];
@@ -5263,7 +5321,8 @@ impl<'m> Inheritance<'m> {
                 continue;
             }
             nodes.extend(self.nodes.get(id).into_iter().flatten());
-            stack.extend(self.children.get(id).into_iter().flatten().map(String::as_str));
+            let children = self.children.get(id).into_iter().flatten().map(String::as_str);
+            stack.extend(children.filter(|child| follow(id, child)));
         }
         nodes
     }
