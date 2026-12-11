@@ -1142,6 +1142,21 @@ pub struct ArchElement {
 pub struct ArchButton {
     pub path: Vec<String>,
     pub method: Spanned<String>,
+    /// The element the spec around the button locates, when its position in the parent arch tells
+    /// the button's: the spec adds no path segment, or only the locator of a field.
+    pub anchor: Option<ArchAnchor>,
+}
+
+/// The element a spec places its content against, located by one name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArchAnchor {
+    pub element: ArchElement,
+    /// When set, Odoo takes the first element of that name in document order. When not, the spec
+    /// matches more than the name, so it may take any of them.
+    pub first: bool,
+    /// How many elements of that name the spec's own content adds to the view. They land where the
+    /// anchor already is, so they cannot move it.
+    pub own: usize,
 }
 
 /// An expression of a view modifier, or the text an `<attribute>` spec gives one, at its arch
@@ -1163,6 +1178,9 @@ pub struct ArchModifier {
 /// value.
 #[derive(Debug)]
 pub struct ArchValued {
+    /// The tag's arch position: the x2many fields whose subviews enclose it, as in `ArchField`,
+    /// without the tag's own name.
+    pub path: Vec<String>,
     pub elements: Vec<ArchElement>,
     pub attrs: Vec<&'static str>,
 }
