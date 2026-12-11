@@ -266,6 +266,11 @@ struct ModifierName<'a> {
     /// The field a spec locates for the modifier, which may match in any subview under the steps
     /// before it.
     locator: Option<(&'a [String], &'a str)>,
+    /// The field a spec locates to put the modifier's element beside or inside, with the steps
+    /// before it, when the name reads that element's own level.
+    landing: Option<(&'a [String], &'a str)>,
+    /// Where the modifier's spec starts, as `ArchSubview::spec`.
+    spec: Option<Pos>,
 }
 
 pub struct Out<'m> {
@@ -5176,6 +5181,8 @@ impl<'m> Ctx<'_, 'm> {
             level: steps,
             arch_subviews: &m.subviews,
             locator: beside_locator(&m.path),
+            landing: (field == name).then(|| landing_locator(&m.path)).flatten(),
+            spec: m.spec,
         })
     }
 
@@ -5274,10 +5281,16 @@ impl<'m> Ctx<'_, 'm> {
         let Some((under, locator)) = spec_locator(path) else {
             return false;
         };
+        subviews_under(tree, under).any(|subview| self.may_land_in(model, subview, under, locator))
+    }
+
+    /// Whether the first field named `locator` under the steps `under` may sit in `subview`: one
+    /// outside every field of that name, on a model that may have it.
+    fn may_land_in(&self, model: &str, subview: &ArchSubview, under: &[String], locator: &str) -> bool {
         let may_have = |comodel: String| self.may_have(&comodel, locator);
-        subviews_under(tree, under)
-            .filter(|subview| outside(subview, under, locator) && !self.off_model(model, subview))
-            .any(|subview| self.arch_model(model, &subview.path).is_none_or(may_have))
+        outside(subview, under, locator)
+            && !self.off_model(model, subview)
+            && self.arch_model(model, &subview.path).is_none_or(may_have)
     }
 
     /// Whether `subview` is put beside one an xpath locates at a field another subview holds,
@@ -5333,8 +5346,28 @@ impl<'m> Ctx<'_, 'm> {
             mi: self.mi,
             here: id.and_then(|id| self.index.views.place(&id, n.view)),
         };
-        (!shown && !takes_attribute_field(tree, n, &order))
-            .then(|| format!("{} reads field '{}', which the view does not show", n.attr, n.field))
+        let attribute = takes_attribute_field(tree, n, &order) || self.landing_calendar_loads(tree, n, &order);
+        (!shown && !attribute).then(|| format!("{} reads field '{}', which the view does not show", n.attr, n.field))
+    }
+
+    /// Whether a calendar the located field may sit in, under the steps before the locator rather
+    /// than where the path resolves it, loads the name. Odoo puts the element at the first match in
+    /// document order (18.0 `odoo/tools/template_inheritance.py:94-100`) and checks it on that
+    /// subview's names, so any such calendar in the arch when the spec applies may be the one.
+    fn landing_calendar_loads(&self, tree: &ViewTree, n: &ModifierName, order: &Order) -> bool {
+        let Some((under, locator)) = n.landing else {
+            return false;
+        };
+        let lands = |s: &ArchSubview| s.tag == ATTRIBUTE_SUBVIEW && self.may_land_in(n.model, s, under, locator);
+        subviews_under(tree, under).filter(|s| lands(s)).any(|s| {
+            let level: Vec<String> = subview_steps(&s.path).cloned().collect();
+            let added = added_to_calendar(tree, &level, n.field);
+            remaining(tree, &level, order).into_iter().any(|at| {
+                std::ptr::eq(at.subview, s)
+                    && in_arch_before(n, at, order)
+                    && (added || loads_kept(tree, s, n.field, |o| order.first(at, o)))
+            })
+        })
     }
 
     fn qweb_calls(&self, out: &mut Out<'m>, path: &'m Path, view: &ViewFact) {
@@ -5677,13 +5710,19 @@ fn opens_beside(n: &ModifierName, subview: &ArchSubview, under: &[String], locat
         && located == Some(locator)
 }
 
-/// Whether `subview` sits outside every field named `locator` right under the steps of `under`.
-/// Such a field comes before what it holds, so a spec's first match is never inside it.
+/// Whether `subview` sits outside every field named `locator` past the steps of `under`, at any
+/// depth. Such a field comes before what it holds, so a spec's first match is never inside it.
 fn outside(subview: &ArchSubview, under: &[String], locator: &str) -> bool {
     let depth = subview_steps(under).count();
-    subview_steps(&subview.path)
-        .nth(depth)
-        .is_none_or(|step| step != locator)
+    subview_steps(&subview.path).skip(depth).all(|step| step != locator)
+}
+
+/// Whether the subview `at` is in the arch when the modifier's spec locates its field: Odoo locates
+/// it before adding the spec's content, and applies the rest of the spec, a later spec of the view
+/// and a view loading after the modifier's only afterwards.
+fn in_arch_before(n: &ModifierName, at: &SubviewAt, order: &Order) -> bool {
+    let own = n.view.subviews.iter().any(|own| std::ptr::eq(own, at.subview));
+    !order.later(at) && !(own && at.subview.spec >= n.spec)
 }
 
 /// The field a spec locates to open the subview `path` runs through, with the steps before it. A
@@ -5702,6 +5741,13 @@ fn beside_locator(path: &[String]) -> Option<(&[String], &str)> {
     path.windows(2)
         .enumerate()
         .find_map(|(at, pair)| Some((&path[..at], pair[0].strip_prefix(LOCATOR)?)))
+}
+
+/// The field a spec locates as the last step of `path`, with the steps before it: the spec puts
+/// what it holds beside that field or inside it, wherever the field matches.
+fn landing_locator(path: &[String]) -> Option<(&[String], &str)> {
+    let (last, under) = path.split_last()?;
+    Some((under, last.strip_prefix(LOCATOR)?))
 }
 
 /// Fields of a record the XML loader fills itself (`odoo/tools/convert.py:472,476` on 20.0).

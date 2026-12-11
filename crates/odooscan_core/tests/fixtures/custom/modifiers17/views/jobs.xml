@@ -1163,4 +1163,194 @@
             </field>
         </field>
     </record>
+
+    <!-- The step's lead_id, on a job, comes before the job's own, on a step, in document order. -->
+    <record id="job_heads" model="ir.ui.view">
+        <field name="name">modifier.job.heads</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="lead_id"/>
+                    </tree>
+                </field>
+                <field name="lead_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- The form lands in the step's lead_id, on a job: Odoo accepts note and refuses remark. -->
+    <record id="job_heads_form" model="ir.ui.view">
+        <field name="name">modifier.job.heads.form</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_heads"/>
+        <field name="arch" type="xml">
+            <field name="lead_id" position="inside">
+                <form>
+                    <field name="note"/>
+                    <field name="name" invisible="remark"/>
+                    <field name="name" readonly="note"/>
+                </form>
+            </field>
+        </field>
+    </record>
+
+    <!-- The step's lead_id sits in a calendar, which loads start from its date_start. -->
+    <record id="job_slots" model="ir.ui.view">
+        <field name="name">modifier.job.slots</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="lead_id"/>
+                    </calendar>
+                </field>
+                <field name="lead_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- The names land beside the step's lead_id, in a calendar loading start but not state. -->
+    <record id="job_slots_after" model="ir.ui.view">
+        <field name="name">modifier.job.slots.after</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_slots"/>
+        <field name="arch" type="xml">
+            <field name="lead_id" position="after">
+                <field name="name" invisible="start"/>
+                <field name="name" invisible="state"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The calendar sits in the step's lead_id, which comes first, so it holds no first match. -->
+    <record id="job_lanes" model="ir.ui.view">
+        <field name="name">modifier.job.lanes</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <tree>
+                        <field name="lead_id">
+                            <calendar date_start="start"/>
+                        </field>
+                    </tree>
+                </field>
+                <field name="lead_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- The name lands beside the step's lead_id, in the step tree, which shows no start. -->
+    <record id="job_lanes_after" model="ir.ui.view">
+        <field name="name">modifier.job.lanes.after</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_lanes"/>
+        <field name="arch" type="xml">
+            <field name="lead_id" position="after">
+                <field name="name" invisible="start"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The job's lead_id is the only one until the extensions below add a step calendar. -->
+    <record id="job_crews" model="ir.ui.view">
+        <field name="name">modifier.job.crews</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="lead_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- Odoo locates lead_id before adding the spec's calendar, so the name lands on the form. -->
+    <record id="job_crews_after" model="ir.ui.view">
+        <field name="name">modifier.job.crews.after</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_crews"/>
+        <field name="arch" type="xml">
+            <field name="lead_id" position="after">
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="lead_id"/>
+                    </calendar>
+                </field>
+                <field name="name" invisible="start"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The calendar comes after job_crews_after loads, so it holds no first match for it. -->
+    <record id="job_crews_later" model="ir.ui.view">
+        <field name="name">modifier.job.crews.later</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_crews"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="lead_id"/>
+                    </calendar>
+                </field>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The step calendar loads start, but a step has no user_id for the spec to match there. -->
+    <record id="job_users" model="ir.ui.view">
+        <field name="name">modifier.job.users</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="step_ids">
+                    <calendar date_start="start"/>
+                </field>
+                <field name="user_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- The name lands beside the job's user_id, on the form, which shows no start. -->
+    <record id="job_users_after" model="ir.ui.view">
+        <field name="name">modifier.job.users.after</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_users"/>
+        <field name="arch" type="xml">
+            <field name="user_id" position="after">
+                <field name="name" invisible="start"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="job_shifts" model="ir.ui.view">
+        <field name="name">modifier.job.shifts</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="lead_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- The first spec puts the step calendar ahead, so the second lands in it and finds start. -->
+    <record id="job_shifts_after" model="ir.ui.view">
+        <field name="name">modifier.job.shifts.after</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_shifts"/>
+        <field name="arch" type="xml">
+            <field name="lead_id" position="before">
+                <field name="step_ids">
+                    <calendar date_start="start">
+                        <field name="lead_id"/>
+                    </calendar>
+                </field>
+            </field>
+            <field name="lead_id" position="after">
+                <field name="name" invisible="start"/>
+            </field>
+        </field>
+    </record>
 </odoo>

@@ -1172,6 +1172,8 @@ pub struct ArchModifier {
     /// The element an `add` joins this value to, unless the spec locates none or a `remove` may
     /// empty what it joins.
     pub joins: Option<ArchElement>,
+    /// Where the spec of an inheriting arch that holds it starts, as `ArchSubview::spec`.
+    pub spec: Option<Pos>,
 }
 
 /// An element an arch adds, by each name that locates it, with the modifiers it gives a non-empty
