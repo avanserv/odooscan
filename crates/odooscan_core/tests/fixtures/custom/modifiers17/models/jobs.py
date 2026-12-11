@@ -20,5 +20,7 @@ class ModifierStep(models.Model):
 
     name = fields.Char()
     phase = fields.Char()
+    remark = fields.Char()
     start = fields.Date()
+    finish = fields.Date()
     job_id = fields.Many2one("modifier.job")

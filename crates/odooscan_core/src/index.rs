@@ -815,6 +815,8 @@ pub struct ViewTree<'m> {
     pub hidden: FxHashMap<ArchElement, &'m str>,
     /// The subviews every view of the tree opens, in scope or not, each relative to its own view.
     pub subviews: Vec<&'m ArchSubview>,
+    /// The fields the specs of every view of the tree add to a calendar, as `ViewFact::extended`.
+    pub extended: Vec<&'m ArchSubview>,
     /// The elements the own tags of the tree's views add, in scope or not, repeated when several
     /// add one.
     pub valued: Vec<ArchValued>,
@@ -5187,6 +5189,7 @@ impl<'m> Inheritance<'m> {
             let module = modules[node.module].name.as_str();
             let elements = node.fact.elements.iter().map(|e| located(e, module));
             tree.subviews.extend(node.fact.subviews.iter());
+            tree.extended.extend(node.fact.extended.iter());
             tree.valued.extend(node.fact.valued.iter().map(|v| ArchValued {
                 path: v.path.clone(),
                 elements: v.elements.iter().map(|e| located(e, module)).collect(),
