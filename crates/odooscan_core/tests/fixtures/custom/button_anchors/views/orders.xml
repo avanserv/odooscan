@@ -1,0 +1,63 @@
+<odoo>
+    <record id="order_form" model="ir.ui.view">
+        <field name="name">anchor.order.form</field>
+        <field name="model">anchor.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button type="object" name="action_confirm"/>
+                </header>
+                <field name="name"/>
+                <field name="line_ids">
+                    <list>
+                        <field name="name"/>
+                        <field name="qty"/>
+                        <button type="object" name="action_split"/>
+                    </list>
+                </field>
+                <field name="qty"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="order_form_anchors" model="ir.ui.view">
+        <field name="name">anchor.order.form.anchors</field>
+        <field name="inherit_id" ref="order_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//button[@name='action_split']" position="after">
+                <button type="object" name="action_merge"/>
+            </xpath>
+            <field name="qty" position="after">
+                <button type="object" name="action_reset"/>
+            </field>
+            <xpath expr="//button[@name='action_gone']" position="after">
+                <button type="object" name="action_reset"/>
+            </xpath>
+            <xpath expr="//button[@name='action_merge']" position="after">
+                <button type="object" name="action_reset"/>
+            </xpath>
+            <xpath expr="//form//field[@name='name']" position="after">
+                <button type="object" name="action_reset"/>
+            </xpath>
+            <button name="action_split" position="before">
+                <button type="object" name="action_close"/>
+                <button type="object" name="action_hold"/>
+            </button>
+            <field name="name" position="after">
+                <button type="object" name="action_reset"/>
+            </field>
+            <field name="line_ids" position="inside">
+                <form>
+                    <button type="object" name="action_reset"/>
+                </form>
+            </field>
+            <button name="action_confirm" position="replace">
+                <button type="object" name="action_confirm"/>
+                <button type="object" name="action_reset"/>
+            </button>
+            <xpath expr="//form//field[@name='name']" position="before">
+                <button type="object" name="_split_all"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

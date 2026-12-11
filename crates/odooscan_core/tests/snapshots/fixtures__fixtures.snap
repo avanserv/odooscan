@@ -255,6 +255,12 @@ custom/bundle_pages/static/src/minimal.js:2:28: OD608 './front' is in web.assets
 custom/bundle_pages/static/src/minimal.js:3:27: OD608 './late' is in web.assets_frontend_lazy, not in web.assets_frontend_minimal, which loads this file
 custom/bundle_pages/static/src/stray.js:1:10: OD601 './front' does not export 'nope'
 custom/bundle_pages_partial/__manifest__.py:4:24: OD503 module 'ghost_enterprise' is not on the addons path
+custom/button_anchors/views/orders.xml:33:13: OD310 no <button name="action_gone"> in view button_anchors.order_form or the views that extend it
+custom/button_anchors/views/orders.xml:43:45: OD312 anchor.line has no method 'action_close'
+custom/button_anchors/views/orders.xml:44:45: OD313 method 'action_hold' of anchor.line is private, so Odoo refuses to call it from a button
+custom/button_anchors/views/orders.xml:47:45: OD312 anchor.order has no method 'action_reset'
+custom/button_anchors/views/orders.xml:56:45: OD312 anchor.order has no method 'action_reset'
+custom/button_anchors/views/orders.xml:59:45: OD313 method '_split_all' of anchor.order is private, so Odoo refuses to call it from a button
 custom/button_calls/views/buttons.xml:9:49: OD312 button.order has no method 'action_confrim'
 custom/button_calls/views/buttons.xml:13:49: OD313 method '_helper' of button.order is private, so Odoo refuses to call it from a button
 custom/button_calls/views/buttons.xml:14:49: OD313 method 'action_audit' of button.order is private, so Odoo refuses to call it from a button

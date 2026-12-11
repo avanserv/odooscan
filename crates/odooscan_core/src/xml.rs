@@ -6,8 +6,8 @@ use roxmltree::{Attribute, Document, ExpandedName, Node, ParsingOptions};
 
 use crate::domain;
 use crate::facts::{
-    AccessRow, ActionFact, ActionValue, ActionViewId, ArchButton, ArchDomain, ArchElement, ArchEmptied, ArchField,
-    ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DeleteFact, DomainFact, FieldWrite, Flag,
+    AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied,
+    ArchField, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DeleteFact, DomainFact, FieldWrite, Flag,
     FunctionCall, Lines, Perms, Pos, RawDiag, RecordFact, RecordWrite, ReportFact, RowsClear, RuleFact, RuleGroups,
     ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
@@ -57,8 +57,12 @@ pub const UNKNOWN_CONTEXT: &str = "?";
 /// Prefix of a path segment naming a `<field position="...">` locator rather than a subview.
 pub const LOCATOR: char = '~';
 /// An xpath step that names its element, as in `field[@name='x']` or `t[@t-call="x"]`.
-static XPATH_NAMED_STEP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"([A-Za-z][\w-]*)\[@(name|id|t-call)=['"]([^'"]+)['"]\]"#).unwrap());
+const NAMED_STEP: &str = r#"([A-Za-z][\w-]*)\[@(name|id|t-call)=['"]([^'"]+)['"]\]"#;
+/// Each named step of an xpath, as `NAMED_STEP` reads it.
+static XPATH_NAMED_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(NAMED_STEP).unwrap());
+/// An xpath of one named step anywhere, whose first match is the first such element in document
+/// order.
+static XPATH_ANYWHERE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^//{NAMED_STEP}$")).unwrap());
 /// An xpath ending on a script step that names its file, the script a spec places others against.
 static XPATH_SCRIPT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"script\[@src=(?:'([^']*)'|"([^"]*)")\]$"#).unwrap());
@@ -156,6 +160,7 @@ pub fn analyze(text: &str, series: Option<Series>) -> DataFacts {
             series,
             facts: &mut facts,
             around: vec![],
+            anchor: None,
         }
         .data(root);
     }
@@ -175,6 +180,8 @@ struct Walker<'a> {
     facts: &'a mut DataFacts,
     /// The subviews around the arch position being walked, as `ArchModifier::subviews` says.
     around: Vec<ArchSubview>,
+    /// The anchor of the spec whose content is being walked, as `ArchButton::anchor` says.
+    anchor: Option<ArchAnchor>,
 }
 
 impl Walker<'_> {
@@ -373,7 +380,7 @@ impl Walker<'_> {
             .filter(|n| n.is_element() && !lends_children(*n))
         {
             let pos = self.pos(n);
-            arch_element(n, pos, &mut view);
+            arch_element(n, pos, &[], &mut view);
             if bare_attr(n, "t-esc").is_some() && !locates(n) {
                 view.escapes.push(escape(n, pos));
             }
@@ -786,7 +793,7 @@ impl Walker<'_> {
         }
         let pos = self.pos(node);
         let tag = node.tag_name().name();
-        arch_element(node, pos, view);
+        arch_element(node, pos, path, view);
         // Odoo reads a diagram's fields on the models its `node` and `arrow` name, not the view's.
         if tag == "field" && node.ancestors().any(|a| a.has_tag_name("diagram")) {
             return;
@@ -817,11 +824,32 @@ impl Walker<'_> {
             arch_domain(pos, path.clone(), fields, true, view);
         }
         self.arch_context(node, tag, path, view);
+        self.arch_children(node, path, depth, view);
+        path.truncate(depth);
+        self.around.truncate(around);
+    }
+
+    /// Walks the children of `node`. When it is a spec, `path` from `depth` on holds the segments
+    /// the spec adds itself, from which its content takes its anchor.
+    fn arch_children(&mut self, node: Node, path: &mut Vec<String>, depth: usize, view: &mut ViewFact) {
+        let (elements, buttons) = (view.elements.len(), view.buttons.len());
+        let outer = spec(node).then(|| std::mem::replace(&mut self.anchor, spec_anchor(node, &path[depth..])));
         for child in node.children().filter(Node::is_element) {
             self.arch(child, path, view);
         }
-        path.truncate(depth);
-        self.around.truncate(around);
+        let Some(outer) = outer else {
+            return;
+        };
+        if let Some(anchor) = &self.anchor {
+            let own = view.elements[elements..]
+                .iter()
+                .filter(|e| **e == anchor.element)
+                .count();
+            for anchor in view.buttons[buttons..].iter_mut().filter_map(|b| b.anchor.as_mut()) {
+                anchor.own = own;
+            }
+        }
+        self.anchor = outer;
     }
 
     /// Walks a node whose inheritance applies only its children.
@@ -878,6 +906,7 @@ impl Walker<'_> {
             view.buttons.push(ArchButton {
                 path: path.to_vec(),
                 method,
+                anchor: self.anchor.clone(),
             });
         }
     }
@@ -972,9 +1001,7 @@ impl Walker<'_> {
         if locates(node) {
             // A locator matches the first such field anywhere in the parent arch, subviews included.
             path.push(format!("{LOCATOR}{name}"));
-            for child in node.children().filter(Node::is_element) {
-                self.arch(child, path, view);
-            }
+            self.arch_children(node, path, path.len() - 1, view);
             path.pop();
             return;
         }
@@ -1545,7 +1572,7 @@ fn arch_domain(
 /// Records `node` as a locator when it is a spec, or else as an element views extending this one
 /// can locate. A spec on another tag than field matches every attribute it carries, so checking one
 /// that names the element is a necessary condition.
-fn arch_element(node: Node, pos: Pos, view: &mut ViewFact) {
+fn arch_element(node: Node, pos: Pos, path: &[String], view: &mut ViewFact) {
     old_names(node, view);
     match node.tag_name().name() {
         "xpath" => view
@@ -1559,7 +1586,7 @@ fn arch_element(node: Node, pos: Pos, view: &mut ViewFact) {
         _ if locates(node) => view
             .locators
             .extend(named_elements(node).take(1).map(|value| Spanned { value, pos })),
-        _ => added_element(node, view),
+        _ => added_element(node, path, view),
     }
 }
 
@@ -1574,13 +1601,14 @@ fn named_elements(node: Node) -> impl Iterator<Item = ArchElement> {
     })
 }
 
-fn added_element(node: Node, view: &mut ViewFact) {
+fn added_element(node: Node, path: &[String], view: &mut ViewFact) {
     let elements: Vec<ArchElement> = named_elements(node).collect();
     if elements.is_empty() {
         return;
     }
     view.elements.extend(elements.iter().cloned());
     view.valued.push(ArchValued {
+        path: path.to_vec(),
         elements,
         attrs: MODIFIERS.into_iter().filter(|attr| filled(node, attr)).collect(),
     });
@@ -2157,6 +2185,48 @@ fn literal_end(expr: &str, at: usize) -> usize {
         .iter()
         .position(|&b| b == quote)
         .map_or(expr.len(), |i| at + i + 2)
+}
+
+/// The element a spec locates by one name. Odoo takes an xpath's first match, a field spec's first
+/// field of the name, and any other spec's first element matching all its attributes but
+/// `position` (18.0 and 20.0 `odoo/tools/template_inheritance.py:84-106`). Only a match by the
+/// name alone, anywhere, is the first element of that name.
+fn spec_anchor(spec: Node, segments: &[String]) -> Option<ArchAnchor> {
+    if !at_anchor(segments) {
+        return None;
+    }
+    let (element, first) = match spec.tag_name().name() {
+        "xpath" => {
+            let expr = spec.attribute("expr")?.trim();
+            (xpath_target(expr)?, XPATH_ANYWHERE.is_match(expr))
+        }
+        "field" => {
+            let element = ArchElement {
+                tag: "field".to_owned(),
+                attr: "name".to_owned(),
+                value: spec.attribute("name")?.to_owned(),
+            };
+            (element, true)
+        }
+        _ => {
+            let element = named_elements(spec).next()?;
+            let first = spec
+                .attributes()
+                .all(|a| a.name() == "position" || a.name() == element.attr);
+            (element, first)
+        }
+    };
+    Some(ArchAnchor { element, first, own: 0 })
+}
+
+/// Whether a spec's content sits where its anchor does, by the path `segments` the spec adds:
+/// none, or the locator of a field.
+fn at_anchor(segments: &[String]) -> bool {
+    match segments {
+        [] => true,
+        [locator] => locator.starts_with(LOCATOR),
+        _ => false,
+    }
 }
 
 /// The element an xpath lands on, when its last step names it. Anything after that step, such as
@@ -2885,6 +2955,92 @@ mod tests {
         assert_eq!(methods(second_line(plain)), ["c"]);
     }
 
+    /// The anchor of the view's first button, as the step that names it, and whether it is the
+    /// first of that name.
+    fn button_anchor_of(view: &ViewFact) -> Option<(String, bool)> {
+        let anchor = view.buttons[0].anchor.as_ref()?;
+        let e = &anchor.element;
+        Some((format!("{}[@{}='{}']", e.tag, e.attr, e.value), anchor.first))
+    }
+
+    /// The anchor of a button in the spec that `open` starts.
+    fn anchored(open: &str) -> Option<(String, bool)> {
+        let tag = &open[1..open.find(' ').unwrap()];
+        button_anchor_of(&inheriting(&format!(
+            r#"{open}<button type="object" name="m"/></{tag}>"#
+        )))
+    }
+
+    #[test]
+    fn a_button_in_a_spec_keeps_the_element_the_spec_locates() {
+        let first = |step: &str| Some((step.to_owned(), true));
+        let any = |step: &str| Some((step.to_owned(), false));
+        assert_eq!(
+            anchored(r#"<field name="qty" position="after">"#),
+            first("field[@name='qty']")
+        );
+        let xpath = |expr: &str| anchored(&format!(r#"<xpath expr="{expr}" position="after">"#));
+        assert_eq!(xpath("//button[@name='a']"), first("button[@name='a']"));
+        assert_eq!(xpath(" //field[@name='qty'] "), first("field[@name='qty']"));
+        assert_eq!(xpath("//page[@name='p']//button[@name='a']"), any("button[@name='a']"));
+        assert_eq!(xpath("/form/button[@name='a']"), any("button[@name='a']"));
+        assert_eq!(
+            anchored(r#"<button name="a" position="after">"#),
+            first("button[@name='a']")
+        );
+        assert_eq!(anchored(r#"<button name="a">"#), first("button[@name='a']"));
+        assert_eq!(
+            anchored(r#"<button name="a" string="A" position="after">"#),
+            any("button[@name='a']")
+        );
+        assert_eq!(
+            anchored(r#"<div id="d" name="n" position="inside">"#),
+            any("div[@name='n']")
+        );
+        for expr in [
+            "//field[@name='line_ids']//button[@name='a']",
+            "//field[@name='line_ids']/list",
+            "//header",
+            "//field[@name='a']/..",
+            "//button[@name='a'] | //button[@name='b']",
+            "//button[@name='a' or @name='b']",
+            "//list/button[@name='a']",
+        ] {
+            assert_eq!(xpath(expr), None, "{expr}");
+        }
+        assert_eq!(anchored(r#"<list position="inside">"#), None);
+        assert_eq!(anchored(r#"<div position="inside">"#), None);
+        let root = r#"<form><field name="a"><list><button type="object" name="m"/></list></field></form>"#;
+        assert_eq!(button_anchor_of(&second_line(root)), None);
+    }
+
+    #[test]
+    fn an_anchor_counts_the_elements_of_its_name_only_its_own_spec_adds() {
+        let arch = r#"<button name="a" position="replace">
+            <button type="object" name="a"/>
+            <div><button name="a"/><field name="a"/></div>
+            <button type="object" name="m"/>
+        </button>
+        <field name="q" position="after"><button type="object" name="n"/><button name="a"/></field>"#;
+        let own: Vec<_> = inheriting(arch)
+            .buttons
+            .iter()
+            .map(|b| b.anchor.as_ref().map(|a| a.own))
+            .collect();
+        assert_eq!(own, [Some(2), Some(2), Some(0)]);
+    }
+
+    #[test]
+    fn a_subview_a_field_spec_opens_keeps_its_anchor_and_path() {
+        let spec = r#"<field name="line_ids" position="inside"><form><button type="object" name="m"/></form></field>"#;
+        let view = inheriting(spec);
+        assert_eq!(view.buttons[0].path, ["~line_ids", "line_ids"]);
+        assert_eq!(
+            button_anchor_of(&view),
+            Some(("field[@name='line_ids']".to_owned(), true))
+        );
+    }
+
     #[test]
     fn skips_buttons_that_call_no_literal_method() {
         for button in [
@@ -3116,6 +3272,13 @@ mod tests {
                 held(&[("name", "d"), ("id", "c")], &[]),
             ]
         );
+    }
+
+    #[test]
+    fn records_a_valued_element_at_its_arch_position() {
+        let arch = r#"<form><field name="a"/><field name="line_ids"><list><field name="b"/></list></field></form>"#;
+        let paths: Vec<_> = arch_view(arch).valued.into_iter().map(|v| v.path).collect();
+        assert_eq!(paths, [vec![], vec![], vec!["line_ids".to_owned()]]);
     }
 
     #[test]
