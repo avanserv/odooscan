@@ -804,10 +804,10 @@ impl Walker<'_> {
         let depth = path.len();
         let around = self.around.len();
         let opened = spec_subview(node, path, self.series);
-        if let Some(opened) = &opened {
-            self.open_subview(opened, node, view);
+        if let Some((opened, beside_located)) = &opened {
+            self.open_subview(opened, *beside_located, node, view);
         }
-        path.extend(opened.into_iter().flatten().skip(depth));
+        path.extend(opened.into_iter().flat_map(|(opened, _)| opened).skip(depth));
         view.calls.extend(t_call(node, self.lines));
         view.widgets.extend(arch_widget(node, self.lines));
         self.arch_button(node, path, view);
@@ -880,17 +880,18 @@ impl Walker<'_> {
             "groupby" => {
                 if let Some(name) = node.attribute("name") {
                     path.push(name.to_owned());
-                    self.open_subview(path, node, view);
+                    self.open_subview(path, false, node, view);
                 }
             }
             _ => {}
         }
     }
 
-    fn open_subview(&mut self, path: &[String], node: Node, view: &mut ViewFact) {
+    fn open_subview(&mut self, path: &[String], beside_located: bool, node: Node, view: &mut ViewFact) {
         let opened = ArchSubview {
             attribute_fields: attribute_fields(node),
             spec: node.ancestors().find(|a| spec(*a)).map(|a| self.pos(a)),
+            beside_located,
             ..subview(path, node.tag_name().name())
         };
         self.around.push(opened.clone());
@@ -1019,7 +1020,7 @@ impl Walker<'_> {
             let tag = child.tag_name().name();
             if SUBVIEWS.contains(&tag) {
                 path.push(name.to_owned());
-                self.open_subview(path, child, view);
+                self.open_subview(path, false, child, view);
                 self.arch(child, path, view);
                 self.around.pop();
                 path.pop();
@@ -2255,6 +2256,7 @@ fn subview(path: &[String], tag: &str) -> ArchSubview {
         tag: tag.to_owned(),
         attribute_fields: vec![],
         spec: None,
+        beside_located: false,
     }
 }
 
@@ -2347,18 +2349,19 @@ fn set_values<'a>(attribute: Node<'a, '_>) -> Vec<&'a str> {
 /// The path of the subview `node` opens when a spec puts it inside the field `path` locates, as a
 /// `replace` with `mode="inner"` does from `INNER_REPLACE` on. Odoo reads only a field's direct
 /// children on the comodel, so a subview beside the field or wrapped in another element stays on
-/// the model around it. Beside a subview an xpath locates, `path` is already inside the field.
-fn spec_subview(node: Node, path: &[String], series: Option<Series>) -> Option<Vec<String>> {
+/// the model around it. Beside a subview an xpath locates, `path` is already inside the field, and
+/// the flag says the subview is put there.
+fn spec_subview(node: Node, path: &[String], series: Option<Series>) -> Option<(Vec<String>, bool)> {
     if !SUBVIEWS.contains(&node.tag_name().name()) {
         return None;
     }
     let spec = node.parent_element()?;
     let Some(field) = path.last()?.strip_prefix(LOCATOR) else {
-        return beside_subview(spec).then(|| path.to_vec());
+        return beside_subview(spec, series).then(|| (path.to_vec(), true));
     };
     let is_spec = spec.has_tag_name("xpath") || locates(spec);
     let opened = path.iter().map(String::as_str).chain([field]);
-    (is_spec && puts_inside(spec, series)).then(|| opened.map(str::to_owned).collect())
+    (is_spec && puts_inside(spec, series)).then(|| (opened.map(str::to_owned).collect(), false))
 }
 
 /// Whether `spec` puts its children inside the node it locates, as a `replace` with `mode="inner"`
@@ -2372,12 +2375,15 @@ fn puts_inside(spec: Node, series: Option<Series>) -> bool {
 }
 
 /// Whether `spec` is an xpath that puts its content where a subview of a field sits, or next to it.
-fn beside_subview(spec: Node) -> bool {
+/// An inner `replace` puts it inside the subview from `INNER_REPLACE` on; on an unknown series the
+/// subview counts, which keeps the checks silent.
+fn beside_subview(spec: Node, series: Option<Series>) -> bool {
     let target = spec
         .attribute("expr")
         .filter(|_| spec.has_tag_name("xpath"))
         .and_then(|expr| XPATH_LAST_SUBVIEW.captures(expr.trim()));
     matches!(spec.attribute("position"), Some("before" | "after" | "replace"))
+        && !(series.is_some() && puts_inside(spec, series))
         && target.is_some_and(|c| SUBVIEWS.contains(&&c[1]))
 }
 
@@ -3714,6 +3720,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_subview_an_xpath_puts_beside_a_located_one_is_marked() {
+        let marked = |arch| -> Vec<bool> { inheriting(arch).subviews.iter().map(|s| s.beside_located).collect() };
+        let content = r#"<form><field name="b"><tree/></field></form>"#;
+        let after = format!(r#"<xpath expr="//field[@name='a']/tree" position="after">{content}</xpath>"#);
+        assert_eq!(marked(&after), [true, false]);
+        let inside =
+            r#"<xpath expr="//field[@name='a']/tree" position="inside"><field name="b"><tree/></field></xpath>"#;
+        assert_eq!(marked(inside), [false]);
+        assert_eq!(marked(r#"<field name="a" position="inside"><tree/></field>"#), [false]);
+    }
+
+    #[test]
     fn a_modifier_keeps_the_subviews_around_it() {
         let around = |mut view: ViewFact| {
             let subviews = view.modifiers.swap_remove(0).subviews;
@@ -3781,6 +3799,17 @@ mod tests {
         assert_eq!(opened("14.0"), 0);
         assert_eq!(opened("saas~14.5"), 1);
         assert_eq!(opened("none"), 1);
+        let xpath = record.replace(
+            r#"<field name="a" position="replace" mode="inner"><tree/></field>"#,
+            r#"<xpath expr="//field[@name='a']/tree" position="replace" mode="inner"><form/></xpath>"#,
+        );
+        let beside = |series: &str| {
+            let view = super::analyze(&xpath, Series::parse(series)).views.swap_remove(0);
+            view.subviews.into_iter().map(|s| s.path).collect::<Vec<_>>()
+        };
+        assert_eq!(beside("14.0"), [vec!["a"]]);
+        assert!(beside("saas~14.5").is_empty());
+        assert_eq!(beside("none"), [vec!["a"]]);
     }
 
     fn field_paths(view: &ViewFact) -> Vec<Vec<String>> {

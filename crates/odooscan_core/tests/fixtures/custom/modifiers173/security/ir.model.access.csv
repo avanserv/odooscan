@@ -1,2 +1,4 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_modifier_task,modifier.task,model_modifier_task,base.group_user,1,1,1,0
+access_modifier_stint,modifier.stint,model_modifier_stint,base.group_user,1,1,1,0
+access_modifier_crew,modifier.crew,model_modifier_crew,base.group_user,1,1,1,0

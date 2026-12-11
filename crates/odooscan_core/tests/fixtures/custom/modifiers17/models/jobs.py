@@ -1,3 +1,5 @@
+from board_layouts import BoardLayout  # A library the scan does not read, which may add peer_ids.
+
 from odoo import fields, models
 
 
@@ -24,3 +26,12 @@ class ModifierStep(models.Model):
     start = fields.Date()
     finish = fields.Date()
     job_id = fields.Many2one("modifier.job")
+    peer_ids = fields.Many2many("modifier.job")
+
+
+class ModifierBoard(BoardLayout, models.Model):
+    _name = "modifier.board"
+    _description = "Modifier board"
+
+    name = fields.Char()
+    step_ids = fields.Many2many("modifier.step")
