@@ -940,28 +940,88 @@ impl Walker<'_> {
     /// The attributes of a spec or an xpath locate an element, so they are no modifiers. Content keeps
     /// its attributes, `position` among them.
     fn arch_modifiers(&self, node: Node, path: &[String], view: &mut ViewFact) {
-        let found: Vec<(&'static str, Spanned<String>)> = if node.has_tag_name("attribute") {
-            spec_modifier(node, self.lines).into_iter().collect()
+        let found: Vec<Given> = if node.has_tag_name("attribute") {
+            view.separators.extend(self.refused_separator(node));
+            self.spec_modifier(node).into_iter().collect()
         } else if locates(node) || node.has_tag_name("xpath") {
             vec![]
         } else {
-            let read = |attr| Some((attr, attr_value(node, attr, self.lines)?));
+            let read = |attr| Some(Given::plain(attr, attr_value(node, attr, self.lines)?));
             MODIFIERS.into_iter().filter_map(read).collect()
         };
         let joins = joined_element(node);
         let parsed = found
             .into_iter()
-            .filter(|(_, value)| joins.is_some() || !modifier::constant(&value.value));
+            .filter(|g| joins.is_some() || !modifier::constant(&g.value.value));
         let spec_start = node.ancestors().find(|a| spec(*a)).map(|a| self.pos(a));
-        view.modifiers.extend(parsed.map(|(attr, value)| ArchModifier {
+        view.modifiers.extend(parsed.map(|g| ArchModifier {
             path: path.to_vec(),
             subviews: self.around.clone(),
-            attr,
-            value,
+            attr: g.attr,
+            value: g.value,
             joins: joins.clone(),
+            added: g.added,
+            glue: g.glue,
             spec: spec_start,
             arch_ids: Vec::new(),
         }));
+    }
+
+    /// The expression an `<attribute>` spec gives a modifier: its text, or its `add`. From
+    /// `ADD_WRAPPED` the `add` reads alone, unless Odoo refuses the separator. Before, it is what
+    /// `modifier::join` leaves of it, glued as `ArchModifier::glue` says.
+    fn spec_modifier(&self, node: Node) -> Option<Given> {
+        let attr = MODIFIERS.into_iter().find(|a| node.attribute("name") == Some(a))?;
+        if !node.has_attribute("add") {
+            return Some(Given::plain(attr, spec_raw(node, self.lines)?));
+        }
+        let add = attr_value(node, "add", self.lines)?;
+        let separator = node.attribute("separator");
+        let glue = match self.series {
+            Some(s) if s < ADD_WRAPPED => separator.unwrap_or(","),
+            _ => return and_or(separator).then_some(Given::added(attr, add, None)),
+        };
+        // Python refuses to split at an empty separator, which `refused_separator` reports.
+        if glue.is_empty() {
+            return None;
+        }
+        let padded = glue.starts_with(char::is_whitespace) && glue.ends_with(char::is_whitespace);
+        let glue = (!(padded && and_or(separator))).then(|| glue.to_owned());
+        let value = modifier::join("", &add.value, separator);
+        (!value.is_empty()).then(|| Given::added(attr, Spanned { value, pos: add.pos }, glue))
+    }
+
+    /// OD315 on an `<attribute>` spec whose filled `add` or `remove` Odoo refuses to join to a
+    /// modifier for its separator: from `ADD_WRAPPED` any but `and` or `or`, before it an empty
+    /// one, which Python cannot split at. At the separator, or at the spec when none. Odoo reads an
+    /// `<attribute>` only under a spec placed at `attributes`.
+    fn refused_separator(&self, node: Node) -> Option<RawDiag> {
+        let attr = MODIFIERS.into_iter().find(|a| node.attribute("name") == Some(a))?;
+        let applied = node.ancestors().skip(1).find(|a| spec(*a));
+        let applied = applied.is_some_and(|s| s.attribute("position") == Some("attributes"));
+        let joins = filled(node, "add") || filled(node, "remove");
+        let separator = node.attribute("separator");
+        let (refused, why) = match self.series {
+            Some(s) if s < ADD_WRAPPED => (
+                separator == Some(""),
+                "Odoo cannot split a modifier at an empty separator",
+            ),
+            _ => (
+                !and_or(separator),
+                "Odoo joins an add or a remove to a modifier by 'and' or 'or' only",
+            ),
+        };
+        if !(applied && joins && refused) {
+            return None;
+        }
+        let (pos, message) = match attr_value(node, "separator", self.lines) {
+            Some(s) => (s.pos, format!("invalid {attr} separator '{}': {why}", s.value)),
+            None => (
+                self.pos(node),
+                format!("invalid {attr} spec without a separator: {why}"),
+            ),
+        };
+        Some(RawDiag::new("OD315", pos, message))
     }
 
     fn arch_attrs(&mut self, node: Node, pos: Pos) {
@@ -1321,6 +1381,12 @@ const EMPTY_TEXT_AS_STRING: Series = Series { major: 11, minor: 0 };
 /// `be43710ab8da` in saas~14.5. Before, Odoo ignores `mode` and replaces the node outright.
 const INNER_REPLACE: Series = Series { major: 14, minor: 5 };
 
+/// The first series that joins an `add` to a modifier as `(value) and (add)` or `(value) or (add)`,
+/// refusing any other separator (18.0 `odoo/tools/template_inheritance.py:246-282`, 20.0
+/// `:256-292`), added by `121c19d0ebdf` in saas~17.3. Before, it splits and joins as
+/// `modifier::join` does.
+const ADD_WRAPPED: Series = Series { major: 17, minor: 3 };
+
 /// The operations an `ir.access` spells as letters of `operation`, in the order of `Perms`.
 pub fn operation_perms(operation: &str) -> [Flag; 4] {
     ['r', 'u', 'c', 'd'].map(|letter| Flag::Set(operation.contains(letter)))
@@ -1552,18 +1618,37 @@ fn spec_target(node: Node) -> Option<ArchElement> {
     }
 }
 
-/// The expression an `<attribute>` spec gives a modifier: its text, or an `add`, which Odoo joins to
-/// the value it finds by `and` or `or`, so it reads alone. Any other separator splits the value at
-/// places only that value tells.
-fn spec_modifier(node: Node, lines: &Lines) -> Option<(&'static str, Spanned<String>)> {
-    let attr = MODIFIERS.into_iter().find(|a| node.attribute("name") == Some(a))?;
-    let joined = matches!(node.attribute("separator").map(str::trim), Some("and" | "or"));
-    let value = match node.has_attribute("add") {
-        true if joined => attr_value(node, "add", lines)?,
-        true => return None,
-        false => spec_raw(node, lines)?,
-    };
-    Some((attr, value))
+/// A modifier value as an arch gives it, before its arch position is known.
+struct Given {
+    attr: &'static str,
+    value: Spanned<String>,
+    added: bool,
+    glue: Option<String>,
+}
+
+impl Given {
+    fn plain(attr: &'static str, value: Spanned<String>) -> Self {
+        Self {
+            attr,
+            value,
+            added: false,
+            glue: None,
+        }
+    }
+
+    fn added(attr: &'static str, value: Spanned<String>, glue: Option<String>) -> Self {
+        Self {
+            attr,
+            value,
+            added: true,
+            glue,
+        }
+    }
+}
+
+/// Whether Odoo takes `separator` for a modifier from `ADD_WRAPPED`, which trims it first.
+fn and_or(separator: Option<&str>) -> bool {
+    matches!(separator.map(str::trim), Some("and" | "or"))
 }
 
 fn identifier(name: &str) -> bool {
@@ -1644,7 +1729,10 @@ fn added_element(node: Node, path: &[String], view: &mut ViewFact) {
     view.valued.push(ArchValued {
         path: path.to_vec(),
         elements,
-        attrs: MODIFIERS.into_iter().filter(|attr| filled(node, attr)).collect(),
+        attrs: MODIFIERS
+            .into_iter()
+            .filter_map(|attr| Some((attr, node.attribute(attr).filter(|v| !v.is_empty())?.to_owned())))
+            .collect(),
     });
 }
 
@@ -3268,9 +3356,14 @@ mod tests {
 
     /// The view of a record that extends another with the specs `arch`.
     fn inheriting(arch: &str) -> ViewFact {
-        view(&format!(
-            r#"<record id="x" model="ir.ui.view"><field name="inherit_id" ref="y"/><field name="arch" type="xml"><data>{arch}</data></field></record>"#
-        ))
+        inheriting_in(arch, None)
+    }
+
+    fn inheriting_in(arch: &str, series: Option<Series>) -> ViewFact {
+        let record = format!(
+            r#"<odoo><record id="x" model="ir.ui.view"><field name="inherit_id" ref="y"/><field name="arch" type="xml"><data>{arch}</data></field></record></odoo>"#
+        );
+        super::analyze(&record, series).views.swap_remove(0)
     }
 
     fn buttons(arch: &str) -> Vec<(Vec<String>, String, u32, u32)> {
@@ -3541,6 +3634,115 @@ mod tests {
         );
     }
 
+    fn refused_separators(attribute: &str) -> Vec<(String, u32, u32)> {
+        let spec = format!("<field name=\"a\" position=\"attributes\">\n{attribute}</field>");
+        let read = |d: &RawDiag| (d.message.clone(), d.pos.line, d.pos.col);
+        inheriting(&spec).separators.iter().map(read).collect()
+    }
+
+    #[test]
+    fn a_separator_other_than_and_or_or_is_refused_at_the_separator() {
+        let attribute = r#"<attribute name="invisible" add="b" separator=","/>"#;
+        let why = "Odoo joins an add or a remove to a modifier by 'and' or 'or' only";
+        assert_eq!(
+            refused_separators(attribute),
+            [(format!("invalid invisible separator ',': {why}"), 2, 48)]
+        );
+        let attribute = r#"<attribute name="readonly" remove="b"/>"#;
+        assert_eq!(
+            refused_separators(attribute),
+            [(format!("invalid readonly spec without a separator: {why}"), 2, 1)]
+        );
+    }
+
+    #[test]
+    fn a_separator_is_free_without_a_filled_add_or_remove_on_a_modifier() {
+        for attribute in [
+            r#"<attribute name="invisible" add="b" separator=" and "/>"#,
+            r#"<attribute name="invisible" remove="b" separator="or"/>"#,
+            r#"<attribute name="invisible" add="" remove="" separator=","/>"#,
+            r#"<attribute name="invisible" separator=",">b</attribute>"#,
+            r#"<attribute name="class" add="b" separator=","/>"#,
+        ] {
+            assert_eq!(refused_separators(attribute), [], "{attribute}");
+        }
+        let stray = r#"<attribute name="invisible" add="b" separator=","/>"#;
+        assert!(arch_view(&format!("<form>{stray}</form>")).separators.is_empty());
+        let after = format!(r#"<field name="a" position="after">{stray}</field>"#);
+        assert!(inheriting(&after).separators.is_empty());
+    }
+
+    /// The view of an extension whose single `<attribute>` spec is `attribute`, in `series`.
+    fn added_in(attribute: &str, series: &str) -> ViewFact {
+        let arch = format!(r#"<field name="a" position="attributes">{attribute}</field>"#);
+        inheriting_in(&arch, Series::parse(series))
+    }
+
+    fn joined_parts(m: &ArchModifier) -> (String, bool, Option<String>) {
+        (m.value.value.clone(), m.added, m.glue.clone())
+    }
+
+    #[test]
+    fn an_add_before_saas_17_3_reads_as_split_and_joined() {
+        let read = |attribute: &str| {
+            let view = added_in(attribute, "saas~17.2");
+            assert_eq!(view.separators.len(), 0, "{attribute}");
+            view.modifiers.iter().map(joined_parts).collect::<Vec<_>>()
+        };
+        let glued = |value: &str, glue: &str| vec![(value.to_owned(), true, Some(glue.to_owned()))];
+        assert_eq!(
+            read(r#"<attribute name="invisible" add="b or c" separator="or"/>"#),
+            glued("borc", "or")
+        );
+        assert_eq!(read(r#"<attribute name="invisible" add="b"/>"#), glued("b", ","));
+        assert_eq!(
+            read(r#"<attribute name="invisible" add="b c" separator=" "/>"#),
+            glued("b c", " ")
+        );
+        assert_eq!(
+            read(r#"<attribute name="invisible" add="b" separator=" or"/>"#),
+            glued("b", " or")
+        );
+        let padded = r#"<attribute name="invisible" add=" true" separator=" or "/>"#;
+        assert_eq!(read(padded), [("true".to_owned(), true, None)]);
+        assert_eq!(read(r#"<attribute name="invisible" add=" " separator=" or "/>"#), []);
+    }
+
+    #[test]
+    fn an_empty_separator_before_saas_17_3_is_refused_with_a_filled_add_or_remove() {
+        let refused = |attribute: &str| {
+            let view = added_in(attribute, "saas~17.2");
+            assert!(view.modifiers.is_empty(), "{attribute}");
+            view.separators.into_iter().map(|d| d.message).collect::<Vec<_>>()
+        };
+        let message = "invalid invisible separator '': Odoo cannot split a modifier at an empty separator";
+        for attribute in [
+            r#"<attribute name="invisible" add="b" separator=""/>"#,
+            r#"<attribute name="invisible" remove="b" separator=""/>"#,
+            r#"<attribute name="invisible" add=" " separator=""/>"#,
+        ] {
+            assert_eq!(refused(attribute), [message], "{attribute}");
+        }
+        let free = r#"<attribute name="invisible" add="" separator=""/>"#;
+        assert!(refused(free).is_empty(), "{free}");
+        // Odoo refuses this one too, but the rule reads only modifiers.
+        let unread = r#"<attribute name="class" add="b" separator=""/>"#;
+        assert!(refused(unread).is_empty(), "{unread}");
+    }
+
+    #[test]
+    fn an_add_from_saas_17_3_reads_alone_by_and_or_or() {
+        let wrapped = "saas~17.3";
+        let padded = added_in(r#"<attribute name="invisible" add=" true" separator=" or "/>"#, wrapped);
+        assert_eq!(
+            padded.modifiers.iter().map(joined_parts).collect::<Vec<_>>(),
+            [(" true".to_owned(), true, None)]
+        );
+        let comma = added_in(r#"<attribute name="invisible" add="b" separator=","/>"#, wrapped);
+        assert!(comma.modifiers.is_empty());
+        assert_eq!(comma.separators.len(), 1);
+    }
+
     #[test]
     fn an_add_joins_the_element_its_spec_locates() {
         let joined = |spec: &str| {
@@ -3644,14 +3846,14 @@ mod tests {
             (names, v.attrs)
         };
         let valued: Vec<_> = arch_view(arch).valued.into_iter().map(read).collect();
-        let held = |names: &[(&str, &str)], attrs: &[&'static str]| {
+        let held = |names: &[(&str, &str)], attrs: &[(&'static str, &str)]| {
             let names: Vec<_> = names.iter().map(|&(a, v)| (a.to_owned(), v.to_owned())).collect();
-            (names, attrs.to_vec())
+            (names, attrs.iter().map(|&(a, v)| (a, v.to_owned())).collect::<Vec<_>>())
         };
         assert_eq!(
             valued,
             [
-                held(&[("name", "a")], &["readonly", "required"]),
+                held(&[("name", "a")], &[("readonly", "b"), ("required", "0")]),
                 held(&[("name", "d"), ("id", "c")], &[]),
             ]
         );
