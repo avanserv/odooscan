@@ -1353,4 +1353,77 @@
             </field>
         </field>
     </record>
+
+    <!-- Before saas~17.3 Odoo splits a modifier and an add at the separator, trims the pieces and
+         joins them back by it, so a blank add changes nothing, one glued by or runs into the value
+         and an empty separator raises. -->
+    <record id="job_joined" model="ir.ui.view">
+        <field name="name">modifier.job.joined</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="state" invisible="note"/>
+                <field name="name"/>
+                <field name="note"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_joined_padded" model="ir.ui.view">
+        <field name="name">modifier.job.joined.padded</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_joined"/>
+        <field name="arch" type="xml">
+            <field name="name" position="attributes">
+                <attribute name="readonly" add=" true" separator=" or "/>
+            </field>
+        </field>
+    </record>
+
+    <record id="job_joined_comma" model="ir.ui.view">
+        <field name="name">modifier.job.joined.comma</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible" add="name" separator=","/>
+            </field>
+        </field>
+    </record>
+
+    <record id="job_joined_blank" model="ir.ui.view">
+        <field name="name">modifier.job.joined.blank</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible" add=" " separator=" or "/>
+            </field>
+            <field name="name" position="attributes">
+                <attribute name="invisible" add=" " separator=" or "/>
+            </field>
+        </field>
+    </record>
+
+    <record id="job_joined_glued" model="ir.ui.view">
+        <field name="name">modifier.job.joined.glued</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible" add="name" separator="or"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="job_joined_empty" model="ir.ui.view">
+        <field name="name">modifier.job.joined.empty</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible" add="name" separator=""/>
+            </field>
+        </field>
+    </record>
 </odoo>

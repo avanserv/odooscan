@@ -42,6 +42,24 @@ pub fn constant(value: &str) -> bool {
             .any(|c| value.eq_ignore_ascii_case(c))
 }
 
+/// What an `add` leaves of `value` before saas~17.3: both split at the separator, `,` when none
+/// is given and any run of blanks for `" "`, each piece trimmed, empty ones dropped, and the rest
+/// joined by the separator, which Python never lets be empty.
+pub fn join(value: &str, add: &str, separator: Option<&str>) -> String {
+    let separator = separator.unwrap_or(",");
+    let mut kept = pieces(value, separator);
+    kept.extend(pieces(add, separator));
+    kept.join(separator)
+}
+
+fn pieces<'a>(text: &'a str, separator: &str) -> Vec<&'a str> {
+    let split: Vec<&str> = match separator {
+        " " => text.split_whitespace().collect(),
+        _ => text.split(separator).collect(),
+    };
+    split.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
+}
+
 /// The fields an expression reads: `parent.x` whole, and otherwise the name a path starts from. An
 /// expression Odoo refuses, for its syntax or a construct its walk leaves out, is the error. `arch`
 /// holds the ids the loader takes anywhere in the expression's arch, as `arch_ids` reads them.
@@ -183,6 +201,17 @@ mod tests {
         for value in [" ", " true", "true ", "\n    true\n", "\n0\n", "None", "2", "not true"] {
             assert!(!constant(value), "{value:?}");
         }
+    }
+
+    #[test]
+    fn joins_the_trimmed_pieces_by_the_separator_as_written() {
+        assert_eq!(join("x", "b", Some("or")), "xorb");
+        assert_eq!(join("a", "b or c", Some("or")), "aorborc");
+        assert_eq!(join("x", "b", None), "x,b");
+        assert_eq!(join("", " true", Some(" or ")), "true");
+        assert_eq!(join("a or b", "c", Some(" or ")), "a or b or c");
+        assert_eq!(join("", " ", Some(" or ")), "");
+        assert_eq!(join("a\n  b", " c ", Some(" ")), "a b c");
     }
 
     #[test]
