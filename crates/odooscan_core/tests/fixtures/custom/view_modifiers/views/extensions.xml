@@ -634,4 +634,61 @@
             </field>
         </field>
     </record>
+
+    <!-- From saas~17.3 Odoo joins an add to a modifier as (value) or (add), refusing any separator
+         but and or or, so a blank add parses only after a value. -->
+    <record id="ticket_joined" model="ir.ui.view">
+        <field name="name">modifier.ticket.joined</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="state" invisible="name"/>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_joined_blank" model="ir.ui.view">
+        <field name="name">modifier.ticket.joined.blank</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible" add=" " separator="or"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="ticket_joined_comma" model="ir.ui.view">
+        <field name="name">modifier.ticket.joined.comma</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="invisible" add="name" separator=","/>
+            </field>
+        </field>
+    </record>
+
+    <record id="ticket_joined_unseparated" model="ir.ui.view">
+        <field name="name">modifier.ticket.joined.unseparated</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_joined"/>
+        <field name="arch" type="xml">
+            <field name="state" position="attributes">
+                <attribute name="readonly" remove="name"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="ticket_joined_blank_alone" model="ir.ui.view">
+        <field name="name">modifier.ticket.joined.blank.alone</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_joined"/>
+        <field name="arch" type="xml">
+            <field name="name" position="attributes">
+                <attribute name="invisible" add=" " separator="or"/>
+            </field>
+        </field>
+    </record>
 </odoo>

@@ -1229,6 +1229,8 @@ custom/modifiers17/views/jobs.xml:1223:47: OD317 invisible reads field 'state', 
 custom/modifiers17/views/jobs.xml:1253:47: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17/views/jobs.xml:1281:47: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17/views/jobs.xml:1323:47: OD317 invisible reads field 'start', which the view does not show
+custom/modifiers17/views/jobs.xml:1414:50: OD316 invisible names 'noteorname': modifier.job has no field 'noteorname'
+custom/modifiers17/views/jobs.xml:1425:67: OD315 invalid invisible separator '': Odoo cannot split a modifier at an empty separator
 custom/modifiers17/views/unlisted.xml:1:1: OD502 'views/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
 custom/modifiers173/views/tasks.xml:8:47: OD316 invisible names 'active_id': modifier.task has no field 'active_id'
 custom/modifiers17_use/views/uses.xml:34:47: OD317 invisible reads field 'start', which the view does not show
@@ -2170,6 +2172,9 @@ custom/view_modifiers/views/extensions.xml:607:17: OD210 'no_ticket_filter': mod
 custom/view_modifiers/views/extensions.xml:620:17: OD304 'stat': modifier.ticket has no field 'stat'
 custom/view_modifiers/views/extensions.xml:620:47: OD316 invisible names 'stat': modifier.ticket has no field 'stat'
 custom/view_modifiers/views/extensions.xml:632:54: OD316 readonly names 'nowhere': modifier.line has no field 'nowhere'
+custom/view_modifiers/views/extensions.xml:668:67: OD315 invalid invisible separator ',': Odoo joins an add or a remove to a modifier by 'and' or 'or' only
+custom/view_modifiers/views/extensions.xml:679:17: OD315 invalid readonly spec without a separator: Odoo joins an add or a remove to a modifier by 'and' or 'or' only
+custom/view_modifiers/views/extensions.xml:690:50: OD315 invalid invisible expression: Expected an expression
 custom/view_modifiers/views/tickets.xml:7:47: OD315 invalid invisible expression: Expected an expression
 custom/view_modifiers/views/tickets.xml:8:46: OD316 readonly names 'stat': modifier.ticket has no field 'stat'
 custom/view_modifiers/views/tickets.xml:9:46: OD315 invalid required expression: Odoo does not read this construct, such as a comprehension, a set or a lambda
