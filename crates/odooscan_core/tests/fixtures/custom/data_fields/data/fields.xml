@@ -201,4 +201,27 @@
     <record id="field_x_late_base" model="ir.model.fields">
         <field name="help">Odoo takes this write, as help is translated.</field>
     </record>
+
+    <record id="field_x_demo_typed" model="ir.model.fields">
+        <field name="name">x_demo_typed</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_x_demo_related" model="ir.model.fields">
+        <field name="name">x_demo_related</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">res.partner</field>
+    </record>
+    <record id="field_x_demo_named" model="ir.model.fields">
+        <field name="name">x_demo_named</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_x_demo_manual" model="ir.model.fields">
+        <field name="name">x_demo_manual</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="ttype">char</field>
+        <field name="state">base</field>
+    </record>
 </odoo>
