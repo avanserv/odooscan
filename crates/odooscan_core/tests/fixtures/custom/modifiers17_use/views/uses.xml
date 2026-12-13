@@ -78,4 +78,32 @@
             </field>
         </field>
     </record>
+
+    <!-- This module's database may lack modifiers17_cut, whose clear does not save the add. -->
+    <record id="use_behind" model="ir.ui.view">
+        <field name="name">modifier.job.behind.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_behind"/>
+        <field name="arch" type="xml">
+            <div name="aside" position="attributes">
+                <attribute name="invisible" add="true" separator=" or "/>
+            </div>
+        </field>
+    </record>
+
+    <!-- Silent on purpose: modifiers17 loads first, and modifiers17_auto installs along with it, in
+         an order this module does not set, so each clear may load ahead of the add. -->
+    <record id="use_ahead" model="ir.ui.view">
+        <field name="name">modifier.job.ahead.use</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_ahead"/>
+        <field name="arch" type="xml">
+            <div name="own" position="attributes">
+                <attribute name="invisible" add="true" separator=" or "/>
+            </div>
+            <div name="auto" position="attributes">
+                <attribute name="invisible" add="true" separator=" or "/>
+            </div>
+        </field>
+    </record>
 </odoo>

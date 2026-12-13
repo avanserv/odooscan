@@ -827,7 +827,7 @@ pub struct ViewTree<'m> {
     /// add one.
     pub valued: Vec<ArchValued>,
     /// What the specs of the tree may leave empty, in scope or not.
-    pub emptied: Vec<ArchEmptied>,
+    pub emptied: Vec<EmptiedAt>,
     /// The names a spec of the tree may give an element it does not show, as the fold of the same name
     /// collects them.
     pub unsure_names: Vec<(String, String)>,
@@ -839,14 +839,31 @@ impl ViewTree<'_> {
         is_unsure(&self.unsure_names, name)
     }
 
-    /// Whether a spec of the tree may empty `attr` on one of `matches`, by a name one holds, or as
-    /// a spec locating by no name or by an unsure one may reach any element.
-    pub fn may_empty(&self, attr: &str, matches: &[&ArchValued]) -> bool {
-        let reaches = |target: &ArchElement| self.unsure(target) || matches.iter().any(|v| v.elements.contains(target));
+    /// Whether a spec of the tree `counts` accepts may empty `attr` on one of `matches`.
+    pub fn may_empty(&self, attr: &str, matches: &[&ArchValued], counts: impl Fn(&EmptiedAt) -> bool) -> bool {
         self.emptied
             .iter()
-            .any(|e| e.attr == attr && e.target.as_ref().is_none_or(reaches))
+            .any(|e| self.reaches(&e.spec, attr, matches) && counts(e))
     }
+
+    /// Whether the located `spec` may empty `attr` on one of `matches`, by a name one holds, or as
+    /// a spec locating by no name or by an unsure one may reach any element.
+    pub fn reaches(&self, spec: &ArchEmptied, attr: &str, matches: &[&ArchValued]) -> bool {
+        let named = |target: &ArchElement| self.unsure(target) || matches.iter().any(|v| v.elements.contains(target));
+        spec.attr == attr && spec.target.as_ref().is_none_or(named)
+    }
+}
+
+/// A spec that may leave a modifier empty, with the view it is in and where that view's record
+/// loads.
+pub struct EmptiedAt {
+    pub spec: ArchEmptied,
+    /// The full id of the view, empty for an Owl template.
+    pub view: String,
+    pub module: usize,
+    /// As `ViewNode::order`, None for a file the manifest does not list, which code may load at any
+    /// point.
+    pub order: Option<(usize, usize, usize)>,
 }
 
 /// A subview or a spec on one, with its view's module and where the view's record loads in it.
@@ -866,6 +883,14 @@ pub fn located(e: &ArchElement, module: &str) -> ArchElement {
         tag: e.tag.clone(),
         attr: e.attr.clone(),
         value,
+    }
+}
+
+/// `e` with its target `located` in `module`.
+pub fn located_spec(e: &ArchEmptied, module: &str) -> ArchEmptied {
+    ArchEmptied {
+        attr: e.attr,
+        target: e.target.as_ref().map(|t| located(t, module)),
     }
 }
 
@@ -1524,33 +1549,36 @@ pub(crate) fn always_installed(
     default_series: Option<Series>,
 ) -> Vec<bool> {
     let seeds = modules.iter().map(|m| m.name == "base").collect();
-    install_closure(modules, by_name, seeds, default_series, |_| true)
+    install_closure(modules, by_name, seeds, default_series, false, |_| true)
 }
 
-/// `seeds`, and each auto-install module `joins` admits whose triggers (see `triggers` for how a series
-/// reads them) lie among them, or are a `base` the scan leaves out, and whose depends closure is
-/// indexed, with that closure dragged in, repeating until nothing is added.
+/// `seeds`, and each auto-install module `joins` admits whose triggers (see `triggers` for how a
+/// series reads them) lie among them, or are a `base` the scan leaves out, and whose depends
+/// closure is all indexed, with that closure dragged in, repeating until nothing is added. With
+/// `doubt`, a trigger or a dependency the index lacks counts as held, as a database may hold it.
 fn install_closure(
     modules: &[Module],
     by_name: &FxHashMap<&str, usize>,
     seeds: Vec<bool>,
     series: Option<Series>,
+    doubt: bool,
     joins: impl Fn(&Module) -> bool,
 ) -> Vec<bool> {
     let mut installed = seeds;
     loop {
         // Odoo installs `base` on every database, so the `base` an empty `depends` reads as still
         // holds when the scan leaves it out, for the checks that run without it.
-        let holds = |name: &str| by_name.get(name).map_or(name == "base", |&di| installed[di]);
+        let holds = |name: &str| by_name.get(name).map_or(doubt || name == "base", |&di| installed[di]);
         let ready: Vec<usize> = (0..modules.len())
             .filter(|&mi| !installed[mi] && joins(&modules[mi]))
             .filter(|&mi| triggers(&modules[mi], series).is_some_and(|t| t.into_iter().all(holds)))
             .collect();
         let mut grew = false;
         for mi in ready {
-            // Odoo cannot load a module whose depends closure is incomplete, so nothing joins through it.
+            // Odoo cannot load a module whose depends closure is incomplete, so without `doubt`
+            // nothing joins through it.
             let (closure, complete) = depends_closure(modules, by_name, [mi], series);
-            if complete {
+            if complete || doubt {
                 installed.iter_mut().zip(closure).for_each(|(a, c)| *a |= c);
                 grew = true;
             }
@@ -3300,7 +3328,20 @@ impl<'m> Index<'m> {
     pub fn install_scope(&self, module: usize, series: Option<Series>) -> Scope {
         let gated = |m: &Module| m.manifest.countries && m.series.or(series).is_none_or(|s| s >= COUNTRY_GATE);
         let seeds = self.scope(module).visible;
-        let visible = install_closure(self.modules, &self.by_name, seeds, series, |m| !gated(m));
+        let visible = install_closure(self.modules, &self.by_name, seeds, series, false, |m| !gated(m));
+        Scope {
+            records: visible.clone(),
+            visible,
+            demo: false,
+        }
+    }
+
+    /// What `scope` of `module` may grow to on a database that installs it: `install_scope`, with
+    /// each module it leaves out for its `countries` or for a dependency the index lacks, which
+    /// that database may hold.
+    pub fn may_install(&self, module: usize, series: Option<Series>) -> Scope {
+        let seeds = self.scope(module).visible;
+        let visible = install_closure(self.modules, &self.by_name, seeds, series, true, |_| true);
         Scope {
             records: visible.clone(),
             visible,
@@ -3321,7 +3362,7 @@ impl<'m> Index<'m> {
         let seeds = scope.iter().zip(proven).map(|(&a, b)| a || b).collect();
         let in_scope = |name: &str| self.by_name.get(name).is_some_and(|&mi| scope[mi]);
         let owed = |m: &Module| triggers(m, series).is_none_or(|t| !t.into_iter().all(in_scope));
-        let visible = install_closure(self.modules, &self.by_name, seeds, series, owed);
+        let visible = install_closure(self.modules, &self.by_name, seeds, series, false, owed);
         Scope {
             records: visible.clone(),
             visible,
@@ -5289,9 +5330,12 @@ impl<'m> Inheritance<'m> {
                 elements: v.elements.iter().map(|e| located(e, module)).collect(),
                 attrs: v.attrs.clone(),
             }));
-            tree.emptied.extend(node.fact.emptied.iter().map(|e| ArchEmptied {
-                attr: e.attr,
-                target: e.target.as_ref().map(|t| located(t, module)),
+            let view = node.fact.id.as_deref().map(|id| full_id(module, id));
+            tree.emptied.extend(node.fact.emptied.iter().map(|e| EmptiedAt {
+                spec: located_spec(e, module),
+                view: view.clone().unwrap_or_default(),
+                module: node.module,
+                order: node.listed.then_some(node.order),
             }));
             given.extend(node.fact.given_names.iter().map(|g| ArchGivenName {
                 target: g.target.as_ref().map(|t| located(t, module)),
@@ -5325,10 +5369,67 @@ impl<'m> Inheritance<'m> {
     /// coarser than the fold of `stored_primary`, and safe, as a view it wrongly leaves out can
     /// only fail to take a field away, which keeps the rule silent.
     fn extends(&self, parent: &str, id: &str, modules: &[Module]) -> bool {
-        let nodes = self.nodes.get(id).into_iter().flatten();
-        let mut setting = nodes.filter(|n| n.fact.writes_mode || n.fact.writes_parent);
         let model = |id| self.sole_model(id, modules);
-        setting.all(|n| n.fact.primary == Some(false)) && model(id).is_some_and(|m| model(parent) == Some(m))
+        self.mode_writers(id).all(|n| n.fact.primary == Some(false))
+            && model(id).is_some_and(|m| model(parent) == Some(m))
+    }
+
+    /// The nodes of `id` that set its mode, as Odoo reads it from `mode` or else from `inherit_id`.
+    fn mode_writers(&self, id: &str) -> impl Iterator<Item = &ViewNode<'m>> {
+        let nodes = self.nodes.get(id).into_iter().flatten();
+        nodes.filter(|n| n.fact.writes_mode || n.fact.writes_parent)
+    }
+
+    /// Whether Odoo may apply `view` to the arch it validates as it writes `written`: that of the
+    /// top view above `written`, with `written`, each view between them and the extensions of all
+    /// of those (18.0 `odoo/addons/base/models/ir_ui_view.py:636-650,937-965`; 20.0
+    /// `:754-767,1061-1110`). Only a view behind one surely primary, and neither `written` nor
+    /// above it, is surely left out: a doubt on a mode or a parent says yes.
+    pub fn combines(&self, view: &str, written: &str, modules: &[Module]) -> bool {
+        let chain = self.upward(written);
+        let mut id = view;
+        for _ in 0..32 {
+            if chain.contains(id) {
+                return true;
+            }
+            if self.surely_primary(id, modules) {
+                return false;
+            }
+            match self.parents(id).as_slice() {
+                [parent] => id = parent,
+                _ => return true,
+            }
+        }
+        true
+    }
+
+    /// Whether every record that sets the mode of `id` makes it primary, and the scan lost none of
+    /// the module `id` names, whose record creates the view.
+    fn surely_primary(&self, id: &str, modules: &[Module]) -> bool {
+        let nodes = self.nodes.get(id).map(Vec::as_slice).unwrap_or_default();
+        let created = owner_node(id, nodes, modules).is_some_and(|n| !modules[n.module].lost_views());
+        created && self.mode_writers(id).all(|n| n.fact.primary == Some(true))
+    }
+
+    /// The parents the records of `id` name, each once.
+    fn parents(&self, id: &str) -> Vec<&str> {
+        let nodes = self.nodes.get(id).into_iter().flatten();
+        let mut parents: Vec<&str> = nodes.filter_map(|n| n.inherit.as_deref()).collect();
+        parents.sort_unstable();
+        parents.dedup();
+        parents
+    }
+
+    /// `id` and every id above it, by any parent a record names.
+    fn upward<'a>(&'a self, id: &'a str) -> FxHashSet<&'a str> {
+        let mut seen = FxHashSet::default();
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            if seen.insert(id) {
+                stack.extend(self.parents(id));
+            }
+        }
+        seen
     }
 
     /// The model the records of `id` leave it with, empty when none names one, as `coalesce` reads
@@ -7999,6 +8100,69 @@ mod tests {
         let to_d = rename(r#"div name="a""#, "div", "id", "d");
         for specs in [format!("{to_d}{by_class}"), format!("{by_class}{to_d}")] {
             assert_eq!(names(&specs), "div[name=a] div[id=d], field[name=f] | id=d");
+        }
+    }
+
+    #[test]
+    fn a_view_behind_a_surely_primary_one_stays_out_of_the_arch_of_the_others() {
+        let record = |id: &str, parent: &str, mode: &str| {
+            format!(
+                r#"<record id="{id}" model="ir.ui.view">
+                    {mode}<field name="inherit_id" ref="{parent}"/>
+                    <field name="arch" type="xml"><data/></field>
+                </record>"#
+            )
+        };
+        let primary = r#"<field name="mode">primary</field>"#;
+        let unread = r#"<field name="mode" eval="'extension'.strip()"/>"#;
+        let root = r#"<record id="root" model="ir.ui.view"><field name="arch" type="xml"><form/></field></record>"#;
+        let first = [
+            record("ext", "root", ""),
+            record("deep", "ext", ""),
+            record("copy", "root", primary),
+            record("copy_ext", "copy", ""),
+            record("copy_twice", "copy_ext", primary),
+            record("blind", "root", unread),
+            record("moved", "copy", ""),
+            record("set", "root", primary),
+            record("other", "lone", ""),
+        ];
+        // A later record may give a view another parent, or write its mode again.
+        let later = [
+            record("m.moved", "m.root", ""),
+            record("m.set", "m.root", ""),
+            record("ghost.copy", "m.root", primary),
+        ];
+        let views = |records: &[String]| {
+            let facts = xml::analyze(&format!("<odoo>{}</odoo>", records.concat()), Series::parse("18.0"));
+            data_file("views/views.xml", facts)
+        };
+        let mut modules = [
+            module("m", "{'version': '18.0.1.0', 'depends': []}"),
+            module("late", "{'version': '18.0.1.0', 'depends': ['m']}"),
+        ];
+        modules[0].data.push(views(&[root.to_owned(), first.concat()]));
+        modules[1].data.push(views(&later));
+        let index = Index::build(&modules, None);
+        let combines = |view: &str, written: &str| index.views.combines(view, written, &modules);
+        for view in ["m.copy", "m.copy_ext", "m.copy_twice"] {
+            assert!(!combines(view, "m.ext"), "{view}");
+        }
+        assert!(!combines("m.copy_twice", "m.copy"));
+        // The written view and those above it count whatever their mode, as do their extensions.
+        for (view, written) in [
+            ("m.deep", "m.ext"),
+            ("m.ext", "m.copy_twice"),
+            ("m.copy", "m.copy"),
+            ("m.copy_ext", "m.copy"),
+            ("m.copy", "m.copy_twice"),
+            ("m.copy_ext", "m.copy_twice"),
+        ] {
+            assert!(combines(view, written), "{view} with {written}");
+        }
+        // A mode or a parent the scan cannot settle, and a view whose own module it does not hold.
+        for view in ["m.blind", "m.moved", "m.set", "m.other", "ghost.copy"] {
+            assert!(combines(view, "m.ext"), "{view}");
         }
     }
 

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <!-- modifiers17_use does not depend on this module, so its database may lack both specs. -->
+    <!-- modifiers17_use does not depend on this module, so its database may lack these specs. -->
     <record id="cut_lap" model="ir.ui.view">
         <field name="name">modifier.job.lap.cut</field>
         <field name="model">modifier.job</field>
@@ -22,6 +22,20 @@
             <xpath expr="//field[@name='step_ids']/calendar" position="attributes">
                 <attribute name="date_start">finish</attribute>
             </xpath>
+        </field>
+    </record>
+
+    <record id="cut_behind" model="ir.ui.view">
+        <field name="name">modifier.job.behind.cut</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="modifiers17.job_behind"/>
+        <field name="arch" type="xml">
+            <div name="cut" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+            <div name="aside" position="attributes">
+                <attribute name="invisible"/>
+            </div>
         </field>
     </record>
 </odoo>

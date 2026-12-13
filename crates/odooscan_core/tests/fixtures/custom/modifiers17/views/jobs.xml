@@ -1426,4 +1426,58 @@
             </field>
         </field>
     </record>
+
+    <!-- modifiers17_cut and modifiers17_auto depend on this module, so their clears load after the
+         adds of job_behind_added, which Odoo validates first. -->
+    <record id="job_behind" model="ir.ui.view">
+        <field name="name">modifier.job.behind</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="cut" invisible="note"/>
+                <div name="auto" invisible="note"/>
+                <div name="aside" invisible="note"/>
+                <field name="note"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_behind_added" model="ir.ui.view">
+        <field name="name">modifier.job.behind.added</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_behind"/>
+        <field name="arch" type="xml">
+            <div name="cut" position="attributes">
+                <attribute name="invisible" add="true" separator=" or "/>
+            </div>
+            <div name="auto" position="attributes">
+                <attribute name="invisible" add="true" separator=" or "/>
+            </div>
+        </field>
+    </record>
+
+    <!-- The clear of own loads ahead of the adds modifiers17_use makes, and that of auto, in
+         modifiers17_auto, may load ahead of them. -->
+    <record id="job_ahead" model="ir.ui.view">
+        <field name="name">modifier.job.ahead</field>
+        <field name="model">modifier.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="own" invisible="note"/>
+                <div name="auto" invisible="note"/>
+                <field name="note"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="job_ahead_cleared" model="ir.ui.view">
+        <field name="name">modifier.job.ahead.cleared</field>
+        <field name="model">modifier.job</field>
+        <field name="inherit_id" ref="job_ahead"/>
+        <field name="arch" type="xml">
+            <div name="own" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
 </odoo>
