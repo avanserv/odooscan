@@ -1,5 +1,7 @@
 //! What an `eval` writes, as far as it reads without a run: `ref()`, x2many commands, a string.
 
+use std::collections::BTreeMap;
+
 use ruff_python_ast::helpers::Truthiness;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_python_parser::parse_expression;
@@ -100,6 +102,34 @@ fn created_view_row(values: &Expr) -> Option<Option<String>> {
     };
     row_value(&values, "view_id").filter(|view| !falsy(view))?;
     Some(row_value(&values, "view_mode").and_then(string))
+}
+
+/// What each row an `eval` of a one2many creates or updates writes: an unread `name` alone for one
+/// only a run tells. A key given twice keeps its last value, as in Python.
+pub fn written_rows(eval: &Spanned<String>) -> Vec<Vec<(String, WrittenValue)>> {
+    let unread = || vec![("name".to_owned(), WrittenValue::Opaque)];
+    let Ok(parsed) = parse_expression(eval.value.trim()) else {
+        return vec![unread()];
+    };
+    let spanned = |value: String| Spanned { value, pos: eval.pos };
+    let value = |expr: &Expr| match string(expr) {
+        Some(text) => WrittenValue::Text(spanned(text)),
+        None => ref_id(expr).map_or(WrittenValue::Opaque, |id| WrittenValue::Ids(vec![spanned(id)])),
+    };
+    let row = |values: &Expr| {
+        let last: BTreeMap<_, _> = row_values(values)?.into_iter().collect();
+        Some(last.into_iter().map(|(name, v)| (name.to_owned(), value(v))).collect())
+    };
+    let commanded = |item: &Expr| match command(item) {
+        Some((0 | 1, rest)) => rest.last().and_then(row).or_else(|| Some(unread())),
+        Some(_) => None,
+        None => Some(unread()),
+    };
+    match parsed.expr() {
+        expr if falsy(expr) => vec![],
+        Expr::List(list) => list.elts.iter().filter_map(commanded).collect(),
+        _ => vec![unread()],
+    }
 }
 
 /// The value of `name` among the values of a row. A key given twice keeps its last value, as in
@@ -558,6 +588,54 @@ mod tests {
             "ref(",
         ] {
             assert_eq!(read(eval), None, "{eval}");
+        }
+    }
+
+    #[test]
+    fn reads_the_rows_commands_write() {
+        let shown = |(name, value): (String, WrittenValue)| match value {
+            WrittenValue::Text(text) => format!("{name}={}", text.value),
+            WrittenValue::Ids(ids) => format!("{name}@{}", ids[0].value),
+            WrittenValue::Model(_) | WrittenValue::Opaque => format!("{name}?"),
+        };
+        let rows = |eval: &str| {
+            let value = eval.to_owned();
+            let rows = written_rows(&Spanned {
+                value,
+                pos: Pos { line: 1, col: 1 },
+            });
+            let row = |row: Vec<_>| row.into_iter().map(shown).collect::<Vec<_>>().join(" ");
+            rows.into_iter().map(row).collect::<Vec<_>>().join("; ")
+        };
+        for (eval, expected) in [
+            ("[(0, 0, {'name': 'x_a', 'ttype': 'char'})]", "name=x_a ttype=char"),
+            ("[(0, 0, dict(name='x_a', size=3))]", "name=x_a size?"),
+            (
+                "[Command.create({'name': 'x_a', 'model_id': ref('m')})]",
+                "model_id@m name=x_a",
+            ),
+            (
+                " [(1, ref('f'), {'name': 'x_a'}), Command.update(7, {'help': 'h'})]",
+                "name=x_a; help=h",
+            ),
+            ("[(0, 0, {'name': 'a', 'name': 'x_a'})]", "name=x_a"),
+            ("[(0, 0, {'name': 'x_' + a})]", "name?"),
+            (
+                "[(4, ref('f')), (5, 0, 0), (6, 0, [ref('f')]), (0, 0, {'name': 'x_a'})]",
+                "name=x_a",
+            ),
+            ("[(0, 0, {'name': 'x_a', **extra})]", "name?"),
+            (
+                "[(0, 0, {'name': 'x_a'}), (0, 0, values), *rows]",
+                "name=x_a; name?; name?",
+            ),
+            ("[(0, 0, {'name': name}) for name in names]", "name?"),
+            ("[(0, 0, {'name': 'x_a'})] + rows", "name?"),
+            ("[(0, 0, {", "name?"),
+            ("False", ""),
+            ("[]", ""),
+        ] {
+            assert_eq!(rows(eval), expected, "{eval}");
         }
     }
 

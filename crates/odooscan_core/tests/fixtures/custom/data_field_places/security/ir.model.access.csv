@@ -1,0 +1,9 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_place_kind,place.kind,model_place_kind,base.group_user,1,1,1,0
+access_place_line_kind,place.line.kind,model_place_line_kind,base.group_user,1,1,1,0
+access_place_line,place.line,model_place_line,base.group_user,1,1,1,0
+access_place_order,place.order,model_place_order,base.group_user,1,1,1,0
+access_place_bill,place.bill,model_place_bill,base.group_user,1,1,1,0
+access_place_visit,place.visit,model_place_visit,base.group_user,1,1,1,0
+access_place_tour,place.tour,model_place_tour,base.group_user,1,1,1,0
+access_place_permit,place.permit,model_place_permit,base.group_user,1,1,1,0

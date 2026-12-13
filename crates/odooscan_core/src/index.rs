@@ -8,9 +8,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
     ActionFact, Annotation, ArchElement, ArchEmptied, ArchGivenName, ArchSubview, ArchValued, BaseSource, ClassFact,
-    ComponentItem, DataFacts, DeleteFact, FieldFact, FlowSummary, Heritage, JsClass, JsFacts, JsName, ModelKind,
-    OptionValue, OwlTemplate, Pos, PropItem, PyFacts, Receiver, RecordWrite, ReportFact, RouteKey, Rows, RuleFact,
-    ServerFact, Signature, Static, StaticWrite, UNREAD_TYPE, ViewFact, WrittenValue, mangled, private_name,
+    ComponentItem, DataFacts, DeleteFact, Enclosing, FieldFact, FlowSummary, Heritage, JsClass, JsFacts, JsName,
+    ModelKind, OptionValue, OwlTemplate, Pos, PropItem, PyFacts, Receiver, RecordWrite, ReportFact, RouteKey, Rows,
+    RuleFact, ServerFact, Signature, Static, StaticWrite, UNREAD_TYPE, ViewFact, WrittenValue, mangled, private_name,
 };
 use crate::js::{self, OWL_MODULE};
 use crate::manifest::{AutoInstall, DEPENDS_BASE};
@@ -769,8 +769,20 @@ type XmlIds<'m> = FxHashMap<String, Vec<XmlIdDef<'m>>>;
 /// The writes that make up one record, in load order.
 type FoldedRecord<'m> = Vec<PlacedWrite<'m>>;
 
-/// The fields `ir.model.fields` records add, by name.
-type DataFields<'m> = FxHashMap<&'m str, Vec<DataField<'m>>>;
+/// The fields `ir.model.fields` records add.
+#[derive(Default)]
+struct DataFields<'m> {
+    by_name: FxHashMap<&'m str, Vec<DataField<'m>>>,
+    unnamed: Vec<DataField<'m>>,
+}
+
+impl<'m> DataFields<'m> {
+    /// The fields named `name`, then those that may be.
+    fn named(&self, name: &str) -> impl Iterator<Item = &DataField<'m>> {
+        let unnamed = name.starts_with("x_").then_some(&self.unnamed);
+        self.by_name.get(name).into_iter().chain(unnamed).flatten()
+    }
+}
 
 /// The flow summary of a function, with the file and module it is in.
 #[derive(Clone, Copy)]
@@ -1751,12 +1763,17 @@ fn last_text<'m>(record: &[PlacedWrite<'m>], name: &str) -> Option<&'m str> {
     }
 }
 
-/// Whether `write` gives an `ir.model.fields` record the `model_id` no creation goes without. Odoo
-/// sets it on one nested in the `field_id` of an `ir.model`.
-fn gives_model(write: &PlacedWrite) -> bool {
+/// The `ir.model` whose `field_id` holds the record of `write`. Odoo creates that record on the
+/// model whatever `model_id` it gives (18.0 `odoo/tools/convert.py:437-438`, 20.0 `:470-471`; by
+/// command, 18.0 `odoo/fields.py:4765`, 20.0 `odoo/orm/fields_relational.py:1088`).
+fn owner<'m>(write: &PlacedWrite<'m>) -> Option<&'m Enclosing> {
     let nested_in = write.fact.nested_in.as_ref();
-    nested_in.is_some_and(|(model, field)| model == "ir.model" && field == "field_id")
-        || write.fact.fields.iter().any(|f| f.name == "model_id")
+    nested_in.filter(|e| e.model == "ir.model" && e.field == "field_id")
+}
+
+/// Whether `write` gives an `ir.model.fields` record the `model_id` no creation goes without.
+fn gives_model(write: &PlacedWrite) -> bool {
+    owner(write).is_some() || write.fact.fields.iter().any(|f| f.name == "model_id")
 }
 
 /// Whether `write` may leave a `manual` `ir.model.fields` record. Without a `state` it must give
@@ -2217,6 +2234,8 @@ type PlacedWrite<'m> = Placed<&'m RecordWrite>;
 
 /// A field an `ir.model.fields` record adds.
 struct DataField<'m> {
+    /// None when only a run tells it, which then may be any Odoo takes.
+    name: Option<&'m str>,
     module: usize,
     /// Only a database with demo data gets it, or the values a demo write leaves it.
     demo: bool,
@@ -2229,9 +2248,20 @@ struct DataField<'m> {
     comodel: Option<&'m str>,
 }
 
+impl DataField<'_> {
+    /// Whether a module outside `scope` surely gives the name. One that only may is no module to
+    /// send the reader to.
+    fn is_named_outside(&self, scope: &Scope) -> bool {
+        self.name.is_some() && !scope.sees(self.module)
+    }
+}
+
 pub struct FieldInfo<'m> {
     pub ftype: &'m str,
     pub comodel: Option<String>,
+    /// A record gives the field, and only a run tells its name or that it is on this model, or it
+    /// is on an `_inherit` parent, so the model may lack it.
+    pub unsure: bool,
 }
 
 pub enum PathError<'m> {
@@ -2404,7 +2434,7 @@ impl<'m> Index<'m> {
             value_writes: record_writes(modules, &by_name, default_series, |f| &f.writes, |w| w.id.as_ref()),
             deletes: record_writes(modules, &by_name, default_series, |f| &f.deletes, |d| d.id.as_ref()),
             unlinked_models: unlinked_models(modules),
-            data_fields: FxHashMap::default(),
+            data_fields: DataFields::default(),
             derived,
             ir_defaults: ir_defaults(modules),
             view_keys,
@@ -2486,13 +2516,14 @@ impl<'m> Index<'m> {
             let name = module.name.as_str();
             files.flat_map(move |f| {
                 let writes = f.facts.writes.iter().filter(|w| w.model == "ir.model.fields");
+                let writes = writes.chain(&f.facts.field_rows);
                 writes.map(move |fact| {
                     let demo = f.demo;
                     (name, PlacedWrite { module: mi, demo, fact })
                 })
             })
         });
-        let mut fields: DataFields<'m> = FxHashMap::default();
+        let mut fields = DataFields::default();
         for record in fold_writes(writes) {
             let data: FoldedRecord = record.iter().filter(|w| !w.demo).copied().collect();
             // Of the two readings of a record a demo reader takes the first, and `Scope::holds`
@@ -2500,12 +2531,13 @@ impl<'m> Index<'m> {
             // also finds a name demo data renames away, which an earlier demo file may use.
             let in_data = self.field_of_record(&record, &data);
             let in_demo = (data.len() < record.len()).then(|| self.field_of_record(&record, &record));
-            let in_demo = in_demo.flatten().map(|(name, mut field)| {
-                field.named = field.model.or(in_data.as_ref().and_then(|(_, f)| f.model));
-                (name, field)
+            let in_demo = in_demo.flatten().map(|mut field| {
+                field.named = field.model.or(in_data.as_ref().and_then(|f| f.model));
+                field
             });
-            for (name, field) in in_demo.into_iter().chain(in_data) {
-                fields.entry(name).or_default().push(field);
+            for field in in_demo.into_iter().chain(in_data) {
+                let named = field.name.map(|n| fields.by_name.entry(n).or_default());
+                named.unwrap_or(&mut fields.unnamed).push(field);
             }
         }
         fields
@@ -2514,39 +2546,38 @@ impl<'m> Index<'m> {
     /// The field `record` leaves, if Odoo builds one, by the values of `read`: all its writes, or
     /// its data ones, which leave none when a demo write creates the record. Only a `manual`
     /// record, the default state, adds a field, under a name Odoo holds to `x_`. `model_id` is
-    /// required and `create` never derives it, so a record that does not give it fails to load; one
-    /// only nested in an `ir.model` is unread. `write` drops `state`, so the creating write
-    /// decides, yet a single `may_create_manual` keeps the field: that write creates it, or Odoo
-    /// refuses to load it.
-    fn field_of_record(
-        &self,
-        record: &[PlacedWrite<'m>],
-        read: &[PlacedWrite<'m>],
-    ) -> Option<(&'m str, DataField<'m>)> {
-        let name = last_text(read, "name").filter(|n| n.starts_with("x_"))?;
-        // A demo write names the model of a record the data only nests in its `ir.model`.
-        let model_id = last_written(read, "model_id").or_else(|| last_written(record, "model_id"))?;
+    /// required and `create` never derives it, so a record that neither gives it nor sits in an
+    /// `ir.model` fails to load.
+    /// `write` drops `state`, so the creating write decides, yet a single `may_create_manual` keeps
+    /// the field: that write creates it, or Odoo refuses to load it. With a name only a run tells,
+    /// the type and the comodel go unread, as the name may be that of another field.
+    fn field_of_record(&self, record: &[PlacedWrite<'m>], read: &[PlacedWrite<'m>]) -> Option<DataField<'m>> {
+        let name = match last_written(read, "name")?.1 {
+            WrittenValue::Opaque => None,
+            _ => Some(last_text(read, "name").filter(|n| n.starts_with("x_"))?),
+        };
+        let given = read.iter().rev().find(|w| gives_model(w))?;
         let demo = read.iter().any(|w| w.demo);
         let creator = self.creating_write(record).filter(|w| demo || !w.demo)?;
         if !read.iter().any(may_create_manual) {
             return None;
         }
-        let model = self.model_of_record(read, model_id, creator);
+        let model = self.model_of_record(read, given, creator);
         // A field on any model may meet a model with its own field of the name, of another type, so
         // one whose `model` goes unused tells neither type nor comodel.
         let unused = model.is_none() && last_written(read, "model").is_some();
-        let told = |field| last_text(read, field).filter(|_| !unused);
+        let told = |field| last_text(read, field).filter(|_| !unused && name.is_some());
         let ttype = told("ttype");
         let class = FIELD_CLASSES.iter().find(|(t, _)| Some(*t) == ttype).map(|(_, c)| *c);
-        let field = DataField {
+        Some(DataField {
+            name,
             module: creator.module,
             demo,
             model,
             named: model,
             ftype: class.unwrap_or(UNREAD_TYPE),
             comodel: told("relation"),
-        };
-        Some((name, field))
+        })
     }
 
     /// The write that creates `record`: the first to give the model in the module its id names, as
@@ -2561,26 +2592,50 @@ impl<'m> Index<'m> {
         creating().find(named_here).or_else(|| creating().next())
     }
 
-    /// The model `model_id`, the last given, names, as Odoo refuses a write of another. For a
-    /// `model_id` only a run tells, the `model` its `creator` gives, which `create` holds to it
-    /// from saas~19.4 (ebeab340264a) and overwrites before. `write` drops `model`, so one only a
-    /// later write gives tells none. Nor does one the last given differs from, as after a
-    /// `<delete>` a later write may be the creating one.
+    /// The model `given`, the last write to give one, names, as Odoo refuses a write of another.
+    /// For one only a run tells, the `model` its `creator` gives, which `create` holds to it from
+    /// saas~19.4 (ebeab340264a) and overwrites before. `write` drops `model`, so one only a later
+    /// write gives tells none. Nor does one the last given differs from, as after a `<delete>` a
+    /// later write may be the creating one.
     fn model_of_record(
         &self,
         read: &[PlacedWrite<'m>],
-        (mi, model_id): (usize, &'m WrittenValue),
+        given: &PlacedWrite<'m>,
         creator: &PlacedWrite<'m>,
     ) -> Option<&'m str> {
-        let named = match model_id {
-            WrittenValue::Ids(ids) => ids
-                .first()
-                .and_then(|id| self.model_of_xmlid(&full_id(&self.modules[mi].name, &id.value))),
-            WrittenValue::Model(model) => Some(model.value.as_str()),
-            _ => None,
+        let of_id = |id: &str, own: Option<&'m str>| {
+            let id = full_id(&self.modules[given.module].name, id);
+            self.model_of_xmlid(&id).or_else(|| self.custom_model(&id, own))
+        };
+        let named = match owner(given) {
+            Some(Enclosing { id, named, .. }) => {
+                let own = named.as_deref().filter(|n| n.starts_with("x_"));
+                id.as_ref().map_or(own, |id| of_id(id, own))
+            }
+            None => match last_written(slice::from_ref(given), "model_id")?.1 {
+                WrittenValue::Ids(ids) => ids.first().and_then(|id| of_id(&id.value, None)),
+                WrittenValue::Model(model) => Some(model.value.as_str()),
+                _ => None,
+            },
         };
         let created = || last_text(slice::from_ref(creator), "model").filter(|m| last_text(read, "model") == Some(m));
         named.or_else(created)
+    }
+
+    /// The `x_` model the `ir.model` record under a full XML id adds, None when its writes differ
+    /// on the name, as only one of them creates it. `value_writes` holds the files of the manifest
+    /// alone, so `own`, the name the record itself gives, decides when none of those gives one.
+    fn custom_model(&self, id: &str, own: Option<&'m str>) -> Option<&'m str> {
+        let writes = self.value_writes.get(id).into_iter().flatten();
+        let writes = writes.filter(|w| w.fact.model == "ir.model");
+        let mut names = writes
+            .filter(|w| last_written(slice::from_ref(w), "model").is_some())
+            .map(|w| last_text(slice::from_ref(w), "model"))
+            .peekable();
+        if names.peek().is_none() {
+            return own;
+        }
+        agreed(names)?.filter(|n| n.starts_with("x_"))
     }
 
     /// Each record of a view counts with the mode the records of its id leave, as `stored_primary`
@@ -4574,9 +4629,20 @@ impl<'m> Index<'m> {
     /// Whether a class of `model` or of a model it inherits, or an `ir.model.fields` record, in any
     /// indexed module, defines `field`; with `delegated`, a record on a model it reaches through
     /// `_inherits` counts too, though a class is never taken through `_inherits`. A record in
-    /// `scope` counts only if it has loaded by then.
+    /// `scope` counts only if it has loaded by then, and one outside only if its name reads.
     pub fn defines_field(&self, model: &str, field: &str, scope: &Scope, delegated: bool) -> bool {
-        let counts = |f: &DataField| !scope.sees(f.module) || scope.holds(f);
+        let counts = |f: &DataField| scope.holds(f) || f.is_named_outside(scope);
+        self.defines_counted(model, field, delegated, counts)
+    }
+
+    /// `defines_field`, but for a message that states the field: a record whose name only a run
+    /// tells does not count.
+    pub fn names_field(&self, model: &str, field: &str, scope: &Scope, delegated: bool) -> bool {
+        let counts = |f: &DataField| f.name.is_some() && (scope.holds(f) || !scope.sees(f.module));
+        self.defines_counted(model, field, delegated, counts)
+    }
+
+    fn defines_counted(&self, model: &str, field: &str, delegated: bool, counts: impl Fn(&DataField) -> bool) -> bool {
         self.chain(model, None, false)
             .iter()
             .any(|(_, c)| c.fields.iter().any(|f| f.name == field))
@@ -4597,10 +4663,10 @@ impl<'m> Index<'m> {
         delegated: bool,
         counts: impl Fn(&DataField) -> bool,
     ) -> Option<&DataField<'m>> {
-        let candidates = self.data_fields.get(field)?;
+        self.data_fields.named(field).next()?;
         let chain = self.chain(model, scope, delegated);
         let on = |m: &str| m == model || chain.iter().any(|(_, c)| c.model == m);
-        let kept = || candidates.iter().filter(|f| counts(f));
+        let kept = || self.data_fields.named(field).filter(|f| counts(f));
         kept()
             .find(|f| f.named == Some(model))
             .or_else(|| kept().find(|f| f.model.is_none_or(on)))
@@ -4673,10 +4739,15 @@ impl<'m> Index<'m> {
             return Ok(Some(FieldInfo {
                 ftype: UNREAD_TYPE,
                 comodel: None,
+                unsure: false,
             }));
         };
         let comodel = self.def_comodel(&merge, ftype, scope, open);
-        Ok(Some(FieldInfo { ftype, comodel }))
+        Ok(Some(FieldInfo {
+            ftype,
+            comodel,
+            unsure: false,
+        }))
     }
 
     /// `field` of `model` when no class in scope gives it at `level`, the model whose own record
@@ -4689,7 +4760,7 @@ impl<'m> Index<'m> {
         scope: &Scope,
     ) -> Result<Option<FieldInfo<'m>>, Option<&'m str>> {
         if let Some(data) = self.own_record(level, field, scope) {
-            return Ok(Some(record_info(data)));
+            return Ok(Some(record_info(data, false)));
         }
         self.record_field(model, field, scope)
     }
@@ -4697,12 +4768,30 @@ impl<'m> Index<'m> {
     /// `field` of `model` when no class in scope defines it: the record that adds it, else the
     /// module outside the scope that defines it.
     fn record_field(&self, model: &str, field: &str, scope: &Scope) -> Result<Option<FieldInfo<'m>>, Option<&'m str>> {
-        // Odoo skips a manual field whose name a class already gave the model.
+        // Odoo skips a manual field whose name a class already gave the model. `own_record` found
+        // none, so this one is on a model only a run tells, or on an `_inherit` parent.
         if let Some(data) = self.data_field(model, field, Some(scope), true, |f| scope.holds(f)) {
-            return Ok(Some(record_info(data)));
+            let info = record_info(data, true);
+            if !self.unread_records_differ(data, field, scope) {
+                return Ok(Some(info));
+            }
+            return Ok(Some(FieldInfo {
+                ftype: UNREAD_TYPE,
+                comodel: None,
+                ..info
+            }));
         }
         let definer = self.outside_definer(model, field, scope, |_| true);
         Err(definer.map(|mi| self.modules[mi].name.as_str()))
+    }
+
+    /// Whether a record in scope whose model only a run tells, and so may be the one that adds
+    /// `field` where `data` would, gives it another type or comodel than `data`.
+    fn unread_records_differ(&self, data: &DataField<'m>, field: &str, scope: &Scope) -> bool {
+        self.data_fields
+            .named(field)
+            .filter(|f| f.name.is_some() && f.named.is_none() && scope.holds(f))
+            .any(|f| (f.ftype, f.comodel) != (data.ftype, data.comodel))
     }
 
     /// The record in scope that adds `field` to `model` itself. Odoo adds a manual field only to
@@ -4710,8 +4799,9 @@ impl<'m> Index<'m> {
     /// record counts, and neither does one whose model only a run tells, unless `named` has it
     /// from the data.
     fn own_record(&self, model: &str, field: &str, scope: &Scope) -> Option<&DataField<'m>> {
-        let candidates = self.data_fields.get(field)?;
-        candidates.iter().find(|f| f.named == Some(model) && scope.holds(f))
+        self.data_fields
+            .named(field)
+            .find(|f| f.named == Some(model) && scope.holds(f))
     }
 
     /// The module that defines `field` of `model` outside `scope`: of the model's own definitions
@@ -4739,7 +4829,7 @@ impl<'m> Index<'m> {
             .find(|&mi| prefer(mi))
             .or(own.first().or(all.first()).map(module));
         // A record in scope that has not loaded yet is no matter of `depends`.
-        let elsewhere = |f: &DataField| !scope.sees(f.module);
+        let elsewhere = |f: &DataField| f.is_named_outside(scope);
         let record = |counts: &dyn Fn(&DataField) -> bool| {
             let data = self.data_field(model, field, None, true, |f| elsewhere(f) && counts(f));
             data.map(|d| d.module)
@@ -4901,6 +4991,23 @@ impl<'m> Index<'m> {
             .map(|(_, _, f)| f)
             .collect();
         (!defs.is_empty()).then_some(defs)
+    }
+
+    /// Whether a step of a dotted path from `model` is `FieldInfo::unsure`. Such a name may be that
+    /// of a field of another model alone, so it does not prove where in a view an element sits.
+    pub fn unsure_path(&self, model: &str, path: &str, scope: &Scope) -> bool {
+        let mut model = model.to_owned();
+        for segment in path.split('.') {
+            let Ok(Some(info)) = self.field(&model, segment, scope) else {
+                return false;
+            };
+            match info.comodel {
+                _ if info.unsure => return true,
+                Some(comodel) => model = comodel,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The comodel a dotted path of relational fields ends on.
@@ -5727,11 +5834,13 @@ impl<'m> Merge<'m> {
     }
 }
 
-/// The field `data` adds, as `Index::field` reads it.
-fn record_info<'m>(data: &DataField<'m>) -> FieldInfo<'m> {
+/// What `data` tells of its field, read on its own model or, when `elsewhere`, on one that may lack
+/// it.
+fn record_info<'m>(data: &DataField<'m>, elsewhere: bool) -> FieldInfo<'m> {
     FieldInfo {
         ftype: data.ftype,
         comodel: data.comodel.map(str::to_owned),
+        unsure: elsewhere || data.name.is_none(),
     }
 }
 
@@ -6405,8 +6514,74 @@ mod tests {
         let scope = index.scope(1);
         let ftype = |name: &str| index.field("a", name, &scope).ok().flatten().map(|f| f.ftype);
         assert_eq!(["x_data", "x_demo", "x_base"].map(ftype), [Some("Char"); 3]);
-        // No write names the model of this one, and the scan does not read the record around it.
-        assert_eq!(ftype("x_alone"), None);
+        assert_eq!(ftype("x_alone"), Some("Char"));
+    }
+
+    /// The type of each `model.field` of `reads`, or `-`, once a data file holds `records`.
+    fn data_types(records: &str, reads: &[&str]) -> String {
+        let mut modules = [module("base", "{'version': '20.0.1.0'}")];
+        let classes = "class A(models.Model):\n    _name = 'a'\nclass B(models.Model):\n    _name = 'b'\n";
+        modules[0].python.push(python_18(classes));
+        let facts = xml::analyze(&format!("<odoo>{records}</odoo>"), Series::parse("20.0"));
+        modules[0].data.push(data_file("data/fields.xml", facts));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(0);
+        let ftype = |read: &&str| {
+            let (model, name) = read.split_once('.').unwrap();
+            index.field(model, name, &scope).map_or("-", |f| f.unwrap().ftype)
+        };
+        reads.iter().map(ftype).collect::<Vec<_>>().join(" ")
+    }
+
+    /// An `ir.model` record with `attrs`, the `model` `name` and a nested field `x_n`.
+    fn nesting(attrs: &str, name: &str) -> String {
+        format!(
+            r#"<record model="ir.model" {attrs}><field name="model">{name}</field><field name="field_id">
+                <record id="f" model="ir.model.fields"><field name="name">x_n</field><field name="ttype">char</field>
+                <field name="model_id" ref="model_b"/></record></field></record>"#
+        )
+    }
+
+    #[test]
+    fn a_nested_field_belongs_to_the_model_around_it() {
+        let reads = ["a.x_n", "b.x_n", "x_m.x_n"];
+        assert_eq!(data_types(&nesting(r#"id="model_a""#, "a"), &reads), "Char - -");
+        assert_eq!(data_types(&nesting(r#"id="m""#, "x_m"), &reads), "- - Char");
+        assert_eq!(data_types(&nesting("", "x_m"), &reads), "- - Char");
+        // Odoo refuses the second name, yet after a `<delete>` either write may create the record.
+        let renamed = r#"<record id="m" model="ir.model"><field name="model">x_o</field></record>"#;
+        let records = nesting(r#"id="m""#, "x_m") + renamed;
+        assert_eq!(data_types(&records, &reads), "Char Char Char");
+    }
+
+    #[test]
+    fn a_field_whose_name_only_a_run_tells_may_be_any_of_its_model() {
+        let rows = r#"<record id="model_a" model="ir.model"><field name="field_id" eval="rows"/></record>"#;
+        let reads = ["a.x_n", "a.x_any", "a.any", "b.x_n"];
+        assert_eq!(data_types(rows, &reads), format!("{UNREAD_TYPE} {UNREAD_TYPE} - -"));
+        let records = rows.to_owned() + &nesting(r#"id="model_a""#, "a");
+        assert_eq!(data_types(&records, &reads), format!("Char {UNREAD_TYPE} - -"));
+        let top = r#"<record id="f" model="ir.model.fields"><field name="name" eval="'x_' + name"/>
+            <field name="model_id" ref="model_a"/><field name="ttype">char</field></record>"#;
+        assert_eq!(data_types(top, &reads), format!("{UNREAD_TYPE} {UNREAD_TYPE} - -"));
+    }
+
+    #[test]
+    fn a_name_only_a_run_tells_sends_no_reader_to_its_module() {
+        let mut modules = ["base", "rows", "reader"].map(|name| module(name, "{'version': '20.0.1.0'}"));
+        modules[0]
+            .python
+            .push(python_18("class A(models.Model):\n    _name = 'a'\n"));
+        let records = r#"<odoo><record id="base.model_a" model="ir.model"><field name="field_id" eval="rows"/></record>
+            <record id="f" model="ir.model.fields"><field name="name">x_told</field>
+            <field name="model_id" ref="base.model_a"/><field name="ttype">char</field></record></odoo>"#;
+        let facts = xml::analyze(records, Series::parse("20.0"));
+        modules[1].data.push(data_file("data/fields.xml", facts));
+        let index = Index::build(&modules, None);
+        let missing = |name: &str| index.field("a", name, &index.scope(2)).err();
+        assert_eq!(missing("x_told"), Some(Some("rows")));
+        assert_eq!(missing("x_any"), Some(None));
+        assert!(!index.defines_field("a", "x_any", &index.scope(2), false));
     }
 
     #[test]
@@ -7423,6 +7598,60 @@ mod tests {
         assert_eq!(x("g"), ("Many2one", partner.clone()));
         // b2 has no `x` of its own, yet as the later entry its delegated Many2one beats b's Char.
         assert_eq!(x("h"), ("Many2one", partner));
+    }
+
+    #[test]
+    fn records_of_unread_models_that_differ_tell_no_type_or_comodel() {
+        let record = |id: &str, name: &str, model: &str, ttype: &str, relation: &str| {
+            format!(
+                r#"<record id="{id}" model="ir.model.fields">
+                    <field name="name">{name}</field>
+                    <field name="model_id" {model}/>
+                    <field name="ttype">{ttype}</field>
+                    <field name="relation">{relation}</field>
+                </record>"#
+            )
+        };
+        let unread = r#"search="[('name', '=', 'A')]""#;
+        let mut modules = [module("base", "{'version': '18.0.1.0', 'depends': []}")];
+        modules[0].python.push(python_18(
+            "class A(models.Model):\n    _name = 'a'\n\nclass B(models.Model):\n    _name = 'b'\n",
+        ));
+        modules[0].data.push(SourceFile {
+            path: PathBuf::new(),
+            rel: "data/fields.xml".to_owned(),
+            rank: Some(0),
+            demo: false,
+            facts: xml::analyze(
+                &format!(
+                    "<odoo>{}</odoo>",
+                    [
+                        record("same_1", "x_same", unread, "many2one", "a"),
+                        record("same_2", "x_same", unread, "many2one", "a"),
+                        record("relation_1", "x_relation", unread, "many2one", "a"),
+                        record("relation_2", "x_relation", unread, "many2one", "b"),
+                        record("relation_3", "x_relation", r#"ref="model_b""#, "many2one", "b"),
+                        record("type_1", "x_type", unread, "many2one", "a"),
+                        record("type_2", "x_type", unread, "many2many", "a"),
+                    ]
+                    .concat()
+                ),
+                Series::parse("18.0"),
+            ),
+            suppressions: Default::default(),
+            mentions: Mentions::default(),
+        });
+        let index = Index::build(&modules, None);
+        let scope = index.scope(index.by_name["base"]);
+        let info = |model: &str, name: &str| {
+            let info = index.field(model, name, &scope).ok().flatten().unwrap();
+            (info.ftype, info.comodel, info.unsure)
+        };
+        assert_eq!(info("a", "x_same"), ("Many2one", Some("a".to_owned()), true));
+        assert_eq!(info("a", "x_relation"), (UNREAD_TYPE, None, true));
+        assert_eq!(info("a", "x_type"), (UNREAD_TYPE, None, true));
+        // The record of the model itself decides before them.
+        assert_eq!(info("b", "x_relation"), ("Many2one", Some("b".to_owned()), false));
     }
 
     #[test]

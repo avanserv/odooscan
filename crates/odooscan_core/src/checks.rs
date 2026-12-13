@@ -15,10 +15,11 @@ use crate::bundles::{self, XML_IN_BUNDLES};
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview,
     ArchValued, ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource,
-    DomainFact, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts,
-    JsName, MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag, RecordFact,
-    RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature, Spanned,
-    SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef, private_name,
+    DomainFact, Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass,
+    JsFacts, JsName, MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag,
+    RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature,
+    Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef,
+    private_name,
 };
 use crate::grants::{self, AttachmentGrant, Grant, Grants};
 use crate::imports::{AddonImport, Fault, Graph, ROOT};
@@ -4059,7 +4060,7 @@ impl<'m> Ctx<'_, 'm> {
     /// Whether the record enclosing `write` overrides or drops `name`. Odoo gives a record nested in
     /// a one2many its inverse field whatever it says, and creates none nested in any other field.
     fn parent_decides(&self, write: &'m RecordWrite, name: &str) -> bool {
-        let Some((model, field)) = &write.nested_in else {
+        let Some(Enclosing { model, field, .. }) = &write.nested_in else {
             return false;
         };
         let enclosing = self.written_field(model, field);
@@ -4813,7 +4814,7 @@ impl<'m> Ctx<'_, 'm> {
             if self.unsure_spec_subview(model, view, &field.path, trees) {
                 continue;
             }
-            let Some(joined) = self.arch_path(model, &field.path) else {
+            let Some(joined) = self.arch_path(model, &field.path, view.inherit.is_some()) else {
                 continue;
             };
             // Odoo checks the view as its module's data loads, before a module that follows it builds
@@ -4846,7 +4847,9 @@ impl<'m> Ctx<'_, 'm> {
         let validated = self.checked_reach(VIEW_DOMAIN_VALIDATED);
         for d in &view.domains {
             let unsure = self.unsure_spec_subview(model, view, &d.path, trees);
-            let target = self.arch_model(model, &d.path).filter(|_| !unsure);
+            let target = self
+                .arch_model(model, &d.path, view.inherit.is_some())
+                .filter(|_| !unsure);
             let reach = if d.validated { validated } else { self.installed() };
             for f in target.iter().flat_map(|t| d.fields.iter().map(move |f| (t, f))) {
                 self.domain_path(out, path, f.0, f.1, reach);
@@ -4855,14 +4858,20 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// The model of an arch position: the view's, or the comodel of the subviews that enclose it.
-    fn arch_model(&self, model: &str, segments: &[String]) -> Option<String> {
+    /// `located` is that of `arch_path`.
+    fn arch_model(&self, model: &str, segments: &[String], located: bool) -> Option<String> {
         if segments.iter().any(|s| s == UNKNOWN_CONTEXT) {
             return None;
         }
-        match self.arch_path(model, segments)?.as_str() {
+        match self.arch_path(model, segments, located)?.as_str() {
             "" => Some(model.to_owned()),
             joined => self.index.path_comodel(model, joined, self.scope),
         }
+    }
+
+    /// The model inside `subview`, whose place is sure when no spec opens it.
+    fn subview_model(&self, model: &str, subview: &ArchSubview) -> Option<String> {
+        self.arch_model(model, &subview.path, subview.spec.is_some())
     }
 
     /// The type of the tree a view belongs to, unless it is QWeb, whose attributes are plain HTML.
@@ -4906,7 +4915,7 @@ impl<'m> Ctx<'_, 'm> {
                 Some(Some(target)) => Some(target),
                 Some(None) if !private() => None,
                 _ if self.unsure_spec_subview(model, view, &button.path, trees) => None,
-                _ => self.arch_model(model, &button.path),
+                _ => self.arch_model(model, &button.path, view.inherit.is_some()),
             };
             if let Some(target) = target {
                 self.button(out, path, &target, &button.method);
@@ -4937,7 +4946,10 @@ impl<'m> Ctx<'_, 'm> {
             Some((locator, rest)) if locator.starts_with(LOCATOR) => rest,
             _ => &button.path,
         };
-        let mut models = paths.iter().map(|p| self.arch_model(model, &[p, inside].concat()));
+        // The root locates nothing, so the place it gives the anchor is sure.
+        let mut models = paths
+            .iter()
+            .map(|p| self.arch_model(model, &[p, inside].concat(), false));
         let first = models.next()??;
         models.all(|m| m.as_ref() == Some(&first)).then_some(first)
     }
@@ -5235,14 +5247,15 @@ impl<'m> Ctx<'_, 'm> {
         m: &'a ArchModifier,
         name: &'a str,
     ) -> Option<ModifierName<'a>> {
-        self.arch_model(model, &m.path)?;
+        let located = view.inherit.is_some();
+        self.arch_model(model, &m.path, located)?;
         let mut steps: Vec<String> = subview_steps(&m.path).cloned().collect();
         let mut field = name;
         while let Some(rest) = field.strip_prefix("parent.") {
             steps.pop()?;
             field = rest;
         }
-        let owner = self.arch_model(model, &steps)?;
+        let owner = self.arch_model(model, &steps, located)?;
         let active = ACTIVE_NAMES.contains(&field) && self.series.is_some_and(|s| s < ACTIVE_NAMES_UNTIL);
         let whole = self.sees_whole_model(&owner) && !self.lost_extends(view);
         (field != "id" && !active && whole).then_some(ModifierName {
@@ -5274,13 +5287,15 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// A field outside `depends` stays silent: an `auto_install` module may bring it wherever the
-    /// view is installed.
+    /// view is installed. One the owner may lack is no proof the element is on the owner, so OD317
+    /// asks of it what OD316 asks of a field the owner surely lacks.
     fn modifier_finding(
         &self,
         n: &ModifierName,
         trees: &mut FxHashMap<String, ViewTree<'m>>,
     ) -> Option<(&'static str, String)> {
         match self.index.field(&n.owner, n.field, self.scope) {
+            Ok(Some(info)) if info.unsure && self.anchored_in_subview(n, trees) != Some(false) => None,
             Ok(_) => self.absent_field(n, trees).map(|message| ("OD317", message)),
             Err(None) => self.unknown_name(n, trees).map(|message| ("OD316", message)),
             Err(Some(_)) => None,
@@ -5315,8 +5330,7 @@ impl<'m> Ctx<'_, 'm> {
         let has = |comodel: String| [locator, n.field].iter().any(|name| self.may_have(&comodel, name));
         // A subview behind a field spec that may match elsewhere is on an unknown model.
         let may_have = |subview: &ArchSubview| {
-            self.locator_may_land(n.model, tree, &subview.path)
-                || self.arch_model(n.model, &subview.path).is_none_or(has)
+            self.locator_may_land(n.model, tree, &subview.path) || self.subview_model(n.model, subview).is_none_or(has)
         };
         let beside = |subview: &&ArchSubview| {
             n.locator.is_none_or(|(under, locator)| {
@@ -5365,7 +5379,7 @@ impl<'m> Ctx<'_, 'm> {
         let may_have = |comodel: String| self.may_have(&comodel, locator);
         outside(subview, under, locator)
             && !self.off_model(model, subview)
-            && self.arch_model(model, &subview.path).is_none_or(may_have)
+            && self.subview_model(model, subview).is_none_or(may_have)
     }
 
     /// Whether `subview` is put beside one an xpath locates at a field another subview holds,
@@ -5472,19 +5486,26 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// The dotted path of an arch field without its locators, or None when one of them is not on
-    /// `model`: such a locator matched inside a subview we cannot see.
-    fn arch_path(&self, model: &str, segments: &[String]) -> Option<String> {
+    /// `model`, or may not be: such a locator matched, or may have, inside a subview we cannot see.
+    /// `located` says a spec places the element, as in a view that extends another, so the same
+    /// goes for a step that is no locator: an xpath may have found that field there too.
+    fn arch_path(&self, model: &str, segments: &[String], located: bool) -> Option<String> {
         let mut steps: Vec<&str> = vec![];
         for segment in segments {
             match segment.strip_prefix(LOCATOR) {
                 Some(locator) => {
                     let probe = steps.iter().copied().chain([locator]).collect::<Vec<_>>().join(".");
                     self.index.resolve_path(model, &probe, self.scope).ok()?;
+                    if self.index.unsure_path(model, &probe, self.scope) {
+                        return None;
+                    }
                 }
                 None => steps.push(segment),
             }
         }
-        Some(steps.join("."))
+        let joined = steps.join(".");
+        let unsure = located && !joined.is_empty() && self.index.unsure_path(model, &joined, self.scope);
+        (!unsure).then_some(joined)
     }
 
     fn record(&self, out: &mut Out<'m>, path: &'m Path, record: &RecordFact) {
@@ -7814,10 +7835,10 @@ impl<'m> Ctx<'_, 'm> {
             .iter()
             .flat_map(|(_, c)| &c.inherits)
             .filter(|(parent, _)| {
-                // `defines_field` takes the parent's classes without `_inherits`, so a field a
+                // `names_field` takes the parent's classes without `_inherits`, so a field a
                 // grandparent declares in Python needs `field_defs`.
                 !self.index.field_defs(parent, name, None).is_empty()
-                    || self.index.defines_field(parent, name, self.scope, true)
+                    || self.index.names_field(parent, name, self.scope, true)
             })
             .map(|(parent, via)| (parent.as_str(), via.as_str()))
             .collect();

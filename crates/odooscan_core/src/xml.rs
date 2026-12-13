@@ -8,8 +8,8 @@ use crate::domain;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied,
     ArchField, ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DeleteFact, DomainFact,
-    FieldWrite, Flag, FunctionCall, Lines, Perms, Pos, RawDiag, RecordFact, RecordWrite, ReportFact, RowsClear,
-    RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    Enclosing, FieldWrite, Flag, FunctionCall, Lines, Perms, Pos, RawDiag, RecordFact, RecordWrite, ReportFact,
+    RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
 use crate::fix::{Edit, Fix};
 use crate::index::normal_parts;
@@ -461,9 +461,12 @@ impl Walker<'_> {
         }
         let enclosing = node.parent_element().filter(|p| p.has_tag_name("field"));
         let nested_in = enclosing.and_then(|f| {
-            let parent = f.parent_element()?.attribute("model")?;
-            Some((parent.to_owned(), f.attribute("name")?.to_owned()))
+            let parent = f.parent_element()?;
+            enclosing_of(parent, f.attribute("name")?, self.lines)
         });
+        if model == "ir.model" {
+            self.field_rows(node);
+        }
         self.facts.writes.push(RecordWrite {
             id: node.attribute("id").map(str::to_owned),
             model: model.to_owned(),
@@ -474,6 +477,39 @@ impl Walker<'_> {
             context_defaults: context_defaults(node),
             no_create: no_create(node),
         });
+    }
+
+    /// The `ir.model.fields` records the `field_id` of the `ir.model` `node` writes by command.
+    fn field_rows(&mut self, node: Node) {
+        let named = |c: &Node| c.has_tag_name("field") && c.attribute("name") == Some("field_id");
+        // A `<field>` of text alone, as around nested records, leaves the value one before it gave.
+        let valued = |c: &Node| named(c) && ["search", "ref", "eval"].iter().any(|a| filled(*c, a));
+        let Some(field) = node.children().rfind(valued) else {
+            return;
+        };
+        let Some(eval) = attr_value(field, "eval", self.lines) else {
+            return;
+        };
+        if filled(field, "search") || filled(field, "ref") {
+            return;
+        }
+        for row in record_eval::written_rows(&eval) {
+            let write = |(name, value)| FieldWrite {
+                name,
+                value,
+                incremental: false,
+            };
+            self.facts.field_rows.push(RecordWrite {
+                id: None,
+                model: "ir.model.fields".to_owned(),
+                pos: self.pos(field),
+                fields: row.into_iter().map(write).collect(),
+                nested_in: enclosing_of(node, "field_id", self.lines),
+                csv: false,
+                context_defaults: vec![],
+                no_create: no_create(node),
+            });
+        }
     }
 
     /// What a record means to the rules of its model, read from the record as a whole.
@@ -1128,6 +1164,21 @@ fn beside_card(template: Node) -> bool {
 fn has_class(node: Node, class: &str) -> bool {
     node.attribute("class")
         .is_some_and(|c| c.split_whitespace().any(|token| token == class))
+}
+
+/// The record `node` around what its `field` nests or creates by command.
+fn enclosing_of(node: Node, field: &str, lines: &Lines) -> Option<Enclosing> {
+    let model = node.attribute("model")?;
+    let named = last_field_of(node, "model").filter(|_| model == "ir.model");
+    Some(Enclosing {
+        model: model.to_owned(),
+        field: field.to_owned(),
+        id: node.attribute("id").map(str::to_owned),
+        named: named.and_then(|f| match written(f, lines) {
+            WrittenValue::Text(text) => Some(text.value.trim().to_owned()),
+            _ => None,
+        }),
+    })
 }
 
 /// What `field` writes, in the order Odoo reads it: a `search`, a `ref`, an `eval`, then the text.
@@ -2958,7 +3009,48 @@ mod tests {
         assert_eq!(facts.writes[0].id.as_deref(), Some("p"));
         assert_eq!(facts.writes[0].nested_in, None);
         assert_eq!(facts.writes[1].id.as_deref(), Some("c"));
-        assert_eq!(facts.writes[1].nested_in, Some(("m".to_owned(), "line_ids".to_owned())));
+        assert_eq!(
+            facts.writes[1].nested_in,
+            Some(Enclosing {
+                model: "m".to_owned(),
+                field: "line_ids".to_owned(),
+                id: facts.writes[0].id.clone(),
+                named: None
+            })
+        );
+    }
+
+    #[test]
+    fn reads_the_fields_the_last_value_of_field_id_writes() {
+        let rows = |fields: &str| {
+            let facts = analyze(&format!(
+                r#"<odoo><record id="m" model="ir.model"><field name="model"> x_m </field>{fields}</record></odoo>"#
+            ));
+            let around = |row: &RecordWrite| {
+                let around = row.nested_in.as_ref().unwrap();
+                assert_eq!((around.model.as_str(), around.field.as_str()), ("ir.model", "field_id"));
+                assert_eq!(
+                    (around.id.as_deref(), around.named.as_deref()),
+                    (Some("m"), Some("x_m"))
+                );
+                row.fields.len()
+            };
+            facts.field_rows.iter().map(around).collect::<Vec<_>>()
+        };
+        let command = r#"eval="[(0, 0, {'name': 'x_a', 'ttype': 'char'}), (0, 0, {})]""#;
+        let field = |attrs: &str| format!(r#"<field name="field_id" {attrs}/>"#);
+        assert_eq!(rows(&field(command)), [2, 0]);
+        let nested = r#"<field name="field_id"><record model="ir.model.fields"/></field>"#;
+        assert_eq!(rows(&(field(command) + nested)), [2, 0]);
+        for none in [
+            nested.to_owned(),
+            field(command) + &field(r#"eval="[]""#),
+            field(&format!(r#"ref="f" {command}"#)),
+            field(&format!(r#"search="[]" {command}"#)),
+            format!(r#"<field name="info" {command}/>"#),
+        ] {
+            assert!(rows(&none).is_empty(), "{none}");
+        }
     }
 
     #[test]

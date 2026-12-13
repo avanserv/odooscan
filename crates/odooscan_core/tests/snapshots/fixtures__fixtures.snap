@@ -368,6 +368,14 @@ custom/cursor_state/tests/test_sql_writes.py:32:13: OD122 UPDATE on res_partner 
 custom/cursor_state/tests/test_sql_writes.py:38:17: OD122 UPDATE on res_partner bypasses the ORM, so records this transaction already read keep stale values; call flush_model() before the query and invalidate_model() after it (flush() and invalidate_cache() before 16.0)
 custom/cycle_a/__manifest__.py:1:66: OD504 module 'cycle_b' depends back on cycle_a, so Odoo installs neither
 custom/cycle_b/__manifest__.py:1:58: OD504 module 'cycle_a' depends back on cycle_b, so Odoo installs neither
+custom/data_field_places/models/places.py:81:39: OD224 p.x_unknown: place_permit has no such column, since place.permit has no field x_unknown; name the column of a stored field of place.permit
+custom/data_field_places/views/place_views.xml:147:17: OD304 'no_own': place.bill has no field 'no_own'
+custom/data_field_places/views/place_views.xml:172:54: OD316 invisible names 'no_flag': place.line has no field 'no_flag'
+custom/data_field_places/views/place_views.xml:173:25: OD210 'no_rate': place.line.kind has no field 'no_rate'
+custom/data_field_places/views/place_views.xml:174:39: OD312 place.line has no method 'action_none'
+custom/data_field_places/views/place_views.xml:188:31: OD312 place.line has no method 'action_lost'
+custom/data_field_places/views/place_views.xml:258:50: OD316 invisible names 'no_mark': place.visit has no field 'no_mark'
+custom/data_field_places/views/place_views.xml:269:21: OD304 'line_ids.no_line': place.line has no field 'no_line'
 custom/data_fields/__init__.py:5:30: OD224 t.x_column: data_ticket has no such column, since data.ticket has no field x_column; name the column of a stored field of data.ticket
 custom/data_fields/data/partners.xml:5:9: OD309 res.partner has no field 'x_unloaded'
 custom/data_fields/data/partners.xml:6:9: OD309 res.partner has no field 'x_demo'
@@ -403,12 +411,21 @@ custom/data_fields/security/rules.xml:26:36: OD210 'x_partner_id.no_partner_fiel
 custom/data_fields/security/rules.xml:31:36: OD210 'x_text.name': data.ticket.x_text is not a relational field, so the path cannot continue
 custom/data_fields/security/rules.xml:41:36: OD210 'x_python.name': data.ticket.x_python is not a relational field, so the path cannot continue
 custom/data_fields/security/rules.xml:48:30: OD210 'x_late_state.name': res.partner.x_late_state is not a relational field, so the path cannot continue
+custom/data_fields/views/nested_field_views.xml:8:17: OD304 'x_nested_base': res.partner has no field 'x_nested_base'
+custom/data_fields/views/nested_field_views.xml:9:17: OD304 'x_gadget_note': res.partner has no field 'x_gadget_note'
+custom/data_fields/views/nested_field_views.xml:10:17: OD304 'x_gadget_ref': res.partner has no field 'x_gadget_ref'
+custom/data_fields/views/nested_field_views.xml:20:17: OD210 'x_nested_country_id.no_country_field': res.country has no field 'no_country_field'
+custom/data_fields/views/nested_field_views.xml:39:17: OD304 'no_prefix': res.currency has no field 'no_prefix'
+custom/data_fields/views/nested_field_views.xml:49:17: OD304 'no_prefix': res.company has no field 'no_prefix'
+custom/data_fields/views/nested_field_views.xml:69:17: OD304 'x_mentioned_note': res.partner has no field 'x_mentioned_note'
+custom/data_fields/views/nested_field_views.xml:70:17: OD304 'x_rack_note': res.partner has no field 'x_rack_note'
+custom/data_fields/views/nested_field_views.xml:71:17: OD304 'x_demo_nested': res.partner has no field 'x_demo_nested'
+custom/data_fields/views/nested_field_views.xml:80:17: OD304 'x_demo_command': res.country has no field 'x_demo_command'
 custom/data_fields/views/partner_views.xml:19:17: OD304 'x_unloaded': res.partner has no field 'x_unloaded'
 custom/data_fields/views/partner_views.xml:20:17: OD304 'x_base_state': res.partner has no field 'x_base_state'
 custom/data_fields/views/partner_views.xml:21:17: OD304 'no_prefix': res.partner has no field 'no_prefix'
 custom/data_fields/views/partner_views.xml:22:53: OD316 invisible names 'x_unloaded': res.partner has no field 'x_unloaded'
 custom/data_fields/views/partner_views.xml:23:17: OD304 'x_no_model_id': res.partner has no field 'x_no_model_id'
-custom/data_fields/views/partner_views.xml:24:17: OD304 'x_nested': res.partner has no field 'x_nested'
 custom/data_fields/views/partner_views.xml:25:17: OD304 'x_demo': res.partner has no field 'x_demo'
 custom/data_fields/views/partner_views.xml:26:52: OD316 readonly names 'x_demo': res.partner has no field 'x_demo'
 custom/data_fields/views/ticket_views.xml:8:17: OD304 'x_flag': data.ticket has no field 'x_flag'

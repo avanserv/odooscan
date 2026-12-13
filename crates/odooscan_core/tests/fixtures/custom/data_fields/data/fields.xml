@@ -270,4 +270,51 @@
         <field name="ttype">many2one</field>
         <field name="relation">res.partner</field>
     </record>
+
+    <record id="base.model_res_partner" model="ir.model">
+        <field name="field_id">
+            <record id="field_x_nested_base" model="ir.model.fields">
+                <field name="name">x_nested_base</field>
+                <field name="ttype">char</field>
+                <field name="state">base</field>
+            </record>
+            <record id="field_x_nested_country_id" model="ir.model.fields">
+                <field name="name">x_nested_country_id</field>
+                <field name="ttype">many2one</field>
+                <field name="relation">res.country</field>
+            </record>
+        </field>
+    </record>
+    <record id="base.model_res_country" model="ir.model">
+        <field name="field_id" eval="[(0, 0, {'name': 'x_command', 'field_description': 'Command', 'ttype': 'boolean'})]"/>
+    </record>
+    <record id="base.model_res_currency" model="ir.model">
+        <field name="field_id" eval="[(0, 0, {'name': 'x_' + code, 'field_description': code, 'ttype': 'char'}) for code in ('iban', 'bic')]"/>
+    </record>
+    <record id="field_x_by_prefix" model="ir.model.fields">
+        <field name="name" eval="'x_' + 'colour'"/>
+        <field name="model_id" ref="base.model_res_company"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="model_x_gadget" model="ir.model">
+        <field name="name">Gadget</field>
+        <field name="model">x_gadget</field>
+        <field name="field_id">
+            <record id="field_x_gadget_note" model="ir.model.fields">
+                <field name="name">x_gadget_note</field>
+                <field name="ttype">char</field>
+            </record>
+        </field>
+    </record>
+    <record id="field_x_gadget_ref" model="ir.model.fields">
+        <field name="name">x_gadget_ref</field>
+        <field name="model_id" ref="model_x_gadget"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">res.partner</field>
+    </record>
+    <record id="field_x_rack_note" model="ir.model.fields">
+        <field name="name">x_rack_note</field>
+        <field name="model_id" ref="model_x_rack"/>
+        <field name="ttype">char</field>
+    </record>
 </odoo>

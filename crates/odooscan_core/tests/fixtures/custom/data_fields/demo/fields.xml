@@ -49,4 +49,34 @@
             </form>
         </field>
     </record>
+
+    <record id="base.model_res_partner" model="ir.model">
+        <field name="field_id">
+            <record id="field_x_demo_nested" model="ir.model.fields">
+                <field name="name">x_demo_nested</field>
+                <field name="ttype">char</field>
+            </record>
+        </field>
+    </record>
+    <record id="base.model_res_country" model="ir.model">
+        <field name="field_id" eval="[(0, 0, {'name': 'x_demo_command', 'field_description': 'Demo', 'ttype': 'char'})]"/>
+    </record>
+    <record id="view_partner_demo_nested_form" model="ir.ui.view">
+        <field name="name">partner form of a field demo data nests in its model</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_demo_nested"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_country_demo_command_form" model="ir.ui.view">
+        <field name="name">country form of a field a demo command creates</field>
+        <field name="model">res.country</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_demo_command"/>
+            </form>
+        </field>
+    </record>
 </odoo>
