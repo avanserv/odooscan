@@ -1202,6 +1202,16 @@ pub struct ArchEmptied {
     pub target: Option<ArchElement>,
 }
 
+/// A name an `<attribute>` spec gives the element it locates, which a later spec of the tree may
+/// locate it by. A spec that locates no element by name gives it to the first element its xpath
+/// finds, which may hold no name the tree knows.
+#[derive(Debug)]
+pub struct ArchGivenName {
+    pub target: Option<ArchElement>,
+    /// The new name, with the tag the spec locates.
+    pub name: ArchElement,
+}
+
 /// A subview at its arch position: opened inline, on a `<groupby>` or inside a field a spec locates,
 /// which keeps the locator in its `path`, or only named by an xpath, whose arch lacks its content.
 #[derive(Clone, Debug)]
@@ -1252,6 +1262,8 @@ pub struct ViewFact {
     pub valued: Vec<ArchValued>,
     /// What the arch's `<attribute>` specs may leave empty.
     pub emptied: Vec<ArchEmptied>,
+    /// The names the arch's `<attribute>` specs give the elements they locate.
+    pub given_names: Vec<ArchGivenName>,
     /// Elements the arch's specs must find in the parent views.
     pub locators: Vec<Spanned<ArchElement>>,
     pub domains: Vec<ArchDomain>,
