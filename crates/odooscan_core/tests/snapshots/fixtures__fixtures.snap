@@ -402,6 +402,7 @@ custom/data_fields/security/rules.xml:21:36: OD210 'x_demo': res.partner has no 
 custom/data_fields/security/rules.xml:26:36: OD210 'x_partner_id.no_partner_field': res.partner has no field 'no_partner_field'
 custom/data_fields/security/rules.xml:31:36: OD210 'x_text.name': data.ticket.x_text is not a relational field, so the path cannot continue
 custom/data_fields/security/rules.xml:41:36: OD210 'x_python.name': data.ticket.x_python is not a relational field, so the path cannot continue
+custom/data_fields/security/rules.xml:48:30: OD210 'x_late_state.name': res.partner.x_late_state is not a relational field, so the path cannot continue
 custom/data_fields/views/partner_views.xml:19:17: OD304 'x_unloaded': res.partner has no field 'x_unloaded'
 custom/data_fields/views/partner_views.xml:20:17: OD304 'x_base_state': res.partner has no field 'x_base_state'
 custom/data_fields/views/partner_views.xml:21:17: OD304 'no_prefix': res.partner has no field 'no_prefix'
@@ -423,6 +424,7 @@ custom/data_fields_dep/models/ticket.py:16:36: OD203 'x_demo_text': data.ticket 
 custom/data_fields_dep/models/ticket.py:23:18: OD221 'x_parent_id.dep_depth' makes 'dep_depth' depend on itself on other records, so Odoo logs a warning; declare 'dep_depth' with recursive=True
 custom/data_fields_dep/models/ticket.py:37:47: OD203 'x_owner_id.kind': data.ticket.line has no field 'kind'
 custom/data_fields_dep/views/partner_views.xml:8:17: OD304 'x_demo': res.partner has no field 'x_demo'
+custom/data_fields_dep/views/partner_views.xml:29:17: OD304 'x_late_base': res.partner has no field 'x_late_base'
 custom/data_fields_old/data/properties.xml:4:9: OD309 ir.property has no field 'value'
 custom/data_fields_old/data/properties.xml:5:9: OD309 ir.property has no field 'ghost'
 custom/data_fields_old/models/follower.py:20:39: OD224 f.x_res_model: old_follower has no such column, since old.follower has no field x_res_model; name the column of a stored field of old.follower

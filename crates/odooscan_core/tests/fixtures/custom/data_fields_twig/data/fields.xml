@@ -35,4 +35,7 @@
         <field name="ttype">many2one</field>
         <field name="relation">data.ticket.base</field>
     </record>
+    <record id="data_fields.field_x_outside_state" model="ir.model.fields">
+        <field name="state">base</field>
+    </record>
 </odoo>

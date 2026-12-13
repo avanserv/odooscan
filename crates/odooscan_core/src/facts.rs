@@ -9,7 +9,8 @@ use crate::manifest::AssetEntry;
 use crate::rules::Severity;
 
 /// The type of a field the scan cannot tell: an `ir.model.fields` record gives no `ttype` it can
-/// read, or a field class's name stands for two types.
+/// read, or a `model` that `Index::model_of_record` cannot use, as its creating write gives none or
+/// another; or a field class's name stands for two types.
 pub(crate) const UNREAD_TYPE: &str = "Unread";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

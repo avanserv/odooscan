@@ -40,4 +40,11 @@
         <field name="model_id" ref="model_data_ticket"/>
         <field name="domain_force">[('x_python.name', '=', 'a')]</field>
     </record>
+    <record id="access_through_late_state" model="ir.access">
+        <field name="name">through a char field a later record gives the base state</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="group_id" ref="base.group_user"/>
+        <field name="operation">r</field>
+        <field name="domain">[('x_late_state.name', '=', 'a')]</field>
+    </record>
 </odoo>

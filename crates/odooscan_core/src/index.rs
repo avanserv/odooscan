@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1750,6 +1751,26 @@ fn last_text<'m>(record: &[PlacedWrite<'m>], name: &str) -> Option<&'m str> {
     }
 }
 
+/// Whether `write` gives an `ir.model.fields` record the `model_id` no creation goes without. Odoo
+/// sets it on one nested in the `field_id` of an `ir.model`.
+fn gives_model(write: &PlacedWrite) -> bool {
+    let nested_in = write.fact.nested_in.as_ref();
+    nested_in.is_some_and(|(model, field)| model == "ir.model" && field == "field_id")
+        || write.fact.fields.iter().any(|f| f.name == "model_id")
+}
+
+/// Whether `write` may leave a `manual` `ir.model.fields` record. Without a `state` it must give
+/// the model, or a write of only the `help` of a `base` record would count. A `manual` one that
+/// gives no model creates nothing, yet counts: Odoo refuses it on a `base` record, so that load
+/// fails anyway.
+fn may_create_manual(write: &PlacedWrite) -> bool {
+    match last_written(slice::from_ref(write), "state") {
+        Some((_, WrittenValue::Text(state))) => state.value.trim() == "manual",
+        Some(_) => true,
+        None => gives_model(write),
+    }
+}
+
 /// Every write of the files manifests load to each record, in the order Odoo loads them.
 fn record_writes<'m, T>(
     modules: &'m [Module],
@@ -2199,7 +2220,7 @@ struct DataField<'m> {
     module: usize,
     /// Only a database with demo data gets it.
     demo: bool,
-    /// None when only a run tells the model, which then may be any.
+    /// None when `model_of_record` tells no model, which then may be any.
     model: Option<&'m str>,
     ftype: &'static str,
     comodel: Option<&'m str>,
@@ -2477,36 +2498,60 @@ impl<'m> Index<'m> {
         fields
     }
 
-    /// The field `record` leaves, if Odoo builds one: only a `manual` record, the default state, adds
-    /// a field, under a name Odoo holds to `x_`. `model_id` is required and `create` never derives
-    /// it, so a record that does not give it fails to load; one nested in an `ir.model` is unread.
+    /// The field `record` leaves, if Odoo builds one: only a `manual` record, the default state,
+    /// adds a field, under a name Odoo holds to `x_`. `model_id` is required and `create` never
+    /// derives it, so a record that does not give it fails to load; one only nested in an
+    /// `ir.model` is unread. `write` drops `state`, so the creating write decides, yet a single
+    /// `may_create_manual` keeps the field: that write creates it, or Odoo refuses to load it.
     fn field_of_record(&self, record: &[PlacedWrite<'m>]) -> Option<(&'m str, DataField<'m>)> {
         let name = last_text(record, "name").filter(|n| n.starts_with("x_"))?;
         last_written(record, "model_id")?;
-        if last_text(record, "state").is_some_and(|s| s != "manual") {
+        let creator = self.creating_write(record)?;
+        if !record.iter().any(may_create_manual) {
             return None;
         }
-        let ttype = last_text(record, "ttype");
+        let model = self.model_of_record(record, creator);
+        // A field on any model may meet a model with its own field of the name, of another type, so
+        // one whose `model` goes unused tells neither type nor comodel.
+        let unused = model.is_none() && last_written(record, "model").is_some();
+        let told = |field| last_text(record, field).filter(|_| !unused);
+        let ttype = told("ttype");
         let class = FIELD_CLASSES.iter().find(|(t, _)| Some(*t) == ttype).map(|(_, c)| *c);
         let field = DataField {
-            module: record[0].module,
-            demo: record[0].demo,
-            model: self.model_of_record(record),
+            module: creator.module,
+            demo: creator.demo,
+            model,
             ftype: class.unwrap_or(UNREAD_TYPE),
-            comodel: last_text(record, "relation"),
+            comodel: told("relation"),
         };
         Some((name, field))
     }
 
-    /// The model the last `model_id` of `record` names. For a `model_id` only a run tells, the `model`
-    /// the record gives, which `create` holds to it, and else none.
-    fn model_of_record(&self, record: &[PlacedWrite<'m>]) -> Option<&'m str> {
+    /// The write that creates `record`: the first to give the model in the module its id names, as
+    /// Odoo refuses a `<record>` that would create one under the id of another module without
+    /// `forcecreate` (18.0 `odoo/tools/convert.py:370-377`), else the first to give it.
+    fn creating_write<'r>(&self, record: &'r [PlacedWrite<'m>]) -> Option<&'r PlacedWrite<'m>> {
+        let creating = || record.iter().filter(|w| gives_model(w));
+        let named_here = |w: &&PlacedWrite| {
+            let prefix = w.fact.id.as_ref().and_then(|id| id.split_once('.'));
+            prefix.is_none_or(|(module, _)| module == self.modules[w.module].name)
+        };
+        creating().find(named_here).or_else(|| creating().next())
+    }
+
+    /// The model the last `model_id` of `record` names, as Odoo refuses a write of another. For a
+    /// `model_id` only a run tells, the `model` its `creator` gives, which `create` holds to it
+    /// from saas~19.4 (ebeab340264a) and overwrites before. `write` drops `model`, so one only a
+    /// later write gives tells none. Nor does one the last given differs from, as after a
+    /// `<delete>` a later write may be the creating one.
+    fn model_of_record(&self, record: &[PlacedWrite<'m>], creator: &PlacedWrite<'m>) -> Option<&'m str> {
         let named = last_written(record, "model_id").and_then(|(mi, value)| match value {
             WrittenValue::Ids(ids) => self.model_of_xmlid(&full_id(&self.modules[mi].name, &ids.first()?.value)),
             WrittenValue::Model(model) => Some(model.value.as_str()),
             _ => None,
         });
-        named.or_else(|| last_text(record, "model"))
+        let created = || last_text(slice::from_ref(creator), "model").filter(|m| last_text(record, "model") == Some(m));
+        named.or_else(created)
     }
 
     /// Each record of a view counts with the mode the records of its id leave, as `stored_primary`
@@ -6081,6 +6126,179 @@ mod tests {
         let names: Vec<_> = records.iter().map(|r| last_text(r, "name")).collect();
         assert_eq!(names, [Some("x_new"), Some("x_idless"), Some("x_other_idless"), None]);
         assert_eq!(last_text(&records[0], "ttype"), Some("char"));
+    }
+
+    #[test]
+    fn a_later_write_changes_neither_the_state_nor_the_model_of_a_record() {
+        let mut modules = [module("base", "{'version': '18.0.1.0'}")];
+        modules[0].python.push(python_18(
+            "class A(models.Model):\n    _name = 'a'\n\n\
+             class B(models.Model):\n    _name = 'b'\n",
+        ));
+        let record = |name: &str, fields: &[(&str, &str)]| {
+            let fields = fields.iter().map(|(field, value)| match *field {
+                "model_id" => format!(r#"<field name="model_id" {value}/>"#),
+                _ => format!(r#"<field name="{field}">{value}</field>"#),
+            });
+            let fields: String = fields.collect();
+            format!(r#"<record id="field_{name}" model="ir.model.fields">{fields}</record>"#)
+        };
+        let of_a = ("model_id", r#"ref="model_a""#);
+        // Only a run tells which model these find.
+        let by_run = ("model_id", r#"model="ir.model" eval="obj()._get_id('a')""#);
+        let b_by_run = ("model_id", r#"model="ir.model" eval="obj()._get_id('b')""#);
+        let char = ("ttype", "char");
+        let to_b = [("ttype", "many2one"), ("relation", "b")];
+        let records = [
+            record("late_base", &[("name", "x_late_base"), of_a, char]),
+            record("late_base", &[("state", "base")]),
+            record("base", &[("name", "x_base"), of_a, char, ("state", "base")]),
+            record("base", &[("help", "Kept")]),
+            record(
+                "late_manual",
+                &[("name", "x_late_manual"), of_a, char, ("state", "base")],
+            ),
+            record("late_manual", &[("state", "manual")]),
+            record("kept", &[("name", "x_kept"), by_run, ("model", "a"), char]),
+            record("kept", &[("model", "a")]),
+            record("moved", &[("name", "x_moved"), by_run, ("model", "a"), char]),
+            record("moved", &[("model", "b")]),
+            record("late_model", &[("name", "x_late_model"), by_run, to_b[0], to_b[1]]),
+            record("late_model", &[("model", "b")]),
+            record("run", &[("name", "x_run"), by_run, char]),
+            record("ref_moved", &[("name", "x_ref"), b_by_run, ("model", "b"), char]),
+            record("ref_moved", &[("model", "a")]),
+            record("ref", &[("name", "x_ref"), of_a, to_b[0], to_b[1]]),
+        ];
+        let facts = xml::analyze(&format!("<odoo>{}</odoo>", records.concat()), Series::parse("18.0"));
+        modules[0].data.push(data_file("data/fields.xml", facts));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(0);
+        let ftype = |model: &str, name: &str| index.field(model, name, &scope).ok().flatten().map(|f| f.ftype);
+
+        assert_eq!(ftype("a", "x_late_base"), Some("Char"));
+        assert_eq!(ftype("a", "x_base"), None);
+        // Odoo refuses this load: the `manual` write gives no model, so it cannot create one.
+        assert_eq!(ftype("a", "x_late_manual"), Some("Char"));
+        assert_eq!([ftype("a", "x_kept"), ftype("b", "x_kept")], [Some("Char"), None]);
+        for name in ["x_moved", "x_late_model"] {
+            assert_eq!([ftype("a", name), ftype("b", name)], [Some(UNREAD_TYPE); 2], "{name}");
+        }
+        assert_eq!(index.path_comodel("a", "x_late_model", &scope), None);
+        assert_eq!(ftype("b", "x_run"), Some("Char"));
+        // b's char counts on a too and comes first, yet a has a many2one of its own.
+        assert!(index.resolve_path("a", "x_ref.display_name", &scope).is_ok());
+    }
+
+    #[test]
+    fn a_field_counts_when_a_module_ahead_of_its_creator_writes_its_state() {
+        let file = |records: &str| {
+            let facts = xml::analyze(&format!("<odoo>{records}</odoo>"), Series::parse("20.0"));
+            data_file("data/fields.xml", facts)
+        };
+        let record = |id: &str, fields: &str| format!(r#"<record id="{id}" model="ir.model.fields">{fields}</record>"#);
+        let state = r#"<field name="state">base</field>"#;
+        let created = |name: &str| {
+            format!(
+                r#"<field name="name">{name}</field><field name="model_id" ref="base.model_a"/><field name="ttype">char</field>"#
+            )
+        };
+        let by_run = r#"<field name="model_id" model="ir.model" eval="obj()._get_id('a')"/>"#;
+        let mut modules = ["base", "ahead", "owner"].map(|name| module(name, "{'version': '20.0.1.0'}"));
+        modules[0]
+            .python
+            .push(python_18("class A(models.Model):\n    _name = 'a'\n"));
+        // Each write lands on the record a database got from `owner` before `ahead` was installed.
+        let ahead = ["x_default", "x_again", "x_base", "x_by_run"].map(|name| record(&format!("owner.{name}"), state));
+        let in_full = record("owner.x_in_full", &(created("x_in_full") + state));
+        modules[1].data.push(file(&(ahead.concat() + &in_full)));
+        modules[1].data.push(SourceFile {
+            demo: true,
+            ..file(&record("owner.x_ahead_demo", state))
+        });
+        let owner = [
+            record("x_default", &created("x_default")),
+            record("x_again", &created("x_again")),
+            record("x_again", state),
+            record("x_base", &(created("x_base") + state)),
+            record(
+                "x_by_run",
+                &format!(
+                    r#"<field name="name">x_by_run</field>{by_run}<field name="model">a</field><field name="ttype">char</field>"#
+                ),
+            ),
+            record("x_in_full", &created("x_in_full")),
+            record("x_ahead_demo", &created("x_ahead_demo")),
+        ];
+        modules[2].data.push(file(&owner.concat()));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(2);
+        let ftype = |name: &str| index.field("a", name, &scope).ok().flatten().map(|f| f.ftype);
+        let kept = ["x_default", "x_again", "x_by_run", "x_in_full", "x_ahead_demo"];
+        assert_eq!(kept.map(ftype), [Some("Char"); 5]);
+        assert_eq!(ftype("x_base"), None);
+    }
+
+    #[test]
+    fn a_field_counts_with_a_state_only_a_run_tells_or_an_id_of_a_module_not_indexed() {
+        let record = |id: &str, name: &str, state: &str| {
+            format!(
+                r#"<record id="{id}" model="ir.model.fields"><field name="name">{name}</field><field name="model_id" ref="model_a"/><field name="ttype">char</field>{state}</record>"#
+            )
+        };
+        let by_run = r#"<field name="state" eval="obj().env.context.get('state')"/>"#;
+        let records = record("by_run", "x_state_by_run", by_run) + &record("absent.field", "x_absent", "");
+        let mut modules = [module("base", "{'version': '20.0.1.0'}")];
+        modules[0]
+            .python
+            .push(python_18("class A(models.Model):\n    _name = 'a'\n"));
+        let facts = xml::analyze(&format!("<odoo>{records}</odoo>"), Series::parse("20.0"));
+        modules[0].data.push(data_file("data/fields.xml", facts));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(0);
+        let ftype = |name: &str| index.field("a", name, &scope).ok().flatten().map(|f| f.ftype);
+        assert_eq!(["x_state_by_run", "x_absent"].map(ftype), [Some("Char"); 2]);
+    }
+
+    #[test]
+    fn a_field_nested_in_its_model_belongs_to_the_module_that_nests_it() {
+        let file = |records: &str| {
+            let facts = xml::analyze(&format!("<odoo>{records}</odoo>"), Series::parse("20.0"));
+            data_file("data/fields.xml", facts)
+        };
+        let record = |id: &str, fields: &str| format!(r#"<record id="{id}" model="ir.model.fields">{fields}</record>"#);
+        let of_a = r#"<field name="model_id" ref="base.model_a"/>"#;
+        let mut modules = [
+            module("base", "{'version': '20.0.1.0'}"),
+            module("nests", "{'version': '20.0.1.0'}"),
+            module("writes", "{'version': '20.0.1.0', 'depends': ['nests']}"),
+        ];
+        modules[0]
+            .python
+            .push(python_18("class A(models.Model):\n    _name = 'a'\n"));
+        let nested = ["x_alone", "x_data", "x_demo", "x_base"].map(|name| {
+            record(
+                name,
+                &format!(r#"<field name="name">{name}</field><field name="ttype">char</field>"#),
+            )
+        });
+        modules[1].data.push(file(&format!(
+            r#"<record id="base.model_a" model="ir.model"><field name="field_id">{}</field></record>"#,
+            nested.concat()
+        )));
+        modules[1].data.push(SourceFile {
+            demo: true,
+            ..file(&record("x_demo", of_a))
+        });
+        let base_state = format!(r#"{of_a}<field name="state">base</field>"#);
+        let later = record("nests.x_data", of_a) + &record("nests.x_base", &base_state);
+        modules[2].data.push(file(&later));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(1);
+        let ftype = |name: &str| index.field("a", name, &scope).ok().flatten().map(|f| f.ftype);
+        assert_eq!(["x_data", "x_demo", "x_base"].map(ftype), [Some("Char"); 3]);
+        // No write names the model of this one, and the scan does not read the record around it.
+        assert_eq!(ftype("x_alone"), None);
     }
 
     #[test]
