@@ -42,3 +42,31 @@ class DataTicketCard(models.Model):
 
     # The stage comes later here, so its x_owner_id decides.
     dep_card_kind = fields.Selection(related="x_owner_id.kind")
+
+
+class DataTicketBase(models.Model):
+    _inherit = "data.ticket.base"
+
+    x_child_ref = fields.Char()
+    x_child_text = fields.Many2one("res.partner")
+    x_deep_ref = fields.Char()
+
+
+class DataTicketMid(models.Model):
+    _inherit = "data.ticket.mid"
+
+    # data_fields has loaded, so its records on this model beat the fields of the base.
+    dep_child_id = fields.Many2one(related="x_child_ref")
+
+    def _child_refs(self):
+        return self.search([("x_child_ref.name", "=", "a")])
+
+    def _child_texts(self):
+        return self.search([("x_child_text.name", "=", "a")])
+
+
+class DataTicketLeaf(models.Model):
+    _inherit = "data.ticket.leaf"
+
+    def _deep_refs(self):
+        return self.search([("x_deep_ref.name", "=", "a")])

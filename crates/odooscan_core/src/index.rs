@@ -2222,6 +2222,9 @@ struct DataField<'m> {
     demo: bool,
     /// None when `model_of_record` tells no model, which then may be any.
     model: Option<&'m str>,
+    /// The model whose own record this is: `model`, or for a demo reading that tells none, that of
+    /// the data one. Odoo refuses to move a field, so a demo reader still takes the demo values.
+    named: Option<&'m str>,
     ftype: &'static str,
     comodel: Option<&'m str>,
 }
@@ -2492,14 +2495,17 @@ impl<'m> Index<'m> {
         let mut fields: DataFields<'m> = FxHashMap::default();
         for record in fold_writes(writes) {
             let data: FoldedRecord = record.iter().filter(|w| !w.demo).copied().collect();
-            // A demo reader takes the first field that fits, and `Scope::holds` hides a demo one
-            // from a data reader, so the demo reading goes ahead of the data one. A demo reader
+            // Of the two readings of a record a demo reader takes the first, and `Scope::holds`
+            // hides a demo one from a data reader, so the demo reading goes ahead. A demo reader
             // also finds a name demo data renames away, which an earlier demo file may use.
-            let in_demo = (data.len() < record.len()).then_some(&record);
-            for read in in_demo.into_iter().chain([&data]) {
-                if let Some((name, field)) = self.field_of_record(&record, read) {
-                    fields.entry(name).or_default().push(field);
-                }
+            let in_data = self.field_of_record(&record, &data);
+            let in_demo = (data.len() < record.len()).then(|| self.field_of_record(&record, &record));
+            let in_demo = in_demo.flatten().map(|(name, mut field)| {
+                field.named = field.model.or(in_data.as_ref().and_then(|(_, f)| f.model));
+                (name, field)
+            });
+            for (name, field) in in_demo.into_iter().chain(in_data) {
+                fields.entry(name).or_default().push(field);
             }
         }
         fields
@@ -2536,6 +2542,7 @@ impl<'m> Index<'m> {
             module: creator.module,
             demo,
             model,
+            named: model,
             ftype: class.unwrap_or(UNREAD_TYPE),
             comodel: told("relation"),
         };
@@ -4580,7 +4587,8 @@ impl<'m> Index<'m> {
     /// takes in the `_inherits` parents only with `delegated`. Odoo adds such a field before it
     /// copies delegated ones, so `_inherits` children get it as a related field, though their table
     /// holds no column for it. `_inherit` children do not get it, yet the chain joins them to the
-    /// model and staying silent there is the safe side. Only the records `counts` keeps qualify.
+    /// model and staying silent there is the safe side. Only the records `counts` keeps qualify,
+    /// and of those `model`'s own goes first, as Odoo adds it before any field from a parent.
     fn data_field(
         &self,
         model: &str,
@@ -4592,7 +4600,10 @@ impl<'m> Index<'m> {
         let candidates = self.data_fields.get(field)?;
         let chain = self.chain(model, scope, delegated);
         let on = |m: &str| m == model || chain.iter().any(|(_, c)| c.model == m);
-        candidates.iter().filter(|f| counts(f)).find(|f| f.model.is_none_or(on))
+        let kept = || candidates.iter().filter(|f| counts(f));
+        kept()
+            .find(|f| f.named == Some(model))
+            .or_else(|| kept().find(|f| f.model.is_none_or(on)))
     }
 
     /// Whether a module in `scope` gives `field` of `model` an `ir.default`. One of a demo file is no
@@ -4631,9 +4642,9 @@ impl<'m> Index<'m> {
         MAGIC_FIELDS.contains(&field)
     }
 
-    /// `field` of `model`: the model's own definitions, which shadow those of a model it delegates
-    /// to, and a delegated model's definitions or own record shadow those of its own parents, so a
-    /// later parent's record beats an earlier parent's class; else the record that adds it.
+    /// `field` of `model`: the model's own definitions, else its own record, either of which
+    /// shadows what a model it delegates to gives, and so on up the parents, so a later parent's
+    /// record beats an earlier parent's class; else the record that adds it.
     /// `Err(Some(module))` when the field exists only outside the scope.
     pub fn field(&self, model: &str, field: &str, scope: &Scope) -> Result<Option<FieldInfo<'m>>, Option<&'m str>> {
         self.field_from(model, field, scope, &mut vec![])
@@ -4668,8 +4679,8 @@ impl<'m> Index<'m> {
         Ok(Some(FieldInfo { ftype, comodel }))
     }
 
-    /// `field` of `model` when no class in scope gives it at `level`, which is either `model` or
-    /// the delegated model whose own record stopped `nearest_defs`.
+    /// `field` of `model` when no class in scope gives it at `level`, the model whose own record
+    /// stopped `nearest_defs`, or `model` when nothing did.
     fn level_record_field(
         &self,
         model: &str,
@@ -4677,11 +4688,7 @@ impl<'m> Index<'m> {
         field: &str,
         scope: &Scope,
     ) -> Result<Option<FieldInfo<'m>>, Option<&'m str>> {
-        // Odoo adds the model's own manual fields before it copies any from a parent.
-        let own = || self.own_record(model, field, scope);
-        if level != model
-            && let Some(data) = own().or_else(|| self.own_record(level, field, scope))
-        {
+        if let Some(data) = self.own_record(level, field, scope) {
             return Ok(Some(record_info(data)));
         }
         self.record_field(model, field, scope)
@@ -4700,18 +4707,20 @@ impl<'m> Index<'m> {
 
     /// The record in scope that adds `field` to `model` itself. Odoo adds a manual field only to
     /// the model the record names, so neither an inherited model's nor an `_inherits` parent's
-    /// record counts, and neither does one whose model only a run tells.
+    /// record counts, and neither does one whose model only a run tells, unless `named` has it
+    /// from the data.
     fn own_record(&self, model: &str, field: &str, scope: &Scope) -> Option<&DataField<'m>> {
         let candidates = self.data_fields.get(field)?;
-        candidates.iter().find(|f| f.model == Some(model) && scope.holds(f))
+        candidates.iter().find(|f| f.named == Some(model) && scope.holds(f))
     }
 
     /// The module that defines `field` of `model` outside `scope`: of the model's own definitions
     /// (its classes, its `_inherit` parents', `base`'s), the first `prefer` keeps, else of those of
     /// its `_inherits` parents, else the first own, else the first delegated, else that of a record
-    /// that adds it. Odoo copies a delegated field only under a name the model lacks (18.0
-    /// `odoo/models.py:3572-3573`, 20.0 `odoo/orm/model_classes.py:525-526`), so a parent only
-    /// names the field when no own definition `prefer` keeps, as one may be absent while it loads.
+    /// that adds it, one `prefer` keeps before any other. Odoo copies a delegated field only under
+    /// a name the model lacks (18.0 `odoo/models.py:3572-3573`, 20.0
+    /// `odoo/orm/model_classes.py:525-526`), so a parent only names the field when no own
+    /// definition `prefer` keeps, as one may be absent while it loads.
     fn outside_definer(
         &self,
         model: &str,
@@ -4731,14 +4740,19 @@ impl<'m> Index<'m> {
             .or(own.first().or(all.first()).map(module));
         // A record in scope that has not loaded yet is no matter of `depends`.
         let elsewhere = |f: &DataField| !scope.sees(f.module);
-        python.or_else(|| self.data_field(model, field, None, true, elsewhere).map(|d| d.module))
+        let record = |counts: &dyn Fn(&DataField) -> bool| {
+            let data = self.data_field(model, field, None, true, |f| elsewhere(f) && counts(f));
+            data.map(|d| d.module)
+        };
+        python.or_else(|| record(&|f| prefer(f.module)).or_else(|| record(&|_| true)))
     }
 
     /// The module to name for `field` of `model` when `field` finds it only outside `scope`, and
-    /// whether it loads after module `reader` (`follows`). One that does not goes first, as adding it
-    /// to `depends` may fix the read, which a dependent of `reader` never does. On a model only
-    /// modules loading after `reader` introduce, no module `reader` may depend on gives the field,
-    /// so one of those goes first rather than, say, one that adds the field to `base`.
+    /// whether it loads after module `reader` (`follows`). Of the classes, then of the records, one
+    /// that does not goes first, as adding it to `depends` may fix the read, which a dependent of
+    /// `reader` never does. On a model only modules loading after `reader` introduce, no module
+    /// `reader` may depend on gives the field, so one of those goes first rather than, say, one
+    /// that adds the field to `base`.
     pub fn field_source(&self, model: &str, field: &str, scope: &Scope, reader: usize) -> Option<(&'m str, bool)> {
         let late = self.introduced_after(model, reader);
         let mi = self.outside_definer(model, field, scope, |mi| self.follows(mi, reader) == late)?;
@@ -4820,15 +4834,17 @@ impl<'m> Index<'m> {
     }
 
     /// The in-scope definitions of `field` the registry gives `model`, with the model whose merge
-    /// orders them: its own when it has any, which shadow every delegated level's, else those of
-    /// `delegated_defs`.
+    /// orders them: its own when it has any, which shadow every delegated level's, none when its
+    /// own record gives the field, else those of `delegated_defs`.
     fn nearest_defs<'a>(&self, model: &'a str, field: &str, scope: &Scope) -> (&'a str, Vec<FieldDef<'m>>)
     where
         'm: 'a,
     {
         let mut defs = self.merged_fields(model, scope);
         defs.retain(|d| d.2.name == field);
-        if !defs.is_empty() {
+        // Odoo adds a model's manual fields before those it copies from a parent (18.0
+        // `odoo/models.py:3690-3699`, 20.0 `odoo/orm/model_classes.py:449-458`).
+        if !defs.is_empty() || self.own_record(model, field, scope).is_some() {
             return (model, defs);
         }
         self.delegated_defs(model, field, scope, &mut FxHashSet::default())
@@ -4870,8 +4886,9 @@ impl<'m> Index<'m> {
     }
 
     /// The in-scope definitions of the field a dotted path ends on, or None when the path does not
-    /// resolve or ends on a field every model has. As in `field`, the model's own definitions shadow
-    /// a delegated level's, since Odoo reads the target from the resolved fields of the model.
+    /// resolve or ends on a field every model has or a record adds. As in `field`, the model's own
+    /// definitions or record shadow a delegated level's, since Odoo reads the target from the
+    /// resolved fields of the model.
     pub fn path_target(&self, model: &str, path: &str, scope: &Scope) -> Option<Vec<&'m FieldFact>> {
         let (head, last) = match path.rsplit_once('.') {
             Some((head, last)) => (self.path_comodel(model, head, scope)?, last),
@@ -7437,7 +7454,8 @@ mod tests {
              class D(models.Model):\n    _name = 'd'\n    _inherits = {'p2': 'p2_id'}\n\n\
              class A(models.AbstractModel):\n    _name = 'a'\n\n\
              class Q(models.Model):\n    _name = 'q'\n    _inherit = ['a']\n\n\
-             class M(models.Model):\n    _name = 'm'\n    _inherits = {'p1': 'p1_id', 'q': 'q_id'}\n",
+             class M(models.Model):\n    _name = 'm'\n    _inherits = {'p1': 'p1_id', 'q': 'q_id'}\n\n\
+             class W(models.Model):\n    _name = 'w'\n    _inherits = {'p2': 'p2_id', 'd': 'd_id'}\n",
         ));
         modules[1].data.push(SourceFile {
             path: PathBuf::new(),
@@ -7470,10 +7488,79 @@ mod tests {
         assert_eq!(comodel("d"), Some("res.partner".to_owned()));
         // a's record adds `x_f` to a only, so q gives none and p1's field stands.
         assert_eq!(comodel("m"), Some("res.partner".to_owned()));
+        // p2's record loads first, yet d is the later entry.
+        assert_eq!(comodel("w"), Some("res.partner".to_owned()));
         for model in ["c", "k"] {
             assert!(index.path_target(model, "x_f", &scope).is_none(), "{model}");
         }
         assert!(index.path_target("r", "x_f", &scope).is_some());
+    }
+
+    #[test]
+    fn a_model_s_own_record_decides_before_a_parent_or_another_record() {
+        let file = |records: &[String]| {
+            let facts = xml::analyze(&format!("<odoo>{}</odoo>", records.concat()), Series::parse("20.0"));
+            data_file("data/fields.xml", facts)
+        };
+        let record = |id: &str, fields: &str| format!(r#"<record id="{id}" model="ir.model.fields">{fields}</record>"#);
+        let created = |model: &str, name: &str, relation: &str| {
+            let fields = format!(
+                r#"<field name="name">{name}</field><field name="model_id" ref="base.model_{model}"/><field name="ttype">many2one</field><field name="relation">{relation}</field>"#
+            );
+            record(&format!("field_{model}_{name}"), &fields)
+        };
+        let manifest = |depends: &str| format!("{{'version': '20.0.1.0', 'depends': [{depends}]}}");
+        let mut modules = [
+            module("base", &manifest("")),
+            module("first", &manifest("'base'")),
+            module("second", &manifest("'base'")),
+            module("main", &manifest("'base'")),
+            module("heir", &manifest("'main'")),
+        ];
+        modules[0].python.push(python_18(
+            "class A(models.AbstractModel):\n    _name = 'a'\n\n\
+             class P(models.Model):\n    _name = 'p'\n    x_demo = fields.Char()\n\n\
+             class C(models.Model):\n    _name = 'c'\n    _inherit = ['a']\n    _inherits = {'p': 'p_id'}\n",
+        ));
+        modules[0].data.push(file(&[
+            created("a", "x_mixed", "a"),
+            created("c", "x_mixed", "c"),
+            created("c", "x_moved", "c"),
+        ]));
+        let by_run = r#"<field name="model_id" model="ir.model" eval="obj()._get_id('c')"/>"#;
+        modules[0].data.push(SourceFile {
+            demo: true,
+            ..file(&[
+                created("c", "x_demo", "c"),
+                record(
+                    "field_c_x_moved",
+                    &format!(r#"{by_run}<field name="relation">p</field>"#),
+                ),
+            ])
+        });
+        modules[1]
+            .data
+            .push(file(&[created("p", "x_far", "p"), created("p", "x_late", "p")]));
+        modules[2].data.push(file(&[created("c", "x_far", "c")]));
+        modules[4].data.push(file(&[created("c", "x_late", "c")]));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(0);
+        let in_demo = scope.in_demo();
+        let comodel = |name: &str, scope| index.field("c", name, scope).ok().flatten().unwrap().comodel;
+
+        assert_eq!(comodel("x_mixed", &scope).as_deref(), Some("c"));
+        assert_eq!(comodel("x_demo", &scope), None);
+        assert_eq!(comodel("x_demo", &in_demo).as_deref(), Some("c"));
+        assert!(index.path_target("c", "x_demo", &scope).is_some());
+        assert!(index.path_target("c", "x_demo", &in_demo).is_none());
+        // The demo write keeps the record on c, though only a run tells its model, so its relation
+        // decides for a demo reader.
+        assert_eq!(comodel("x_moved", &scope).as_deref(), Some("c"));
+        assert_eq!(comodel("x_moved", &in_demo).as_deref(), Some("p"));
+        assert_eq!(index.field("c", "x_far", &scope).err(), Some(Some("second")));
+        // `heir` loads after `main`, so only `first` can go into the `depends` of `main`.
+        let source = index.field_source("c", "x_late", &index.scope(3), 3);
+        assert_eq!(source, Some(("first", false)));
     }
 
     #[test]
