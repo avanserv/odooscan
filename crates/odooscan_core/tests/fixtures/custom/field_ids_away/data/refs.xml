@@ -43,4 +43,20 @@
         <field name="code">k</field>
         <field name="field_id" ref="field_stand_table_depth"/>
     </record>
+    <record id="away_outer_table" model="field.ids.old">
+        <field name="code">l</field>
+        <field name="field_id" ref="field_field_ids_later_stock"/>
+    </record>
+    <record id="away_outer_table_later" model="field.ids.old">
+        <field name="code">m</field>
+        <field name="field_id" ref="field_field_ids_later_shelf"/>
+    </record>
+    <record id="away_outer_extension" model="field.ids.old">
+        <field name="code">n</field>
+        <field name="field_id" ref="field_ghost_berth_length"/>
+    </record>
+    <record id="away_closure_table" model="field.ids.old">
+        <field name="code">o</field>
+        <field name="field_id" ref="field_field_ids_plain_stock"/>
+    </record>
 </odoo>

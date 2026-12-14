@@ -773,6 +773,7 @@ custom/field_ids_away/data/refs.xml:20:9: OD301 module field_ids_away defines no
 custom/field_ids_away/data/refs.xml:24:9: OD301 module field_ids_away defines no XML id 'field_ids_away.field_field_ids_old_tally'
 custom/field_ids_away/data/refs.xml:32:9: OD301 module field_ids_away defines no XML id 'field_ids_away.field_res_partner_name'
 custom/field_ids_away/data/refs.xml:36:9: OD308 'field_res_partner_shelf' is defined in data/ids.xml, which loads after this reference
+custom/field_ids_away/data/refs.xml:60:9: OD301 module field_ids_away defines no XML id 'field_ids_away.field_field_ids_plain_stock'
 custom/field_ids_away/models/rack.py:13:22: OD301 module field_ids_away defines no XML id 'field_ids_away.field_rack_table_tally'
 custom/field_ids_away12/__manifest__.py:4:25: OD503 module 'ghost_racks' is not on the addons path
 custom/field_ids_away12/models/rack.py:11:22: OD301 module field_ids_away12 defines no XML id 'field_ids_away12.field_rack_table_stock'
