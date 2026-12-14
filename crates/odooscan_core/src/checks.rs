@@ -165,6 +165,11 @@ const CHILD_ACTION_MODEL: Series = Series { major: 18, minor: 2 };
 /// changed it on 10.saas~15, which no `Series` names.
 const OBJECT_WRITE_DEFAULT: Series = Series { major: 11, minor: 0 };
 
+/// The first series whose server action requires `state` and gives it no default (`46cf1dc327cb`;
+/// 20.0 `odoo/addons/base/models/ir_actions.py:591-598`), so a record created without it fails to
+/// load. A cron still defaults to `code`.
+const STATE_REQUIRED: Series = Series { major: 18, minor: 3 };
+
 /// The first series with a constraint that compiles the `code` of a server action on each write
 /// (18.0 `odoo/addons/base/models/ir_actions.py:772-777`, 20.0 `:962-967`). 9.saas~12 adds it,
 /// which no `Series` names. 9.0 has none: only running the action compiles it.
@@ -619,7 +624,8 @@ fn public_writes<'m>(index: &Index<'m>, mi: usize, series: Option<Series>, out: 
 }
 
 /// OD319 on the code of what the manifest loads. Only a loaded record reaches what compiles it, and
-/// compiling needs no index, so this runs without base.
+/// compiling needs no index, so this runs without base. Below `CODE_CONSTRAINT` a demo write may be
+/// what makes the action run the code of a data file.
 fn refused_server_code<'m>(index: &Index<'m>, mi: usize, series: Option<Series>, out: &mut Out<'m>) {
     let module = &index.modules[mi];
     let scope = index.scope(mi);
@@ -628,9 +634,17 @@ fn refused_server_code<'m>(index: &Index<'m>, mi: usize, series: Option<Series>,
         let scope = if file.demo { &demo_scope } else { &scope };
         for server in &file.facts.servers {
             let Some(refused) = &server.refused else { continue };
-            let held = || runs_held_code(index, scope, series, server, &server_writes(index, mi, server));
-            if let Some(when) = code_refusal(series, server.cron, held) {
-                let message = format!("Odoo refuses this code {when}: {}", refused.value);
+            let writes = server_writes(index, mi, server);
+            let refusal = |scope: &Scope| {
+                let held = || runs_held_code(index, scope, series, server, &writes);
+                let when = code_refusal(series, server.cron, held)?;
+                Some(format!("Odoo refuses this code {when}: {}", refused.value))
+            };
+            let demo_refusal = || {
+                let loads = server_loads(index, &demo_scope, series, &writes);
+                refusal(&demo_scope).filter(|_| loads).map(with_demo)
+            };
+            if let Some(message) = refusal(scope).or_else(demo_refusal) {
                 out.push(&file.path, "OD319", refused.pos, message);
             }
         }
@@ -647,6 +661,50 @@ fn code_refusal(series: Option<Series>, cron: bool, held: impl FnOnce() -> bool)
         Some(_) => held().then_some("when the action runs"),
         None => Some("when it loads the record from 10.0, or when the action runs below it"),
     }
+}
+
+/// The message for what only a database with demo data breaks. A module may install without its
+/// demo files, so a finding on a data file names that state where the data alone works.
+fn with_demo(message: String) -> String {
+    format!("with demo data, {message}")
+}
+
+/// The write of `writes` that creates their record in the state `scope` reads. None when another
+/// module or a CSV row creates it, as `writes` does not tell what that gave.
+fn creator<'w, T>(
+    index: &Index,
+    scope: &Scope,
+    writes: &'w [Placed<T>],
+    id: fn(&T) -> Option<&String>,
+) -> Option<&'w Placed<T>> {
+    let first = writes.iter().find(|w| scope.reads(w))?;
+    let Some(id) = id(&first.fact) else {
+        return Some(first);
+    };
+    let module = &index.modules[first.module];
+    let mut records = index.value_writes.get(&full_id(&module.name, id)).into_iter().flatten();
+    let from_csv = records.find(|w| scope.reads(w)).is_some_and(|w| w.fact.csv);
+    (own_id(module, id) && !from_csv).then_some(first)
+}
+
+/// Whether `writes` can load in the state `scope` reads, as no database holds the action otherwise:
+/// the write that creates it gives what Odoo requires and has no default for, and no write gives a
+/// `state` Odoo refuses. From `CHILD_ACTION_MODEL` a child takes the `model_id` of its parent.
+fn server_loads(index: &Index, scope: &Scope, series: Option<Series>, writes: &[Placed<&ServerFact>]) -> bool {
+    let parented = |s: &ServerFact| s.parent.is_given() && series.is_some_and(|s| s >= CHILD_ACTION_MODEL);
+    let stated = |s: &ServerFact| s.cron || s.state.is_given() || series.is_some_and(|s| s < STATE_REQUIRED);
+    let complete = |s: &ServerFact| (s.model.is_given() || parented(s)) && stated(s);
+    let refused = |s: &ServerFact| refuses_literal(index, series, ("ir.actions.server", "state"), &s.state);
+    creator(index, scope, writes, |s| s.id.as_ref()).is_none_or(|w| complete(w.fact))
+        && !writes.iter().any(|w| scope.reads(w) && refused(w.fact))
+}
+
+/// Whether OD322 refuses `value` for the field `name` of `model`.
+fn refuses_literal(index: &Index, series: Option<Series>, (model, name): (&str, &str), value: &ActionValue) -> bool {
+    let ActionValue::Literal(text) = value else {
+        return false;
+    };
+    refuses_choice(series, &index.field_defs(model, name, None), &text.value, false)
 }
 
 /// The writes to the record of `server` in load order, `server` alone when it has no id.
@@ -681,7 +739,7 @@ fn runs_held_code<'m>(
     let holds = last()
         .find(|w| w.fact.writes_code)
         .is_some_and(|w| std::ptr::eq(w.fact, server));
-    let runs = last().find_map(|w| w.fact.state);
+    let runs = last().find_map(|w| w.fact.runs_code());
     holds && runs.unwrap_or(server.cron || created_as_code(index, scope, series, writes))
 }
 
@@ -3717,15 +3775,17 @@ impl<'m> Ctx<'_, 'm> {
         };
         // Files the manifest does not load, such as chart template CSVs read by Python code, are skipped.
         for file in self.module.data.iter().filter(|f| f.rank.is_some()) {
-            let ctx = if file.demo { &demo } else { self };
-            ctx.data_file(out, file, &mut trees, &loaded, &mut required);
+            let (ctx, demo) = if file.demo { (&demo, None) } else { (self, Some(&demo)) };
+            ctx.data_file(out, file, demo, &mut trees, &loaded, &mut required);
         }
     }
 
+    /// `demo` reads what a database with demo data holds, for a file that also loads without it.
     fn data_file(
         &self,
         out: &mut Out<'m>,
         file: &'m SourceFile<DataFacts>,
+        demo: Option<&Self>,
         trees: &mut FxHashMap<String, ViewTree<'m>>,
         loaded: &Loaded,
         required: &mut RequiredFields<'m>,
@@ -3758,13 +3818,13 @@ impl<'m> Ctx<'_, 'm> {
             self.rule_index(out, path, rule);
         }
         for server in &file.facts.servers {
-            self.server_code(out, path, server);
+            self.server_code(out, path, server, demo);
         }
         for report in &file.facts.reports {
-            self.report_template(out, path, report);
+            self.report_template(out, path, report, demo);
         }
         self.domains(out, path, &file.facts.action_domains);
-        self.actions(out, path, &file.facts.actions);
+        self.actions(out, path, &file.facts.actions, demo);
         self.exposing_rows(out, file);
     }
 
@@ -4141,28 +4201,10 @@ impl<'m> Ctx<'_, 'm> {
             return;
         }
         let defs = self.index.field_defs(&write.model, name, None);
-        let Some(values) = self.listed_values(&defs, write.csv) else {
-            return;
-        };
-        if values.contains(text.value.as_str()) || (write.csv && csv_label(&defs, &values, &text.value, self.series)) {
-            return;
+        if refuses_choice(self.series, &defs, &text.value, write.csv) {
+            let message = format!("{}.{name} has no value '{}'", write.model, text.value.escape_debug());
+            out.push(path, "OD322", text.pos, message);
         }
-        let message = format!("{}.{name} has no value '{}'", write.model, text.value.escape_debug());
-        out.push(path, "OD322", text.pos, message);
-    }
-
-    /// The values `defs` list between them. None when one of them only tells a run, or none sets
-    /// `selection`, which leaves the base of a `selection_add` out of the index.
-    fn listed_values(&self, defs: &[FieldDef<'m>], csv: bool) -> Option<FxHashSet<&'m str>> {
-        let tuples = csv || tuple_checked(self.series);
-        let mut values = FxHashSet::default();
-        for (_, _, def) in defs {
-            if def.splat {
-                return None;
-            }
-            selection_values(def, tuples, &mut values)?;
-        }
-        defs.iter().any(|d| d.2.option("selection").is_some()).then_some(values)
     }
 
     /// Checks the domain `rule` writes, if the record still holds it when Odoo reads it. `domain_path`
@@ -4251,26 +4293,34 @@ impl<'m> Ctx<'_, 'm> {
             .model_of_xmlid(&full_id(&self.index.modules[mi].name, &model.value))
     }
 
-    /// Checks the calls `server` makes, if `runs_held_code` says they run. `server_model` gives a
-    /// created child's model.
-    fn server_code(&self, out: &mut Out<'m>, path: &'m Path, server: &'m ServerFact) {
+    /// Checks the calls `server` makes, on the data alone and then with the demo data.
+    fn server_code(&self, out: &mut Out<'m>, path: &'m Path, server: &'m ServerFact, demo: Option<&Self>) {
         if server.calls.is_empty() {
             return;
         }
         let writes = server_writes(self.index, self.mi, server);
-        if !runs_held_code(self.index, self.scope, self.series, server, &writes) {
-            return;
-        }
-        let id = server.id.as_ref().map(|id| full_id(&self.module.name, id));
-        let Some(model) = self.server_model(&writes, &mut id.into_iter().collect()) else {
-            return;
-        };
+        let model = self.code_model(server, &writes);
+        let demo = demo
+            .filter(|d| server_loads(d.index, d.scope, d.series, &writes))
+            .and_then(|d| Some((d, d.code_model(server, &writes)?)));
         let calls = server.calls.iter().filter(|c| !callable_attr(&c.value, self.series));
         for call in calls {
-            if let Some(message) = self.method_gap(model, &call.value) {
+            let gap = model.and_then(|m| self.method_gap(m, &call.value));
+            let demo_gap = || demo.and_then(|(d, m)| d.method_gap(m, &call.value)).map(with_demo);
+            if let Some(message) = gap.or_else(demo_gap) {
                 out.push(path, "OD320", call.pos, message);
             }
         }
+    }
+
+    /// The model the code of `server` runs on, if `runs_held_code` says it runs. `server_model`
+    /// gives a created child's model.
+    fn code_model(&self, server: &'m ServerFact, writes: &[Placed<&'m ServerFact>]) -> Option<&'m str> {
+        if !runs_held_code(self.index, self.scope, self.series, server, writes) {
+            return None;
+        }
+        let id = server.id.as_ref().map(|id| full_id(&self.module.name, id));
+        self.server_model(writes, &mut id.into_iter().collect())
     }
 
     /// The model `writes` leave a server action on: that of the last write after the one creating
@@ -4321,40 +4371,58 @@ impl<'m> Ctx<'_, 'm> {
         read.all(agrees).then_some(model)
     }
 
-    /// OD311 on the template `report` names, if the record still holds it and renders one. A Python
-    /// report model only gives the values: the type alone tells whether a template is needed.
-    fn report_template(&self, out: &mut Out<'m>, path: &'m Path, report: &'m ReportFact) {
+    /// OD311 on the template `report` names, on the data alone and then with the demo data.
+    fn report_template(&self, out: &mut Out<'m>, path: &'m Path, report: &'m ReportFact, demo: Option<&Self>) {
         let ActionValue::Literal(template) = &report.template else {
             return;
         };
-        let mi = self.index.by_name[self.module.name.as_str()];
-        let state = report_state(self.index, mi, self.scope, self.series, report);
-        let holder = state.iter().rev().find(|r| !matches!(r.template, ActionValue::Unset));
-        let qweb = state.iter().rev().find_map(|r| r.qweb).unwrap_or(true);
-        if qweb && holder.is_some_and(|r| std::ptr::eq(*r, report)) {
-            self.qweb_call(out, path, template);
+        let gap = |ctx: &Self| ctx.qweb_gap(template).filter(|_| ctx.renders(report));
+        let demo_gap = || demo.filter(|d| d.report_loads(report)).and_then(gap).map(with_demo);
+        if let Some(message) = gap(self).or_else(demo_gap) {
+            out.push(path, "OD311", template.pos, message);
         }
     }
 
-    fn actions(&self, out: &mut Out<'m>, path: &'m Path, actions: &'m [ActionFact]) {
+    /// Whether the record of `report` still holds its template and renders it. A Python report
+    /// model only gives the values: the type alone tells whether a template is needed.
+    fn renders(&self, report: &'m ReportFact) -> bool {
+        let state = report_state(self.index, self.mi, self.scope, self.series, report);
+        let holder = state.iter().rev().find(|r| r.template.is_given());
+        let qweb = state.iter().rev().find_map(|r| r.renders_qweb()).unwrap_or(true);
+        qweb && holder.is_some_and(|r| std::ptr::eq(*r, report))
+    }
+
+    /// Whether no write of the record of `report` gives a `report_type` Odoo refuses, which fails
+    /// the load of a data file and drops the module's demo data.
+    fn report_loads(&self, report: &'m ReportFact) -> bool {
+        let field = ("ir.actions.report", "report_type");
+        let state = report_state(self.index, self.mi, self.scope, self.series, report);
+        !state
+            .iter()
+            .any(|r| refuses_literal(self.index, self.series, field, &r.report_type))
+    }
+
+    fn actions(&self, out: &mut Out<'m>, path: &'m Path, actions: &'m [ActionFact], demo: Option<&Self>) {
         for action in actions {
             if let ActionValue::Literal(model) = &action.model {
                 self.data_model_ref(out, path, model);
             }
             if let ActionValue::Literal(mode) = &action.view_mode {
-                self.action_view_mode(out, path, action, mode);
+                self.action_view_mode(out, path, action, mode, demo);
             }
         }
     }
 
-    /// Checks `mode` when Odoo keeps it. Each field holds the last value it was given, so a `view_mode`
-    /// counts only if nothing replaces it, and an update takes its model from what the load left.
-    /// Only `scope` loads ahead of this module: what a module depending on it replaces later does not
-    /// mend a database without that module. A model that stays unknown is out of the scan or an `eval`.
-    /// A delegate's hidden parent does not stop the check: Odoo looks a view up by the model's `_name`
-    /// and calls the default on the model, so only a class merged into it can give a type. The
-    /// module's own unread file may replace the `view_mode` or the `res_model`, as for OD321.
-    fn action_view_mode(&self, out: &mut Out<'m>, path: &'m Path, action: &'m ActionFact, mode: &Spanned<String>) {
+    /// Checks the types of `mode`, each on the data alone and then with the demo data. The module's
+    /// own unread file may replace the `view_mode` or the `res_model`, as for OD321.
+    fn action_view_mode(
+        &self,
+        out: &mut Out<'m>,
+        path: &'m Path,
+        action: &'m ActionFact,
+        mode: &Spanned<String>,
+        demo: Option<&Self>,
+    ) {
         if self.module.lost_data() {
             return;
         }
@@ -4362,44 +4430,57 @@ impl<'m> Ctx<'_, 'm> {
         let id = action.id.as_ref().map(|id| full_id(&self.module.name, id));
         let writes = id.and_then(|id| self.index.action_writes.get(&id));
         let writes = writes.map_or(&own[..], Vec::as_slice);
-        let last = |value: fn(&'m ActionFact) -> &'m ActionValue| {
-            let loaded = writes.iter().filter(|w| self.scope.reads(w));
-            loaded
-                .rev()
-                .map(|w| value(w.fact))
-                .find(|v| !matches!(v, ActionValue::Unset))
-        };
-        if !last(|a| &a.view_mode).is_some_and(|v| std::ptr::eq(v, &action.view_mode)) {
-            return;
-        }
-        if let Some(ActionValue::Literal(model)) = last(|a| &a.model)
-            && self.sees_classes(&model.value)
-            && !self.index.merged_hidden_parents(&model.value, self.scope)
-        {
-            self.view_mode(out, path, &model.value, mode, writes);
-        }
-    }
-
-    /// An unread data file may hold a view, but no activity field: a field it adds is named `x_`. A
-    /// dependency's file loads before a model this module defines whole, so it holds no view of it.
-    fn view_mode(
-        &self,
-        out: &mut Out<'m>,
-        path: &'m Path,
-        model: &str,
-        mode: &Spanned<String>,
-        writes: &[Placed<&ActionFact>],
-    ) {
+        let model = self.mode_model(action, writes);
+        let demo = demo
+            .filter(|d| d.action_loads(writes))
+            .and_then(|d| Some((d, d.mode_model(action, writes)?)));
         let mut seen = FxHashSet::default();
         let kinds = mode.value.split(',').map(str::trim).filter(|k| !k.is_empty());
         for kind in kinds.filter(|k| seen.insert(*k)) {
-            let gap = self.activity_gap(model, kind);
-            let held = |_: &String| !self.lost_reaches(model) && !self.action_names(writes, kind);
-            let gap = gap.or_else(|| self.view_gap(model, kind).filter(held));
-            if let Some(message) = gap {
+            let gap = model.and_then(|m| self.kind_gap(m, kind, writes));
+            let demo_gap = || demo.and_then(|(d, m)| d.kind_gap(m, kind, writes)).map(with_demo);
+            if let Some(message) = gap.or_else(demo_gap) {
                 out.push(path, "OD318", mode.pos, message);
             }
         }
+    }
+
+    /// The model the `view_mode` of `action` opens, when Odoo keeps that value. Each field holds
+    /// the last value it was given, so a `view_mode` counts only if nothing replaces it, and an
+    /// update takes its model from what the load left. Only `scope` loads ahead of this module:
+    /// what a module depending on it replaces later does not mend a database without that module.
+    /// None for a model that is out of the scan or an `eval`. A delegate's hidden parent does not
+    /// stop the check: Odoo looks a view up by the model's `_name` and calls the default on the
+    /// model, so only a class merged into it can give a type.
+    fn mode_model(&self, action: &'m ActionFact, writes: &[Placed<&'m ActionFact>]) -> Option<&'m str> {
+        let last = |value: fn(&'m ActionFact) -> &'m ActionValue| {
+            let loaded = writes.iter().filter(|w| self.scope.reads(w));
+            loaded.rev().map(|w| value(w.fact)).find(|v| v.is_given())
+        };
+        if !last(|a| &a.view_mode).is_some_and(|v| std::ptr::eq(v, &action.view_mode)) {
+            return None;
+        }
+        let Some(ActionValue::Literal(model)) = last(|a| &a.model) else {
+            return None;
+        };
+        let model = model.value.as_str();
+        let known = self.sees_classes(model) && !self.index.merged_hidden_parents(model, self.scope);
+        known.then_some(model)
+    }
+
+    /// Whether the write that creates the action of `writes` gives the `res_model` Odoo requires,
+    /// as no database holds the action otherwise. A row of `view_ids` loads after it.
+    fn action_loads(&self, writes: &[Placed<&'m ActionFact>]) -> bool {
+        creator(self.index, self.scope, writes, |a| a.id.as_ref()).is_none_or(|w| w.fact.model.is_given())
+    }
+
+    /// Why the action of `writes` cannot open `model` as `kind`. An unread data file may hold a
+    /// view, but no activity field: a field it adds is named `x_`. A dependency's file loads before
+    /// a model this module defines whole, so it holds no view of it.
+    fn kind_gap(&self, model: &str, kind: &str, writes: &[Placed<&ActionFact>]) -> Option<String> {
+        let held = |_: &String| !self.lost_reaches(model) && !self.action_names(writes, kind);
+        self.activity_gap(model, kind)
+            .or_else(|| self.view_gap(model, kind).filter(held))
     }
 
     /// Whether `writes` give the action a view of `kind`. A view counts from any indexed module, as one
@@ -5463,26 +5544,32 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// OD311 on `name`, the target of a server render, unless a view answers to it once the install
-    /// is done: Odoo resolves the target at render, so a view of an auto-installed module counts.
     fn qweb_call(&self, out: &mut Out<'m>, path: &'m Path, name: &Spanned<String>) {
+        if let Some(message) = self.qweb_gap(name) {
+            out.push(path, "OD311", name.pos, message);
+        }
+    }
+
+    /// Why a server render fails to find its target `name`, unless a view answers to it once the
+    /// install is done: Odoo resolves the target at render, so a view of an auto-installed module
+    /// counts.
+    fn qweb_gap(&self, name: &Spanned<String>) -> Option<String> {
         // A module outside the index, such as an Enterprise one, may define the target.
         let owner = name.value.split_once('.').map(|(m, _)| m);
         if self.partial && !owner.is_some_and(|m| self.index.by_name.contains_key(m)) {
-            return;
+            return None;
         }
-        let message = match self.index.qweb_status(&name.value, self.installs) {
-            Status::Visible => return,
-            Status::Hidden(_) if self.may_load_template(&name.value) => return,
+        Some(match self.index.qweb_status(&name.value, self.installs) {
+            Status::Visible => return None,
+            Status::Hidden(_) if self.may_load_template(&name.value) => return None,
             Status::Hidden(m) => format!(
                 "template '{}' comes from module {m}, which is not in depends",
                 name.value
             ),
             // A key without a module prefix may be in any lost file.
-            Status::Missing if owner.map_or(self.lost, |m| self.lost_owner(m)) => return,
+            Status::Missing if owner.map_or(self.lost, |m| self.lost_owner(m)) => return None,
             Status::Missing => format!("no indexed module defines template '{}'", name.value),
-        };
-        out.push(path, "OD311", name.pos, message);
+        })
     }
 
     /// The dotted path of an arch field without its locators, or None when one of them is not on
@@ -7529,6 +7616,26 @@ fn last_list(field: &Field, setters: &[usize]) -> Option<usize> {
     setters.iter().copied().find(|&b| lists(b) && applied_last(b))
 }
 
+/// Whether Odoo refuses `text` for the Selection field of `defs`, which lists its values in full.
+fn refuses_choice(series: Option<Series>, defs: &[FieldDef], text: &str, csv: bool) -> bool {
+    listed_values(series, defs, csv)
+        .is_some_and(|values| !values.contains(text) && !(csv && csv_label(defs, &values, text, series)))
+}
+
+/// The values `defs` list between them. None when one of them only tells a run, or none sets
+/// `selection`, which leaves the base of a `selection_add` out of the index.
+fn listed_values<'m>(series: Option<Series>, defs: &[FieldDef<'m>], csv: bool) -> Option<FxHashSet<&'m str>> {
+    let tuples = csv || tuple_checked(series);
+    let mut values = FxHashSet::default();
+    for (_, _, def) in defs {
+        if def.splat {
+            return None;
+        }
+        selection_values(def, tuples, &mut values)?;
+    }
+    defs.iter().any(|d| d.2.option("selection").is_some()).then_some(values)
+}
+
 /// Adds the values of a definition's `selection` and `selection_add`. None when one is not a
 /// literal list, or `selection` is a tuple and not `tuples`.
 fn selection_values<'m>(def: &'m FieldFact, tuples: bool, values: &mut FxHashSet<&'m str>) -> Option<()> {
@@ -8757,7 +8864,7 @@ mod tests {
         fetches_own_view, field_name, generated_view, has_last_update, hoot_adds, keeps_set, labels_at_end,
         labels_before_ondelete, lacks_domain, lone_add_applied, magic_era, may_clear, may_label, no_access_message,
         page_miss, parent_path_children, patch_form, public_write_message, qweb_asset_glob, reads_model_access,
-        reads_requires, shadowed_member, spec_locator, static_only, stores_parent_path, surely_clears,
+        reads_requires, server_loads, shadowed_member, spec_locator, static_only, stores_parent_path, surely_clears,
         tuple_add_refused, tuple_checked, tuple_listed, types_differ, unknown_dependency, unmatched_asset,
         warns_on_labels,
     };
@@ -8898,6 +9005,31 @@ mod tests {
         };
         assert_eq!(od318(false), 1);
         assert_eq!(od318(true), 0);
+    }
+
+    #[test]
+    fn a_child_action_takes_the_model_of_its_parent_from_saas_18_2() {
+        let child = r#"<odoo>
+            <record id="child" model="ir.actions.server">
+                <field name="parent_id" ref="parent"/>
+                <field name="state">multi</field>
+            </record>
+        </odoo>"#;
+        let mut modules = vec![crate::project::module("main", "{'version': '1.0'}")];
+        modules[0].data.push(crate::project::SourceFile {
+            path: std::path::PathBuf::new(),
+            rel: "data/actions.xml".to_owned(),
+            rank: Some(0),
+            demo: false,
+            facts: crate::xml::analyze(child, None),
+            suppressions: Default::default(),
+            mentions: Default::default(),
+        });
+        let index = Index::build(&modules, None);
+        let loads = |series| server_loads(&index, &index.scope(0), series, &index.server_writes["main.child"]);
+        assert!(!loads(Series::parse("saas~18.1")));
+        assert!(loads(Series::parse("saas~18.2")));
+        assert!(!loads(None));
     }
 
     #[test]

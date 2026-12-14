@@ -1,0 +1,6 @@
+<odoo>
+    <record id="server_code.action_extended" model="ir.actions.server">
+        <field name="model_id" ref="server_code.model_server_note"/>
+        <field name="state">code</field>
+    </record>
+</odoo>

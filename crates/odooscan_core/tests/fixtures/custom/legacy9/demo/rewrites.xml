@@ -1,0 +1,13 @@
+<odoo>
+    <record id="syntax_demo_state" model="ir.actions.server">
+        <field name="state">code</field>
+    </record>
+
+    <record id="syntax_demo_state_no_model" model="ir.actions.server">
+        <field name="state">code</field>
+    </record>
+
+    <record id="base.syntax_elsewhere_demo_state" model="ir.actions.server">
+        <field name="state">code</field>
+    </record>
+</odoo>

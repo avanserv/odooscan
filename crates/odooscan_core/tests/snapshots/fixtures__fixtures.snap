@@ -1018,6 +1018,8 @@ custom/legacy9/data/calls.xml:25:34: OD320 res.partner has no method '_nope_defa
 custom/legacy9/data/calls.xml:45:41: OD319 Odoo refuses this code when the action runs: unexpected EOF while parsing
 custom/legacy9/data/calls.xml:51:30: OD319 Odoo refuses this code when the action runs: Expected an expression
 custom/legacy9/data/calls.xml:77:9: OD309 ir.cron has no field 'no_such_field'
+custom/legacy9/data/calls.xml:98:30: OD319 with demo data, Odoo refuses this code when the action runs: Expected an expression
+custom/legacy9/data/calls.xml:109:30: OD319 with demo data, Odoo refuses this code when the action runs: Expected an expression
 custom/legacy9/data/ir.property.csv:1:1: OD309 ir.property has no field 'value'
 custom/legacy9/data/properties.xml:10:9: OD309 ir.property has no field 'ghost'
 custom/legacy9/data/properties.xml:14:9: OD309 ir.property has no field 'value@fr'
@@ -1146,6 +1148,8 @@ custom/model_attributes/models/zone.py:9:5: OD217 garden.zone sets _parent_store
 custom/model_attributes/models/zone.py:22:5: OD217 garden.area sets _parent_store but its parent_path field has no index, which Odoo logs as an error; add index=True to it
 custom/model_attributes/models/zone.py:31:5: OD217 garden.terrace sets _parent_store but its parent_path field has no index, which Odoo logs as an error; add index=True to it
 custom/modern19/data/calls.xml:7:7: OD320 res.partner has no method 'pool'
+custom/modern19/data/calls.xml:28:34: OD320 with demo data, res.partner has no method '_nope_demo_child'
+custom/modern19/data/calls.xml:34:34: OD320 with demo data, modern.seal has no method '_quarter_hour_rates'
 custom/modern19/models/heirs.py:7:16: OD109 self._uid is deprecated; use self.env.uid
 custom/modern19/models/partner.py:6:5: OD110 _sql_constraints is ignored; declare models.Constraint, models.Index or models.UniqueIndex attributes instead
 custom/modern19/models/partner.py:9:9: OD109 self._cr is deprecated; use self.env.cr
@@ -1618,6 +1622,8 @@ custom/repeated_ids/data/res.partner.csv:4:1: OD303 XML id 'csv_twice' is alread
 custom/report_actions/data/demo_writes.xml:5:35: OD311 no indexed module defines template 'report_actions.absent_demo_fixes'
 custom/report_actions/data/demo_writes.xml:11:35: OD311 no indexed module defines template 'report_actions.absent_demo_type'
 custom/report_actions/data/demo_writes.xml:18:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
+custom/report_actions/data/demo_writes.xml:24:35: OD311 with demo data, no indexed module defines template 'report_actions.absent_demo_renders'
+custom/report_actions/data/demo_writes.xml:33:35: OD322 ir.actions.report.report_type has no value 'pdf'
 custom/report_actions/data/file_names.xml:6:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
 custom/report_actions/data/file_names.xml:13:66: OD319 Odoo refuses this expression when it prints the report: unexpected EOF while parsing
 custom/report_actions/data/file_names.xml:22:1: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
@@ -1636,6 +1642,7 @@ custom/report_actions/data/first_writes.xml:64:35: OD311 no indexed module defin
 custom/report_actions/data/first_writes.xml:71:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
 custom/report_actions/data/first_writes.xml:77:35: OD311 no indexed module defines template 'report_actions.absent_before_extension'
 custom/report_actions/data/first_writes.xml:84:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
+custom/report_actions/data/silent.xml:135:36: OD322 ir.actions.report.report_type has no value ' qweb-pdf '
 custom/report_actions/data/templates_named.xml:5:35: OD311 no indexed module defines template 'report_actions.absent'
 custom/report_actions/data/templates_named.xml:11:35: OD311 no indexed module defines template 'absent_undotted'
 custom/report_actions/data/templates_named.xml:17:37: OD311 no indexed module defines template 'report_actions.absent_trimmed'
@@ -1891,10 +1898,15 @@ custom/server_code/data/calls.xml:223:7: OD320 server.job has no method '_nope_a
 custom/server_code/data/demo_writes.xml:5:34: OD320 server.job has no method '_nope_demo_fixes'
 custom/server_code/data/demo_writes.xml:12:34: OD320 server.job has no method '_nope_demo_state'
 custom/server_code/data/demo_writes.xml:18:34: OD320 server.job has no method 'action_pin'
+custom/server_code/data/demo_writes.xml:30:34: OD320 with demo data, server.job has no method '_nope_demo_runs'
+custom/server_code/data/demo_writes.xml:36:34: OD320 with demo data, server.note has no method '_run_daily'
+custom/server_code/data/demo_writes.xml:50:29: OD322 ir.actions.server.state has no value 'cdoe'
+custom/server_code/data/demo_writes.xml:60:34: OD320 with demo data, server.note has no method '_run_daily'
 custom/server_code/data/first_writes.xml:23:34: OD320 server.job has no method '_nope_code_kept'
 custom/server_code/data/first_writes.xml:36:34: OD320 server.job has no method '_nope_state_given'
 custom/server_code/data/first_writes.xml:53:34: OD320 server.job has no method '_nope_model_given'
 custom/server_code/data/first_writes.xml:59:34: OD320 server.job has no method '_nope_before_extension'
+custom/server_code/data/silent.xml:102:30: OD322 ir.actions.server.state has no value ' code '
 custom/server_code/data/syntax.xml:5:45: OD319 Odoo refuses this code when it loads the record: unexpected EOF while parsing
 custom/server_code/data/syntax.xml:12:30: OD319 Odoo refuses this code when it loads the record: Expected an expression
 custom/server_code/data/syntax.xml:18:30: OD319 Odoo refuses this code when it loads the record: Expected an expression
@@ -1921,6 +1933,8 @@ custom/server_code/data/updates.xml:26:5: OD323 XML id 'model_replaced' is alrea
 custom/server_code/data/updates.xml:30:5: OD323 XML id 'model_hidden' is already defined in data/first_writes.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/server_code/demo/rewrites.xml:15:34: OD320 server.job has no method '_nope_demo_breaks'
 custom/server_code_extension/data/updates.xml:7:34: OD320 server.job has no method '_nope_extension'
+custom/server_code_extension/data/updates.xml:11:34: OD320 with demo data, server.job has no method '_nope_under_extension'
+custom/server_code_extension/data/updates.xml:15:34: OD320 with demo data, server.note has no method '_run_daily'
 custom/session15/controllers/main.py:9:9: OD130 assigning request.uid switches the request to another user; check that the caller has proven to be that user
 custom/sibling_extensions/models/siblings.py:5:16: OD201 no indexed module defines model 'ghost.lamp'
 custom/sibling_extensions/models/siblings.py:9:16: OD201 no indexed module defines model 'ghost.lamp'
@@ -2350,7 +2364,15 @@ custom/window_update/views/a_last.xml:18:5: OD323 XML id 'action_mode_hidden' is
 custom/window_update/views/demo_writes.xml:5:33: OD318 window.plain has no primary gantt view, and nothing generates one
 custom/window_update/views/demo_writes.xml:11:33: OD318 window.plain has no primary gantt view, and nothing generates one
 custom/window_update/views/demo_writes.xml:17:33: OD318 window.plain has no primary gantt view, and nothing generates one
+custom/window_update/views/demo_writes.xml:36:33: OD318 with demo data, window.plain has no primary gantt view, and nothing generates one
+custom/window_update/views/demo_writes.xml:43:33: OD318 with demo data, window.plain has no primary calendar view, and no date field to generate one from
+custom/window_update/views/demo_writes.xml:49:33: OD318 window.span has no primary gantt view, and nothing generates one
+custom/window_update/views/demo_writes.xml:49:33: OD318 with demo data, window.plain has no primary calendar view, and no date field to generate one from
+custom/window_update/views/demo_writes.xml:59:33: OD318 with demo data, window.plain has no primary calendar view, and no date field to generate one from
+custom/window_update/views/demo_writes.xml:63:33: OD318 with demo data, window.plain has no primary calendar view, and no date field to generate one from
 custom/window_update/views/updates.xml:3:33: OD318 window.plain has no primary gantt view, and nothing generates one
 custom/window_update/views/updates.xml:18:5: OD323 XML id 'action_model_replaced' is already defined in views/z_first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/window_update/views/updates.xml:51:33: OD318 window.plain has no primary gantt view, and nothing generates one
+custom/window_update/views/updates.xml:57:33: OD318 with demo data, window.plain has no primary gantt view, and nothing generates one
+custom/window_update/views/updates.xml:94:33: OD318 with demo data, window.plain has no primary gantt view, and nothing generates one
 custom/xml20/controllers/main.py:11:16: OD710 route parameter 'feed' reaches etree.fromstring(), whose parser resolves entities, so the user can read the server's files; pass etree.XMLParser(resolve_entities=False)

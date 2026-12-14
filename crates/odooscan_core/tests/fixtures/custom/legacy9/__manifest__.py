@@ -14,6 +14,7 @@
         "views/columns.xml",
         "views/aliases.xml",
     ],
+    "demo": ["demo/rewrites.xml"],
     "assets": {"web.assets_backend": ["legacy9/static/src/**/*"]},
     "license": "LGPL-3",
 }

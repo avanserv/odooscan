@@ -10,4 +10,12 @@
     <record id="demo_fixes_file" model="ir.actions.report">
         <field name="print_report_name">object.name</field>
     </record>
+
+    <record id="demo_renders_name" model="ir.actions.report">
+        <field name="report_type">qweb-pdf</field>
+    </record>
+
+    <record id="demo_mends_type" model="ir.actions.report">
+        <field name="report_type">qweb-pdf</field>
+    </record>
 </odoo>

@@ -6,4 +6,12 @@
     <record id="server_code.updated_by_extension" model="ir.actions.server">
         <field name="code">model._nope_extension()</field>
     </record>
+
+    <record id="server_code.demo_state_under_extension" model="ir.actions.server">
+        <field name="code">model._nope_under_extension()</field>
+    </record>
+
+    <record id="server_code.action_extended" model="ir.actions.server">
+        <field name="code">model._run_daily()</field>
+    </record>
 </odoo>

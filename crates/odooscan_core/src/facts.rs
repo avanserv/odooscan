@@ -1448,6 +1448,22 @@ pub enum ActionValue {
     Opaque,
 }
 
+impl ActionValue {
+    /// Whether the element writes the field, even a value only a run tells.
+    pub fn is_given(&self) -> bool {
+        !matches!(self, ActionValue::Unset)
+    }
+
+    /// Whether the value is a literal that passes `test`, None without a write.
+    fn literal_passes(&self, test: impl FnOnce(&str) -> bool) -> Option<bool> {
+        match self {
+            ActionValue::Unset => None,
+            ActionValue::Literal(text) => Some(test(&text.value)),
+            ActionValue::Opaque => Some(false),
+        }
+    }
+}
+
 /// What one write gives the `view_id` of a window action. `Cleared` replaces the view an earlier
 /// write gave, which `Unset` leaves.
 #[derive(Debug, Default, PartialEq)]
@@ -1581,8 +1597,8 @@ pub struct ServerFact {
     pub by_name: bool,
     /// The XML id of the action it gives `parent_id`, or nests it under through `child_ids`.
     pub parent: ActionValue,
-    /// Whether what it gives `state` is `code`, where a value only a run tells counts as false.
-    pub state: Option<bool>,
+    /// What it gives `state`.
+    pub state: ActionValue,
     /// It gives `code` a value, which replaces the last one even when no call can be read from it.
     pub writes_code: bool,
     /// Why `compile()` refuses the code, which says nothing of the `state` or the series.
@@ -1590,6 +1606,16 @@ pub struct ServerFact {
     /// The methods the code calls on the records of `model_id`.
     pub calls: Vec<Spanned<String>>,
 }
+
+impl ServerFact {
+    /// Whether the `state` it gives runs the code, None without one.
+    pub fn runs_code(&self) -> Option<bool> {
+        self.state.literal_passes(|state| state == "code")
+    }
+}
+
+/// What every `report_type` that renders a QWeb template starts with.
+const QWEB_REPORT: &str = "qweb-";
 
 /// One write to an `ir.actions.report`, by a `<record>` or a `<report>` tag.
 #[derive(Debug)]
@@ -1599,12 +1625,19 @@ pub struct ReportFact {
     pub tag: bool,
     /// What it gives `report_name`, where a name no scan can look up is opaque.
     pub template: ActionValue,
-    /// Whether what it gives `report_type` renders QWeb, where a value only a run tells counts as false.
-    pub qweb: Option<bool>,
+    /// What it gives `report_type`.
+    pub report_type: ActionValue,
     /// It gives `print_report_name` a value, which replaces the last one even when it is empty.
     pub writes_file_name: bool,
     /// Why Odoo refuses what it gives `print_report_name`.
     pub refused: Option<Spanned<String>>,
+}
+
+impl ReportFact {
+    /// Whether the `report_type` it gives renders QWeb, None without one.
+    pub fn renders_qweb(&self) -> Option<bool> {
+        self.report_type.literal_passes(|text| text.starts_with(QWEB_REPORT))
+    }
 }
 
 /// Facts from an XML or CSV data file.
