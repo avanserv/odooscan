@@ -625,6 +625,7 @@ impl Walker<'_> {
             self.record_field(field, name, model, &mut view);
         }
         if model == "ir.ui.view" {
+            self.tree_type(node);
             view.primary = primary_view(node, self.lines);
             view.writes_mode = last_field_of(node, "mode").is_some();
             view.writes_parent = last_field_of(node, "inherit_id").is_some();
@@ -1035,6 +1036,18 @@ impl Walker<'_> {
         }
     }
 
+    /// OD306 on the `type` a view record keeps. Odoo does not trim the text of a char (18.0
+    /// `odoo/tools/convert.py:140-152`), so one with spaces gets no fix: ` list ` is refused too.
+    fn tree_type(&mut self, record: Node) {
+        let kept = last_field_of(record, "type");
+        let Some(field) = kept.filter(|f| char_value(*f).flatten().as_deref() == Some("tree")) else {
+            return;
+        };
+        let mut diag = RawDiag::new("OD306", self.pos(field), "view type 'tree' is renamed 'list'");
+        diag.fix = listed_modes(field).filter(|_| field.text() == Some("tree"));
+        self.facts.diags.push(diag);
+    }
+
     fn view_arch(&mut self, field: Node, view: &mut ViewFact) {
         if !arch_from_elements(field) {
             view.arch_unread = true;
@@ -1309,6 +1322,15 @@ impl Walker<'_> {
                 diag.fix = rename_tag(node, "list");
                 view.renamed.push(diag);
             }
+            "xpath" if node.attribute("expr").is_some_and(steps_on_tree) => {
+                let message = "the xpath looks for a <tree>, which Odoo renamed <list>";
+                self.facts.diags.push(RawDiag::new("OD306", pos, message));
+            }
+            "field" if adds_tree_mode(node) => {
+                let mut diag = RawDiag::new("OD306", pos, "mode 'tree' is renamed 'list'");
+                diag.fix = rename_mode(node);
+                self.facts.diags.push(diag);
+            }
             "attribute" if matches!(node.attribute("name"), Some("attrs" | "states")) => {
                 self.facts.diags.push(RawDiag::new("OD305", pos, "the attrs and states attributes are removed; write invisible, readonly or required as a Python expression"));
             }
@@ -1325,7 +1347,7 @@ impl Walker<'_> {
             view.card.get_or_insert(false);
         }
         old_outputs(node, pos, view);
-        if placed(node) || node.attribute("position") == Some("move") {
+        if located(node) {
             return;
         }
         if node.attribute("t-name") == Some("kanban-box") {
@@ -1385,6 +1407,12 @@ fn placed(node: Node) -> bool {
     let owner = node.ancestors().skip(1).find(|a| !a.has_tag_name("data"));
     let arch = owner.and_then(|o| o.attribute("name").filter(|_| o.has_tag_name("field")));
     spec(node) || node.has_attribute("position") && matches!(arch, Some("arch" | "arch_db"))
+}
+
+/// Whether `node` stands for markup of the parent's arch rather than adding its own. `locates`
+/// misses the specs that only `placed` tells, of a record without its `inherit_id`.
+fn located(node: Node) -> bool {
+    placed(node) || node.attribute("position") == Some("move")
 }
 
 /// Whether the arch has a template `card` through `node`: one it adds, one a `position="move"`
@@ -2145,11 +2173,12 @@ fn renamed(node: Node) -> Option<ArchElement> {
     })
 }
 
-/// Notes a spec that finds the parent's element by a name OD306 or OD325 rewrites, which keeps the
-/// tree from being fixed, and a `<tree>` the arch adds, which a `<tree>` spec may find. An
-/// `<attribute>` setting `t-esc` or `t-field` puts it beside the parent's renamed `t-out`, which
-/// `_compile_directive_out` reads first (20.0 `odoo/addons/base/models/ir_qweb.py:2476-2480`), so
-/// the child's value would be lost. A `t-raw` renders nothing from saas~19.1 with or without the rename.
+/// Notes a spec that finds the parent's element by a `<tree>` or a `t-esc` that OD306 or OD325
+/// rewrites, which keeps the tree from being fixed, and a `<tree>` the arch adds, which a `<tree>`
+/// spec may find. An `<attribute>` setting `t-esc` or `t-field` puts it beside the parent's renamed
+/// `t-out`, which `_compile_directive_out` reads first (20.0
+/// `odoo/addons/base/models/ir_qweb.py:2476-2480`), so the child's value would be lost. A `t-raw`
+/// renders nothing from saas~19.1 with or without the rename.
 fn old_names(node: Node, view: &mut ViewFact) {
     if node.has_tag_name("xpath") {
         let expr = node.attribute("expr").unwrap_or_default();
@@ -2308,17 +2337,37 @@ fn bare_attr<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Attribute<'a, 'i>
 
 /// The fix renaming attribute `from` of `node` to `to`.
 fn rename_attr(node: Node, from: &str, to: &str) -> Option<Fix> {
-    let attr = bare_attr(node, from)?;
-    let start = attr.range_qname().start;
+    rename_at(node, bare_attr(node, from)?.range_qname().start, from, to)
+}
+
+/// The fix writing `to` over `from` at `start`, in the tag of `node`.
+fn rename_at(node: Node, start: usize, from: &str, to: &str) -> Option<Fix> {
     in_body(node)
         .then(|| renaming(node.document().input_text(), start, from, to))
         .flatten()
         .map(Fix::single)
 }
 
-/// The fix renaming each `tree` of a `view_mode` to `list`. Odoo refuses a mode listed twice (18.0
-/// `odoo/addons/base/models/ir_actions.py:293-298`, 20.0 `:283-287`), so a `view_mode` that lists
-/// `list` stays.
+/// Whether the arch adds the field `node` with a mode `tree` that Odoo reads. It skips an x2many
+/// field that is always invisible, and one whose widget draws no subview (18.0
+/// `addons/web/static/src/views/form/form_controller.js:61-66`). Only its name tells a widget here,
+/// so one that is not `many2many` nor ends in `one2many` counts as such.
+fn adds_tree_mode(node: Node) -> bool {
+    let hidden = matches!(node.attribute("invisible"), Some("1" | "True"));
+    let widget = node.attribute("widget").unwrap_or_default();
+    let subview = widget.is_empty() || widget == "many2many" || widget.ends_with("one2many");
+    let tree = bare_attr(node, "mode").is_some_and(|mode| mode.value() == "tree");
+    tree && subview && !hidden && !located(node)
+}
+
+/// The fix renaming the `mode` of an x2many field from `tree` to `list`.
+fn rename_mode(field: Node) -> Option<Fix> {
+    rename_at(field, bare_attr(field, "mode")?.range_value().start, "tree", "list")
+}
+
+/// The fix renaming each `tree` of a `view_mode`, or of a view's `type`, to `list`. Odoo refuses a
+/// mode listed twice (18.0 `odoo/addons/base/models/ir_actions.py:293-298`, 20.0 `:283-287`), so a
+/// `view_mode` that lists `list` stays.
 fn listed_modes(field: Node) -> Option<Fix> {
     if INDIRECT_VALUE.iter().chain(&["eval"]).any(|a| field.has_attribute(*a)) {
         return None;
@@ -3243,6 +3292,18 @@ fn xpath_step_texts(expr: &str) -> Vec<(bool, usize, &str)> {
         steps.push((descendant, start, &expr[start..]));
     }
     steps
+}
+
+/// Whether each match of an xpath goes through an element named `tree`, by a step outside any
+/// predicate or parentheses. Those and a union may match without one, so they do not count, and a
+/// step along `attribute` or `namespace` names no element.
+fn steps_on_tree(expr: &str) -> bool {
+    let on_tree = |step: &str| {
+        let test = step.split('[').next().unwrap_or_default();
+        let (axis, name) = test.split_once("::").unwrap_or(("child", test));
+        name.trim() == "tree" && !matches!(axis.trim(), "attribute" | "namespace")
+    };
+    !expr.contains('|') && xpath_step_texts(expr).into_iter().any(|(_, _, step)| on_tree(step))
 }
 
 #[cfg(test)]
@@ -7050,6 +7111,127 @@ mod tests {
         ] {
             let field = format!(r#"name="view_mode" {indirect}"#);
             unfixed(&window_action("tree,form").replace(r#"name="view_mode""#, &field));
+        }
+    }
+
+    fn view_record(field: &str) -> String {
+        format!(r#"<odoo><record id="v" model="ir.ui.view">{field}</record></odoo>"#)
+    }
+
+    #[test]
+    fn a_view_type_tree_becomes_list() {
+        let typed = view_record(r#"<field name="type">tree</field>"#);
+        assert_eq!(rewrites(&typed), typed.replace("tree", "list"));
+        // Odoo refuses ` list ` as it does ` tree `.
+        unfixed(&view_record(r#"<field name="type"> tree </field>"#));
+        unfixed(&view_record(r#"<field name="type" eval="'tree'"/>"#));
+        unfixed(&view_record(r#"<field name="type" type="char">tree</field>"#));
+        for silent in [
+            r#"<field name="type">list</field>"#,
+            r#"<field name="type" eval="'list'">tree</field>"#,
+            r#"<field name="type" eval="kind('tree')"/>"#,
+            r#"<field name="name">tree</field>"#,
+            r#"<field name="type">tree</field><field name="type">list</field>"#,
+            r#"<field name="type">tree</field><field name="type" eval="kind"/>"#,
+        ] {
+            assert!(renames(&analyze(&view_record(silent))).is_empty(), "{silent}");
+        }
+        let other = view_record(r#"<field name="type">tree</field>"#).replace("ir.ui.view", "x.node");
+        assert!(renames(&analyze(&other)).is_empty());
+    }
+
+    #[test]
+    fn a_mode_tree_becomes_list_with_its_subview() {
+        let field = |mode: &str, sub: &str| {
+            arch_record(&format!(
+                r#"<form><field name="a" string="tree" {mode}>{sub}</field></form>"#
+            ))
+        };
+        assert_eq!(
+            rewrites(&field("mode='tree'", "<tree/>")),
+            field("mode='list'", "<list/>")
+        );
+        assert_eq!(
+            rewrites(&field(r#"mode = "tree""#, "<list/>")),
+            field(r#"mode = "list""#, "<list/>")
+        );
+        unfixed(&field(r#"mode="tr&#101;e""#, ""));
+        let entity = r#"<!DOCTYPE odoo [<!ENTITY f "<field name='a' mode='tree'/>">]>"#;
+        unfixed(&format!("{entity}{}", arch_record("<form>&f;</form>")));
+        for silent in [
+            r#"mode="tree,kanban""#,
+            r#"mode="list""#,
+            r#"xmlns:x="urn:x" x:mode="tree""#,
+            r#"mode="tree" invisible="1""#,
+            r#"mode="tree" invisible="True""#,
+            r#"mode="tree" widget="many2many_tags""#,
+            r#"mode="tree" widget="badge""#,
+        ] {
+            assert!(renames(&analyze(&field(silent, ""))).is_empty(), "{silent}");
+        }
+        for read in [
+            r#"invisible="0""#,
+            r#"invisible="state == 'a'""#,
+            r#"widget="""#,
+            r#"widget="one2many""#,
+            r#"widget="skills_one2many""#,
+            r#"widget="many2many""#,
+        ] {
+            let text = field(&format!(r#"mode="tree" {read}"#), "");
+            assert_eq!(renames(&analyze(&text)).len(), 1, "{read}");
+        }
+        let outside = r#"<odoo><record id="r" model="m"><field name="a" mode="tree">b</field></record></odoo>"#;
+        assert!(renames(&analyze(outside)).is_empty());
+    }
+
+    #[test]
+    fn a_field_spec_gives_no_mode() {
+        let found = |arch: &str| {
+            let inherit = r#"<field name="inherit_id" ref="w"/><field name="arch""#;
+            let text = arch_record(arch).replace(r#"<field name="arch""#, inherit);
+            renames(&analyze(&text)).len()
+        };
+        let spec = r#"<field name="a" mode="tree" position="after"/>"#;
+        let moved = r#"<group position="inside"><field name="a" mode="tree" position="move"/></group>"#;
+        let added = r#"<group position="inside"><field name="a" mode="tree"/></group>"#;
+        assert_eq!((found(spec), found(moved), found(added)), (0, 0, 1));
+        // Content keeps a `position`, which makes it no spec.
+        assert_eq!(found(&added.replace("/>", r#" position="after"/>"#)), 1);
+        // A record that updates an extension may leave out its `inherit_id`.
+        assert!(renames(&analyze(&arch_record(spec))).is_empty());
+    }
+
+    #[test]
+    fn an_xpath_stepping_on_a_tree_is_reported_and_stays() {
+        let xpath = |expr: &str| arch_record(&format!(r#"<data><xpath expr="{expr}" position="inside"/></data>"#));
+        for expr in [
+            "/tree",
+            "tree",
+            "//tree[1]",
+            "//tree [@string='a']/field",
+            "//descendant::tree/field",
+            "//field[@name='a']/child :: tree",
+            "//field[@name='b']/ancestor::tree",
+            "//tree//field[@name='a' or @name='b']",
+            "//field[@name='a/b']/tree",
+        ] {
+            unfixed(&xpath(expr));
+        }
+        for expr in [
+            "//list",
+            "//list | //tree",
+            "(//tree)[1]",
+            "//*[self::tree or self::list]",
+            "//field[not(tree)]",
+            "//field[a/tree or a/list]",
+            "//field[@name='tree']",
+            "//field[@name='a/tree']",
+            "//field/@tree",
+            "//field/attribute::tree",
+            "//tree_a",
+            "//*[local-name()='tree']",
+        ] {
+            assert!(renames(&analyze(&xpath(expr))).is_empty(), "{expr}");
         }
     }
 

@@ -691,6 +691,8 @@ const FIXED: &[&str] = &[
     "track_visibility=",
     "the <tree> view is renamed",
     "view_mode 'tree' is renamed",
+    "OD306 mode 'tree' is renamed",
+    "view type 'tree' is renamed",
     "the server no longer knows t-esc",
     "Odoo refuses t-esc",
 ];
@@ -724,7 +726,7 @@ fn a_diff_writes_nothing_and_a_second_fix_changes_nothing() {
 
     let (code, _, stderr) = run(check_in(&dir, &[&checked[..], &["--fix"]].concat()));
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("fixed 27 diagnostics in 12 files"), "{stderr}");
+    assert!(stderr.contains("fixed 29 diagnostics in 13 files"), "{stderr}");
     let fixed = contents(&dir);
     let (_, _, stderr) = run(check_in(&dir, &[&checked[..], &["--fix"]].concat()));
     assert!(stderr.contains("fixed 0 diagnostics in 0 files"), "{stderr}");
