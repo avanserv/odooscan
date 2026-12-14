@@ -1,0 +1,14 @@
+<odoo>
+    <record id="logged_empty" model="rr.logged"/>
+    <record id="logged_wizard_empty" model="rr.logged.wizard"/>
+    <record id="logged_mixed_empty" model="rr.logged.mixed"/>
+    <record id="logged_child_empty" model="rr.logged.child"/>
+    <record id="logged_again_empty" model="rr.logged.again"/>
+    <record id="logged_unread_empty" model="rr.logged.unread"/>
+    <record id="logged_typed_empty" model="rr.logged.typed"/>
+    <record id="logged_text_empty" model="rr.logged.text"/>
+    <record id="unlogged_empty" model="rr.unlogged"/>
+    <record id="unlogged_later_empty" model="rr.unlogged.later"/>
+    <record id="logged_refused_empty" model="rr.logged.refused"/>
+    <record id="logged_abstract_empty" model="rr.logged.abstract"/>
+</odoo>

@@ -1,3 +1,4 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_rn_legacy,rn.legacy,model_rn_legacy,base.group_user,1,0,0,0
 access_rn_legacy_hidden,rn.legacy.hidden,model_rn_legacy_hidden,base.group_user,1,0,0,0
+access_rn_logged,rn.logged,model_rn_logged,base.group_user,1,0,0,0

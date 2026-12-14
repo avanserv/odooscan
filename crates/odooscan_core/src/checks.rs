@@ -4063,8 +4063,8 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// The required fields of `model` that no default fills, sorted, but the delegating ones, which
-    /// Odoo fills with the parent it creates.
+    /// The required fields of `model` that no default fills, sorted, but those Odoo fills itself:
+    /// the delegating ones, with the parent it creates, and the log-access ones.
     fn fields_without_default(
         &self,
         model: &'m str,
@@ -4080,11 +4080,37 @@ impl<'m> Ctx<'_, 'm> {
         let mut fields: Vec<&'m str> = by_name
             .into_iter()
             .filter_map(|(name, defs)| Some((name, self.merge(model, defs)?)))
-            .filter(|(name, field)| takes_no_default(field) && !self.parent_fills(classes, name))
+            .filter(|(name, field)| takes_no_default(field) && !self.filled_by_log_access(field, name))
+            .filter(|(name, _)| !self.parent_fills(classes, name))
             .map(|(name, _)| name)
             .collect();
         fields.sort_unstable();
         fields
+    }
+
+    /// Whether Odoo fills `name` itself on a create, with the user or the time (18.0
+    /// `odoo/models.py:5148-5152`, 20.0 `odoo/orm/models.py:4290-4294`), or only a run tells. Not
+    /// in a `field` of a type left out here, which may refuse that value, nor on an abstract model,
+    /// where `_log_access` starts false, as `_auto` is (18.0 `odoo/models.py:821`).
+    fn filled_by_log_access(&self, field: &Field<'m>, name: &str) -> bool {
+        let holds = match name {
+            "create_date" | "write_date" => ["Datetime", "Date", "Char", "Text"].contains(&field.ftype()),
+            "create_uid" | "write_uid" => ["Many2one", "Integer", "Float", "Char", "Text"].contains(&field.ftype()),
+            _ => false,
+        };
+        holds
+            && self.index.kind(field.model, self.scope) != Some(ModelKind::Abstract)
+            && !self.drops_log_access(field.model)
+    }
+
+    /// Whether `model` certainly ends with a false `_log_access`. From 10.0 Odoo reads it from the
+    /// model's own classes, never from a mixin (18.0 `odoo/models.py:826-833`, 20.0
+    /// `odoo/orm/model_classes.py:291-298`).
+    fn drops_log_access(&self, model: &str) -> bool {
+        let mut own = self.index.merged_classes(model, self.scope);
+        own.retain(|(_, c)| c.model == model);
+        let last = self.last_attrs_of(model, "_log_access", &own);
+        !last.is_empty() && last.iter().all(|a| a.value.truth() == Some(false))
     }
 
     /// Whether a class has a default for `name` that no `Field` tells: a hook of a parent class whose
@@ -8853,9 +8879,18 @@ impl<'m> Ctx<'_, 'm> {
     /// The values of class attribute `attr` that `model` may end with: that of each class merged
     /// into it that sets the attribute and no class merged after it overrides.
     fn last_attrs(&self, model: &str, attr: &str) -> Vec<&'m Spanned<OptionValue>> {
-        let merged = self.index.merged_classes(model, self.scope);
+        self.last_attrs_of(model, attr, &self.index.merged_classes(model, self.scope))
+    }
+
+    /// `last_attrs` among `classes` alone, some of those merged into `model`.
+    fn last_attrs_of(
+        &self,
+        model: &str,
+        attr: &str,
+        classes: &[(usize, &'m ClassFact)],
+    ) -> Vec<&'m Spanned<OptionValue>> {
         let sets = |&(mi, c): &(usize, &'m ClassFact)| c.attr(attr).map(|a| (mi, c, a));
-        let set: Vec<_> = merged.iter().filter_map(sets).collect();
+        let set: Vec<_> = classes.iter().filter_map(sets).collect();
         let overridden = |&(mi, class, at): &(usize, &ClassFact, &Spanned<OptionValue>)| {
             set.iter().any(|&(mj, other, by)| {
                 self.index
@@ -9827,6 +9862,49 @@ mod tests {
         for rel in ["tests/test_a.py", "tests.py"] {
             assert_eq!(od401(rel), 0, "{rel}");
         }
+    }
+
+    #[test]
+    fn log_access_is_dropped_only_when_each_class_that_may_come_last_drops_it() {
+        let python = |rel: &str, source: &str| crate::project::SourceFile {
+            path: std::path::PathBuf::new(),
+            rel: rel.to_owned(),
+            rank: None,
+            demo: false,
+            facts: analyze(source, Series::parse("18.0")),
+            suppressions: Default::default(),
+            mentions: Default::default(),
+        };
+        // Odoo loads the files in the order of imports, which the index does not hold.
+        let od324 = |one: &str, other: &str| {
+            let mut modules = vec![
+                crate::project::module("base", "{}"),
+                crate::project::module("m", "{'version': '18.0.1.0', 'depends': ['base']}"),
+            ];
+            let model = "class A(models.Model):\n    _name = 'm.a'\n    create_date = fields.Datetime(required=True)\n";
+            modules[1].python.push(python("models/a.py", model));
+            for (rel, value) in [("models/b.py", one), ("models/c.py", other)] {
+                let class = format!("class B(models.Model):\n    _inherit = 'm.a'\n    _log_access = {value}\n");
+                modules[1].python.push(python(rel, &class));
+            }
+            modules[1].data.push(crate::project::SourceFile {
+                path: std::path::PathBuf::new(),
+                rel: "data/a.xml".to_owned(),
+                rank: Some(0),
+                demo: false,
+                facts: crate::xml::analyze("<odoo><record id='a' model='m.a'/></odoo>", Series::parse("18.0")),
+                suppressions: Default::default(),
+                mentions: Default::default(),
+            });
+            let index = Index::build(&modules, None);
+            let diags = check_module(&index, 1, Series::parse("18.0"));
+            diags.iter().filter(|(_, d)| d.code == "OD324").count()
+        };
+        assert_eq!(od324("False", "False"), 1);
+        assert_eq!(od324("False", "None"), 1, "Odoo reads the truth of the value");
+        assert_eq!(od324("True", "False"), 0);
+        assert_eq!(od324("False", "True"), 0);
+        assert_eq!(od324("False", "LOGS"), 0);
     }
 
     #[test]

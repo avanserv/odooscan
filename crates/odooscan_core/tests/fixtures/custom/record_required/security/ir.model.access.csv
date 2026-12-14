@@ -41,3 +41,14 @@ access_rr_held,rr.held,model_rr_held,base.group_user,1,0,0,0
 access_rr_holder,rr.holder,model_rr_holder,base.group_user,1,0,0,0
 access_rr_preset,rr.preset,model_rr_preset,base.group_user,1,0,0,0
 access_rr_owned,rr.owned,model_rr_owned,base.group_user,1,1,1,0
+access_rr_logged,rr.logged,model_rr_logged,base.group_user,1,0,0,0
+access_rr_logged_wizard,rr.logged.wizard,model_rr_logged_wizard,base.group_user,1,0,0,0
+access_rr_logged_mixed,rr.logged.mixed,model_rr_logged_mixed,base.group_user,1,0,0,0
+access_rr_logged_child,rr.logged.child,model_rr_logged_child,base.group_user,1,0,0,0
+access_rr_logged_again,rr.logged.again,model_rr_logged_again,base.group_user,1,0,0,0
+access_rr_logged_unread,rr.logged.unread,model_rr_logged_unread,base.group_user,1,0,0,0
+access_rr_logged_typed,rr.logged.typed,model_rr_logged_typed,base.group_user,1,0,0,0
+access_rr_logged_text,rr.logged.text,model_rr_logged_text,base.group_user,1,0,0,0
+access_rr_unlogged,rr.unlogged,model_rr_unlogged,base.group_user,1,0,0,0
+access_rr_unlogged_later,rr.unlogged.later,model_rr_unlogged_later,base.group_user,1,0,0,0
+access_rr_logged_refused,rr.logged.refused,model_rr_logged_refused,base.group_user,1,0,0,0
