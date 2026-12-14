@@ -8,6 +8,7 @@
         "data/properties.xml",
         "data/translated.xml",
         "data/res.partner-translated.csv",
+        "data/ir.property.csv",
     ],
     "demo": ["demo/rewrites.xml"],
     "license": "LGPL-3",

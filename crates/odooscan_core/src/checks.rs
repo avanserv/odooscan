@@ -6006,7 +6006,7 @@ impl<'m> Ctx<'_, 'm> {
     /// from a parent no class introduces is unknown, as in `Index::step`: that parent's introducer
     /// outside the scan may give it too.
     fn record_field(&self, out: &mut Out<'m>, path: &'m Path, model: &str, field: &Spanned<String>) {
-        let fname = field_name(&field.value, self.series);
+        let fname = field_name(model, &field.value, self.series);
         match self.index.field(model, fname, self.scope) {
             Ok(_) => {}
             Err(Some(_)) if self.index.unintroduced_parent_defines(model, fname, self.scope) => {}
@@ -6098,11 +6098,14 @@ fn popped_value(record: &RecordFact, name: &str, series: Option<Series>) -> bool
     !record.csv && record.model.value == "ir.property" && name == "value" && series.is_none_or(|s| s < IR_PROPERTY_GONE)
 }
 
-/// The field a data file's `name` sets. `name@fr` is `name` where the loader leaves it to the load of
-/// a language's terms, and an unknown series may be one of those, so reporting it there could be false.
-fn field_name(name: &str, series: Option<Series>) -> &str {
+/// The field of `model` a data file's `name` sets. `name@fr` is `name` where the loader leaves it
+/// to the load of a language's terms, and an unknown series may be one of those, so reporting it
+/// there could be false. `ir.property` is gone before the first of them, so on an unknown series
+/// its names stay whole.
+fn field_name<'n>(model: &str, name: &'n str, series: Option<Series>) -> &'n str {
+    let cut = series.map_or(model != "ir.property", |s| s >= DATA_TRANSLATIONS);
     match name.split_once('@') {
-        Some((field, _)) if series.is_none_or(|s| s >= DATA_TRANSLATIONS) => field,
+        Some((field, _)) if cut => field,
         _ => name,
     }
 }
@@ -9749,12 +9752,19 @@ mod tests {
 
     #[test]
     fn language_suffix_is_cut_from_saas_18_2_and_on_an_unknown_series() {
-        let name = |series: &str| field_name("name@fr", Series::parse(series));
-        assert_eq!(field_name("name@fr", None), "name");
+        let name = |series: &str| field_name("res.partner", "name@fr", Series::parse(series));
+        assert_eq!(field_name("res.partner", "name@fr", None), "name");
         assert_eq!(name("saas~18.1"), "name@fr");
         assert_eq!(name("saas~18.2"), "name");
         assert_eq!(name("19.0"), "name");
-        assert_eq!(field_name("name", None), "name");
+        assert_eq!(field_name("res.partner", "name", None), "name");
+    }
+
+    #[test]
+    fn language_suffix_of_an_ir_property_field_stays_on_an_unknown_series() {
+        let property = |series: Option<Series>| field_name("ir.property", "value@fr", series);
+        assert_eq!(property(None), "value@fr");
+        assert_eq!(property(Series::parse("saas~18.2")), "value");
     }
 
     #[test]
