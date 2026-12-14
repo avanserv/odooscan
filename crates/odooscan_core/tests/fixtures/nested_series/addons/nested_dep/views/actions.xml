@@ -1,0 +1,22 @@
+<odoo>
+    <record id="action_country" model="ir.actions.act_window">
+        <field name="name">action_country</field>
+        <field name="res_model">res.country</field>
+        <field name="view_mode">form</field>
+        <field name="view_ids">
+            <record id="row_gantt" model="ir.actions.act_window.view">
+                <field name="view_mode">gantt</field>
+                <field name="view_id" search="[('name', '=', 'country.gantt')]"/>
+            </record>
+        </field>
+    </record>
+    <record id="base.model_res_partner" model="ir.model">
+        <field name="field_id">
+            <record id="field_label" model="ir.model.fields">
+                <field name="name">x_label</field>
+                <field name="field_description">Label</field>
+                <field name="ttype">char</field>
+            </record>
+        </field>
+    </record>
+</odoo>

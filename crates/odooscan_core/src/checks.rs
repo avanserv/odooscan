@@ -113,10 +113,6 @@ const CALENDAR_STOP_OPTIONAL: Series = Series { major: 19, minor: 1 };
 /// 18.0 `odoo/fields.py:4589-4590`). Through saas~12.4 Odoo writes nothing for it.
 const FALSE_CLEARS: Series = Series { major: 12, minor: 5 };
 
-/// The first series that loads a record nested in a one2many field (`2b80f3e5f1be`). Below it the
-/// schema refuses the file, so a row nested in `view_ids` gives the action no view.
-const NESTED_RECORDS: Series = Series { major: 15, minor: 1 };
-
 /// The first series whose `activity` default comes with `mail` (`b2de618f9ff9`), so a model outside
 /// it has none (18.0 `odoo/addons/base/models/ir_ui_view.py:2711`), and whose client searches
 /// `activity_ids` (18.0 `addons/mail/static/src/views/web/activity/activity_model.js:10`). From
@@ -4563,12 +4559,10 @@ impl<'m> Ctx<'_, 'm> {
             .or_else(|| self.view_gap(model, kind).filter(held))
     }
 
-    /// Whether `writes` give the action a view of `kind`. A view counts from any indexed module, as one
-    /// in `view_types` does, as long as the scope loads that write. A module of unknown series may run
-    /// from `NESTED_RECORDS`. Odoo gives `view_id` only to a type no row holds (18.0
-    /// `odoo/addons/base/models/ir_actions.py:282-291`).
+    /// Whether `writes` give the action a view of `kind`. A view counts from any indexed module, as
+    /// one in `view_types` does, as long as the scope loads that write. Odoo gives `view_id` only
+    /// to a type no row holds (18.0 `odoo/addons/base/models/ir_actions.py:282-291`).
     fn action_names(&self, writes: &[Placed<&ActionFact>], kind: &str) -> bool {
-        let nested = self.series.is_none_or(|s| s >= NESTED_RECORDS);
         let of_kind = |kinds: &[String]| kinds.iter().any(|k| k == kind);
         let row_stays = |at: usize, w: &Placed<&ActionFact>| {
             self.scope.loads(w) && !self.row_taken(w) && !self.rows_cleared(writes, at)
@@ -4576,7 +4570,7 @@ impl<'m> Ctx<'_, 'm> {
         writes
             .iter()
             .enumerate()
-            .any(|(at, w)| w.fact.row_names_view(kind, nested) && row_stays(at, w))
+            .any(|(at, w)| w.fact.row_names_view(kind) && row_stays(at, w))
             || !self.bare_row_stays(writes, kind)
                 && self
                     .held(writes, |a| !matches!(a.view_id, ActionViewId::Unset))

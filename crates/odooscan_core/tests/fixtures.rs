@@ -984,3 +984,28 @@ fn a_module_named_before_base_writes_a_base_record_after_it() {
     let found: Vec<_> = report.diagnostics.iter().map(|d| (d.code, d.line)).collect();
     assert_eq!(found, [("OD322", 3)]);
 }
+
+#[test]
+fn a_dependency_nests_records_on_the_series_of_the_checked_modules() {
+    // `nested_dep` names 15.0, whose schema refuses the records it nests. A 16.0 database installs
+    // it and loads them.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let found = |readers: &[&str], target: Option<&str>| -> Vec<(&str, u32)> {
+        let reader = |name: &&str| root.join("nested_series/custom").join(name);
+        let report = scan(&ScanOptions {
+            paths: readers.iter().map(reader).collect(),
+            addons_paths: vec![root.join("nested_series/addons"), root.join("core")],
+            target_series: target.and_then(Series::parse),
+            ..Default::default()
+        });
+        report.diagnostics.iter().map(|d| (d.code, d.line)).collect()
+    };
+    let refused = [("OD304", 7), ("OD318", 12), ("OD301", 14)];
+    assert_eq!(found(&["nested_reader150"], None), refused);
+    assert_eq!(found(&["nested_reader160"], Some("15.0")), refused);
+    assert_eq!(found(&["nested_reader150"], Some("16.0")), []);
+    for reader in ["nested_reader151", "nested_reader160", "nested_readerany"] {
+        assert_eq!(found(&[reader], None), [], "{reader}");
+        assert_eq!(found(&["nested_reader150", reader], None), [], "beside {reader}");
+    }
+}

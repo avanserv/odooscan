@@ -2354,6 +2354,8 @@ custom/window_named/views/actions.xml:447:33: OD318 window.plain has no primary 
 custom/window_named/views/later.xml:6:5: OD323 XML id 'action_view_id_undone' is already defined in views/actions.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/window_named/views/later.xml:10:5: OD323 XML id 'action_context_undone' is already defined in views/actions.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/window_nested15/views/actions.xml:5:33: OD318 window.nested.old has no primary gantt view, and nothing generates one
+custom/window_nested15/views/actions.xml:24:5: OD301 module window_nested15 defines no XML id 'window_nested15.row_pair'
+custom/window_nested151/views/actions.xml:20:17: OD301 module window_nested151 defines no XML id 'window_nested151.gone_row'
 custom/window_stray/__manifest__.py:4:17: OD521 nothing of module 'window_actions' is used, nor of what only it brings
 custom/window_tag15/views/later.xml:2:5: OD323 XML id 'action_tag_view_undone' is already defined in views/actions.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/window_tag15/views/later.xml:2:106: OD318 window.tag.old has no primary gantt view, and nothing generates one

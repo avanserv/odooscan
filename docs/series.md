@@ -52,10 +52,11 @@ field when `mail` is not indexed, as the database may still install it.
 `--target-series 19.0` checks every module given to `check` as if its manifest named 19.0, against
 the core on the addons path, or the one fetched below when none is given, so a port shows what that
 series removed or no longer defines. A module on the addons path keeps the series its own manifest
-names, and one whose manifest names none takes the target. When an addons path entry is the root of
-an Odoo checkout and its `odoo/release.py` names another series, a notice says so; an entry such as
-the checkout's `odoo/addons` gives none, since the scan reads nothing outside the paths it is given.
-The flag conflicts with `--odoo-version` and has no configuration key.
+names, and one whose manifest names none takes the target. Whether its nested records count depends
+on the checked modules instead, as [OD301](rules/OD301.md) describes. When an addons path entry is
+the root of an Odoo checkout and its `odoo/release.py` names another series, a notice says so; an
+entry such as the checkout's `odoo/addons` gives none, since the scan reads nothing outside the
+paths it is given. The flag conflicts with `--odoo-version` and has no configuration key.
 
 A summary then counts the findings per kind and per rule. A deprecation rule reporting at error
 severity counts as a removed API, below it as a deprecated API. The index rules OD201-OD207,
