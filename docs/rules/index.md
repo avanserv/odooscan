@@ -30,12 +30,13 @@ only logs a warning, and Odoo installs the module without its demo data, with tw
 ## Demo data
 
 A database may hold the demo data of a module or not. [OD311](OD311.md), [OD318](OD318.md),
-[OD319](OD319.md) and [OD320](OD320.md) check what a `data` file writes to the field their page
-names in both states: on the data alone, then with the demo data of the module and its dependencies.
-A message that starts with `with demo data,` names what only the second state breaks. One without
-it, on a `data` file, holds on the data alone. A finding on a `demo` file never starts so, as that
-file loads in the second state only. The second check is skipped when Odoo cannot load the record,
-as each page describes.
+[OD319](OD319.md), [OD320](OD320.md) and, for the domain of a record rule, [OD210](OD210.md) check
+what a `data` file writes to the field their page names in both states: on the data alone, then with
+the demo data of the module and its dependencies. OD210 leaves out some of it, as its page says. A
+message that starts with `with demo data,` names what only the second state breaks. One without it,
+on a `data` file, holds on the data alone. A finding on a `demo` file never starts so, as that file
+loads in the second state only. The second check is skipped when Odoo cannot load the record, as
+each page describes.
 
 ## Field classes
 

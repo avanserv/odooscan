@@ -267,6 +267,25 @@ pub fn written_fields(domain: &ActionValue) -> Vec<Spanned<String>> {
         .collect()
 }
 
+/// Whether `written_fields` gives every field path of the domain a record rule writes: it reads
+/// each term, and none holds a subdomain, whose paths it leaves out. An empty domain has none.
+pub fn read_in_full(domain: &ActionValue) -> bool {
+    let ActionValue::Literal(text) = domain else {
+        return false;
+    };
+    let Ok(parsed) = parse_expression(text.value.trim()) else {
+        return text.value.is_empty();
+    };
+    let terms = items(parsed.expr()).unwrap_or_default();
+    fields(parsed.expr()).is_some() && !terms.iter().any(holds_subdomain)
+}
+
+/// Whether the operator of `term` takes a domain on the comodel, or is one only a run tells.
+fn holds_subdomain(term: &Expr) -> bool {
+    let plain = |op: &Expr| str_lit(op).is_some_and(|op| !op.contains("any"));
+    items(term).is_some_and(|t| !t.get(1).is_some_and(plain))
+}
+
 /// The name of the model a `search` of `ir.model` finds. Only one term `('model', '=', name)` tells
 /// it without a run.
 pub fn searched_model(search: &str) -> Option<String> {
@@ -484,6 +503,29 @@ mod tests {
         assert_eq!((fields[0].value.as_str(), fields[0].pos), ("a.b", pos));
         assert!(written_fields(&ActionValue::Opaque).is_empty());
         assert!(written_fields(&ActionValue::Unset).is_empty());
+    }
+
+    #[test]
+    fn reads_in_full_a_domain_whose_paths_are_all_written_fields() {
+        let full = |value: &str| {
+            let (value, pos) = (value.to_owned(), crate::facts::Pos { line: 1, col: 1 });
+            read_in_full(&ActionValue::Literal(Spanned { value, pos }))
+        };
+        for text in ["", "[]", "['|', (1, '=', 1), ('a.b', 'in', ids)]"] {
+            assert!(full(text), "{text}");
+        }
+        for text in [
+            "[",
+            "False",
+            "[('a', '=', 1)] + extra",
+            "[(field, '=', 1)]",
+            "[('a', op, 1)]",
+            "[('a', 'any', [('b', '=', 1)])]",
+            "[('a', 'not any', [('b', '=', 1)])]",
+        ] {
+            assert!(!full(text), "{text}");
+        }
+        assert!(!read_in_full(&ActionValue::Opaque));
     }
 
     #[test]

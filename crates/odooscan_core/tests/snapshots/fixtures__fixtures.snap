@@ -923,6 +923,8 @@ custom/legacy14/data/calls.xml:3:41: OD314 res.partner has no method '_get_xml_i
 custom/legacy14/data/calls.xml:14:34: OD320 res.partner has no method '_get_xml_id'
 custom/legacy14/data/demo_writes.xml:4:36: OD210 'no_demo_fixes': legacy.ledger has no field 'no_demo_fixes'
 custom/legacy14/data/demo_writes.xml:8:36: OD407 legacy.ledger.name has no index, yet record rule legacy14.rule_ledger_demo_breaks filters reads of legacy.ledger on it; add index=True to the field
+custom/legacy14/data/demo_writes.xml:12:36: OD210 with demo data, 'no_demo_on': legacy.ledger has no field 'no_demo_on'
+custom/legacy14/data/demo_writes.xml:17:36: OD210 with demo data, 'child_ids': legacy.journal has no field 'child_ids'
 custom/legacy14/demo/rewrites.xml:3:36: OD407 legacy.ledger.name has no index, yet record rule legacy14.rule_ledger_demo_fixes filters reads of legacy.ledger on it; add index=True to the field
 custom/legacy14/demo/rewrites.xml:6:36: OD210 'no_demo_breaks': legacy.ledger has no field 'no_demo_breaks'
 custom/legacy14/models/badge.py:7:33: OD218 _inherits delegates to 'partner_id', which must be required with ondelete 'cascade' or 'restrict'; give it ondelete="cascade"
@@ -1521,6 +1523,9 @@ custom/record_rules/security/updates.xml:12:36: OD210 'no_switched_off_later': r
 custom/record_update/demo/over_demo.xml:6:36: OD210 'no_demo_moved_in_demo': res.partner has no field 'no_demo_moved_in_demo'
 custom/record_update/security/over_demo.xml:3:36: OD210 'no_demo_off': rule.ticket has no field 'no_demo_off'
 custom/record_update/security/over_demo.xml:6:36: OD210 'no_demo_moved': rule.ticket has no field 'no_demo_moved'
+custom/record_update/security/over_demo.xml:9:36: OD210 with demo data, 'no_demo_on': rule.ticket has no field 'no_demo_on'
+custom/record_update/security/over_demo.xml:12:36: OD210 with demo data, 'ticket_ref': res.partner has no field 'ticket_ref'
+custom/record_update/security/over_demo.xml:15:36: OD210 with demo data, 'no_demo_csv': rule.ticket has no field 'no_demo_csv'
 custom/record_update/security/second_writes.xml:3:36: OD407 rule.ticket.name has no index, yet record rule record_rules.rule_replaced filters reads of rule.ticket on it; add index=True to the field
 custom/record_update/security/updates.xml:3:36: OD210 'no_updated': rule.ticket has no field 'no_updated'
 custom/record_update/security/updates.xml:6:36: OD210 'no_replaced_by_update': rule.ticket has no field 'no_replaced_by_update'

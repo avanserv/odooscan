@@ -5,4 +5,13 @@
     <record id="record_rules.rule_demo_moved" model="ir.rule">
         <field name="domain_force">[('no_demo_moved', '=', 1)]</field>
     </record>
+    <record id="record_rules.rule_demo_on" model="ir.rule">
+        <field name="domain_force">[('no_demo_on', '=', 1)]</field>
+    </record>
+    <record id="record_rules.rule_demo_to_partner" model="ir.rule">
+        <field name="domain_force">[('ticket_ref', '=', 'a')]</field>
+    </record>
+    <record id="record_rules.rule_csv_demo_on" model="ir.rule">
+        <field name="domain_force">[('no_demo_csv', '=', 1)]</field>
+    </record>
 </odoo>
