@@ -15,10 +15,10 @@ use crate::bundles::{self, XML_IN_BUNDLES};
 use crate::csvdata::DATA_TRANSLATIONS;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview, ArchValued,
-    ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource, DomainFact,
-    Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts,
-    JsName, Many2oneValue, MethodDef, Migrate, ModelKind, NestedColumn, OptionValue, OrmCall, OwlTemplate, Pos,
-    PyFacts, RawDiag, RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact,
+    ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, CsvCell, DataFacts, Definition, DefinitionSource,
+    DomainFact, Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass,
+    JsFacts, JsName, Many2oneValue, MethodDef, Migrate, ModelKind, NestedColumn, OptionValue, OrmCall, OwlTemplate,
+    Pos, PyFacts, RawDiag, RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact,
     ServerFact, Signature, Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue,
     XmlDef, XmlRef, private_name,
 };
@@ -110,7 +110,7 @@ const CALENDAR_STOPS: &[&str] = &[
 /// `odoo/addons/base/models/ir_ui_view.py:2575-2582`), saas~19.1 does not (20.0 `:2957-2958`).
 const CALENDAR_STOP_OPTIONAL: Series = Series { major: 19, minor: 1 };
 
-/// The first series that reads a false value written to a one2many as a clear (`9920f20e4c77`,
+/// The first series that reads a false value written to an x2many as a clear (`9920f20e4c77`,
 /// 18.0 `odoo/fields.py:4589-4590`). Through saas~12.4 Odoo writes nothing for it.
 const FALSE_CLEARS: Series = Series { major: 12, minor: 5 };
 
@@ -194,6 +194,22 @@ const IR_PROPERTY_GONE: Series = Series { major: 18, minor: 0 };
 /// The first series whose import takes a column `field.property`, on a properties field
 /// (`2a3466e8f86b`, in none of saas~17.1 to saas~17.4; 18.0 `odoo/models.py:1485-1501`).
 const PROPERTY_COLUMNS: Series = Series { major: 18, minor: 0 };
+
+/// The first series where a data file that writes a properties field of an existing record keeps
+/// the properties it does not name (`2a3466e8f86b`, the commit of `PROPERTY_COLUMNS`; 18.0
+/// `odoo/models.py:5437`, 20.0 `odoo/orm/models.py:4609`).
+const PROPERTIES_MERGE: Series = PROPERTY_COLUMNS;
+
+/// The first series where a root with `auto_sequence` writes the `sequence` a `<record>` leaves out
+/// (`b83c4fff3453`, in none of saas~16.1 to saas~16.4; 18.0 `odoo/tools/convert.py:439-442`, 20.0
+/// `:472-475`).
+const AUTO_SEQUENCE: Series = Series { major: 17, minor: 0 };
+
+/// The first series that loads the rows of a CSV file in one batch (`d5b687a48ffb`). Two rows that
+/// create one id then insert it twice, and PostgreSQL refuses: Odoo logs an error and loads the
+/// rows one by one (18.0 `odoo/models.py:1357-1380`,
+/// `odoo/addons/base/models/ir_model.py:2394-2422`).
+const CSV_BATCH: Series = Series { major: 11, minor: 5 };
 
 /// The first series with `ir.actions.report`. Through 10.0 the model is `ir.actions.report.xml`, and
 /// a `render_html` replaces the template.
@@ -299,8 +315,15 @@ pub fn check_module<'m>(index: &Index<'m>, mi: usize, series: Option<Series>) ->
     bundle_templates(module, &mut out);
     unloaded_files(module, series, &mut out);
     unimported_files(index, mi, &mut out);
-    ids_repeated_in_a_file(module, series, &mut out);
-    ids_repeated_across_files(module, series, &mut out);
+    let scope = index.scope(mi);
+    let repeats = Repeats {
+        index,
+        module,
+        scope: &scope,
+        series,
+    };
+    ids_repeated_in_a_file(&repeats, &mut out);
+    ids_repeated_across_files(&repeats, &mut out);
     same_module_xmlids(index, mi, series, &mut out);
     shadowed_members(index, module, series, &mut out);
     legacy_hook_rollbacks(module, series, &mut out);
@@ -319,7 +342,6 @@ pub fn check_module<'m>(index: &Index<'m>, mi: usize, series: Option<Series>) ->
             out.push(&file.path, "OD000", e.pos, e.value.clone());
         }
     }
-    let scope = index.scope(mi);
     let scripts = module.js.iter().enumerate().filter(|(fi, _)| index.js_loaded(mi, *fi));
     for (_, file) in scripts.filter(|&(fi, _)| !index.js_test(mi, fi)) {
         loaded_script(index, &scope, series, &mut out, file);
@@ -2033,25 +2055,34 @@ fn own_id(module: &Module, id: &str) -> bool {
     id.split_once('.').is_none_or(|(m, _)| m == module.name)
 }
 
-/// OD303 on each definition that repeats an earlier one of its file, as `rewrites_in_a_file` tells.
-fn ids_repeated_in_a_file<'m>(module: &'m Module, series: Option<Series>, out: &mut Out<'m>) {
-    for (fi, file) in module.data.iter().enumerate() {
-        let mut in_file: FxHashMap<&str, Vec<IdDef<'m>>> = FxHashMap::default();
-        for (def, later) in id_defs(module, fi, file) {
-            let seen = in_file.entry(&def.id).or_default();
-            let earlier: Vec<&IdDef> = seen.iter().collect();
-            if rewrites_in_a_file(&earlier, &later, series) {
-                let message = format!("XML id '{}' is already defined earlier in this file", def.id);
+/// OD303 on each definition that repeats an earlier one of its file, as `rewrites_in_a_file` and
+/// `renumbers` tell, and on each CSV row that creates the record of an earlier one.
+fn ids_repeated_in_a_file<'m>(on: &Repeats<'_, 'm>, out: &mut Out<'m>) {
+    let module = on.module;
+    let first_def = first_defs(module);
+    for file in &module.data {
+        let mut in_file: FxHashMap<&str, Seen<'m>> = FxHashMap::default();
+        for (def, later) in id_defs(module, file) {
+            let earlier = in_file.entry(&def.id).or_default();
+            let exists = || {
+                let first = first_def.get(&full_id(&module.name, &def.id));
+                !own_id(module, &def.id) || first.is_some_and(|(rank, _)| file.rank.is_none_or(|r| *rank < r))
+            };
+            let rewritten = on.rewrites_in_a_file(earlier, &later) || on.creates_again(earlier, &later) && !exists();
+            if rewritten || on.renumbers(earlier, &later) {
+                let mut message = format!("XML id '{}' is already defined earlier in this file", def.id);
+                if !rewritten {
+                    message.push_str(&format!(", and {RENUMBERED}"));
+                }
                 out.push(&file.path, "OD303", def.pos, message);
             }
-            seen.push(later);
+            earlier.add(later, module);
         }
     }
 }
 
 /// What one element defines an XML id as, for later definitions to compare with.
 struct IdDef<'m> {
-    file: usize,
     rel: &'m str,
     /// None when only a run tells it.
     model: Option<&'m str>,
@@ -2060,18 +2091,38 @@ struct IdDef<'m> {
     no_create: bool,
 }
 
-impl IdDef<'_> {
-    fn writes(&self, name: &str) -> bool {
-        self.write.is_some_and(|w| w.fields.iter().any(|f| f.name == name))
+/// What the definitions of one id gave its record before another.
+#[derive(Default)]
+struct Seen<'m> {
+    first: Option<IdDef<'m>>,
+    /// One of them is a tag.
+    tag: bool,
+    fields: FxHashSet<&'m str>,
+    /// The subfields of lines, each by its column path and the id of the line.
+    lines: FxHashSet<(&'m [String], &'m str)>,
+    /// The properties, each by the name of its field and its own.
+    properties: FxHashSet<(&'m str, &'m str)>,
+}
+
+impl<'m> Seen<'m> {
+    fn add(&mut self, def: IdDef<'m>, module: &Module) {
+        self.tag |= def.write.is_none();
+        for (write, field) in def.write.iter().flat_map(|w| w.fields.iter().map(move |f| (w, f))) {
+            self.fields.insert(&field.name);
+            let properties = field.properties.iter().flatten();
+            self.properties
+                .extend(properties.map(|name| (field.name.as_str(), name.as_str())));
+            let path = field.cell.as_ref().map_or(&[][..], |cell| &cell.path);
+            for part in (2..=path.len()).map(|depth| &path[..depth]) {
+                self.lines.extend(line_ids(write, part, module).map(|id| (part, id)));
+            }
+        }
+        self.first.get_or_insert(def);
     }
 }
 
-/// Each definition of the data file at index `fi`, in file order, with what it defines its id as.
-fn id_defs<'m>(
-    module: &'m Module,
-    fi: usize,
-    file: &'m SourceFile<DataFacts>,
-) -> impl Iterator<Item = (&'m XmlDef, IdDef<'m>)> {
+/// Each definition of a data file, in file order, with what it defines its id as.
+fn id_defs<'m>(module: &'m Module, file: &'m SourceFile<DataFacts>) -> impl Iterator<Item = (&'m XmlDef, IdDef<'m>)> {
     let writes: FxHashMap<Pos, &RecordWrite> = file.facts.writes.iter().map(|w| (w.pos, w)).collect();
     let themed = module.name.starts_with("theme_");
     file.facts
@@ -2080,7 +2131,6 @@ fn id_defs<'m>(
         .filter(|d| !d.assigned && !d.nested)
         .map(move |def| {
             let id_def = IdDef {
-                file: fi,
                 rel: &file.rel,
                 model: def.model.as_deref().filter(|_| !(def.themed && themed)),
                 write: writes.get(&def.pos).copied(),
@@ -2114,30 +2164,196 @@ fn other_model<'m>(first: &IdDef<'m>, later: &IdDef<'m>, series: Option<Series>)
     (report_tag_model(models.0, series) != report_tag_model(models.1, series)).then_some(models)
 }
 
-/// Whether `field` replaces what one of the `earlier` definitions of its id wrote.
-fn rewrites(field: &FieldWrite, earlier: &[&IdDef]) -> bool {
-    !field.incremental && earlier.iter().any(|e| e.writes(&field.name))
+/// What a message says of a record whose `sequence` a later definition replaces without naming it.
+const RENUMBERED: &str =
+    "auto_sequence overwrites its 'sequence'; merge the two records, or move this one out of the auto_sequence root";
+
+/// How a later definition writes a field, against the earlier ones of its record.
+enum Effect {
+    /// None of them writes it, or the value reads as an addition to theirs.
+    Adds,
+    /// What they gave stays, or only a run tells whether it does.
+    Merges,
+    /// With what a message calls the field, or the subfield of a line, that it replaces.
+    Replaces(String),
 }
 
-/// Whether `later` undoes what the `earlier` definitions of its id in one file set up. Odoo writes a
-/// definition field by field, so a `<record>` naming other fields is a second phase of the first.
-/// This takes `any` against the `all` of OD323, and ignores `forcecreate`: a repeat within one file
-/// is far more likely a copy than a deliberate update.
-fn rewrites_in_a_file(earlier: &[&IdDef], later: &IdDef, series: Option<Series>) -> bool {
-    let Some(first) = earlier.first() else { return false };
-    other_model(first, later, series).is_some()
-        || later
+/// What tells how the definitions that repeat an XML id of `module` write its record.
+struct Repeats<'a, 'm> {
+    index: &'a Index<'m>,
+    module: &'m Module,
+    scope: &'a Scope,
+    series: Option<Series>,
+}
+
+impl<'m> Repeats<'_, 'm> {
+    /// `field` of `model`, when the scan sees its type.
+    fn typed(&self, model: &str, field: &str) -> Option<FieldInfo<'m>> {
+        let info = self.index.field(model, field, self.scope).ok().flatten()?;
+        (!info.unsure && info.ftype != UNREAD_TYPE).then_some(info)
+    }
+
+    fn effect(&self, write: &RecordWrite, field: &FieldWrite, earlier: &Seen) -> Effect {
+        if field.incremental || !earlier.fields.contains(field.name.as_str()) {
+            return Effect::Adds;
+        }
+        let replaced = self.replaced(write, field, earlier);
+        replaced.map_or(Effect::Merges, Effect::Replaces)
+    }
+
+    /// What `field` of `write` replaces of the values the `earlier` definitions give it.
+    fn replaced(&self, write: &RecordWrite, field: &FieldWrite, earlier: &Seen) -> Option<String> {
+        let info = self.typed(&write.model, &field.name);
+        let named = field.properties.as_ref().is_some_and(|names| !names.is_empty());
+        let replaces = match (info.as_ref().map(|i| i.ftype), &field.cell) {
+            (Some("Properties"), _) => !self.keeps_properties(field, earlier),
+            (None, _) if named => !self.keeps_properties(field, earlier),
+            (_, Some(cell)) => return self.replaced_column(write, cell, earlier),
+            (Some("One2many" | "Many2many"), None) => {
+                field.clears_rows == RowsClear::Maybe || surely_clears(field.clears_rows, self.series)
+            }
+            _ => true,
+        };
+        replaces.then(|| field.name.clone())
+    }
+
+    /// The field a CSV column of `write` replaces, or the subfield of a line an `earlier` row names
+    /// too, from the first step of the column to its last. For a One2many the import creates a line
+    /// for each row, or links and updates the line it names (18.0
+    /// `odoo/addons/base/models/ir_fields.py:758-762`, 20.0 `:747-751`), so only empty cells
+    /// replace it.
+    fn replaced_column(&self, write: &RecordWrite, cell: &CsvCell, earlier: &Seen) -> Option<String> {
+        let mut model = Some(write.model.clone());
+        for depth in 1..=cell.path.len() {
+            let part = &cell.path[..depth];
+            let name = &part[depth - 1];
+            let info = model.and_then(|m| self.typed(&m, name));
+            let filled = cells(write).any(|c| c.filled && c.path.starts_with(part));
+            // A property of any type is written whole, and any other field may be a One2many.
+            let through = (depth < cell.path.len() || cell.by_id) && !name.contains('.');
+            let ftype = info.as_ref().map(|i| i.ftype).or(through.then_some("One2many"));
+            if self.replaces_cells(ftype, filled) && self.names_again(write, part, earlier) {
+                return Some(part.join("/"));
+            }
+            model = info.and_then(|i| i.comodel);
+        }
+        None
+    }
+
+    /// Whether the cells a row gives a field of this type, some `filled`, replace its value.
+    fn replaces_cells(&self, ftype: Option<&str>, filled: bool) -> bool {
+        match ftype {
+            Some("One2many") => !filled && surely_clears(RowsClear::Falsy, self.series),
+            Some("Many2many") => filled || surely_clears(RowsClear::Falsy, self.series),
+            _ => true,
+        }
+    }
+
+    /// Whether an `earlier` row gives the field at `part`, of a line both name when it is one of a
+    /// line.
+    fn names_again(&self, write: &RecordWrite, part: &[String], earlier: &Seen) -> bool {
+        part.len() == 1 || line_ids(write, part, self.module).any(|id| earlier.lines.contains(&(part, id)))
+    }
+
+    /// Whether a value of a `Properties` field names none of the properties the `earlier` values
+    /// gave, as far as they read. A false value keeps none.
+    fn keeps_properties(&self, field: &FieldWrite, earlier: &Seen) -> bool {
+        if self.series.is_some_and(|s| s < PROPERTIES_MERGE) {
+            return false;
+        }
+        let Some(names) = &field.properties else { return true };
+        let given = |name: &String| earlier.properties.contains(&(field.name.as_str(), name.as_str()));
+        !names.is_empty() && !names.iter().any(given)
+    }
+
+    /// Whether Odoo writes a generated `sequence` over the one an `earlier` definition names.
+    fn renumbers(&self, earlier: &Seen, later: &IdDef) -> bool {
+        let unnamed = |w: &RecordWrite| w.auto_sequence && w.fields.iter().all(|f| f.name != "sequence");
+        later
             .write
-            .is_none_or(|write| write.fields.iter().any(|f| rewrites(f, earlier)))
+            .is_some_and(|w| unnamed(w) && self.typed(&w.model, "sequence").is_some())
+            && earlier.fields.contains("sequence")
+            && self.series.is_some_and(|s| s >= AUTO_SEQUENCE)
+    }
+
+    /// Whether `later` undoes what the `earlier` definitions of its id in one file set up. Odoo
+    /// writes a definition field by field, so a `<record>` naming other fields is a second phase of
+    /// the first. This takes `any` against the `all` of OD323, and ignores `forcecreate`: a repeat
+    /// within one file is far more likely a copy than a deliberate update.
+    fn rewrites_in_a_file(&self, earlier: &Seen, later: &IdDef) -> bool {
+        let Some(first) = &earlier.first else {
+            return false;
+        };
+        let replaces = |w, f| matches!(self.effect(w, f, earlier), Effect::Replaces(_));
+        other_model(first, later, self.series).is_some()
+            || later.write.is_none_or(|w| w.fields.iter().any(|f| replaces(w, f)))
+    }
+
+    /// Whether `later` is a CSV row in one batch with the `earlier` one of its file, so that both
+    /// create the record of their id unless it exists.
+    fn creates_again(&self, earlier: &Seen, later: &IdDef) -> bool {
+        let row = later.write.is_some_and(|w| w.csv && !w.fields.is_empty());
+        row && earlier.first.is_some() && self.series.is_some_and(|s| s >= CSV_BATCH)
+    }
+
+    /// What `later` overwrites of the `earlier` files' definitions, None when it reads as a
+    /// deliberate update. A field that keeps what they gave it decides nothing, so the message then
+    /// names the others.
+    fn overwrites(&self, earlier: &Seen, later: &IdDef) -> Option<String> {
+        let mut names: Vec<String> = vec![];
+        let mut merges = false;
+        if let Some(write) = later.write {
+            if earlier.tag {
+                return None;
+            }
+            for field in &write.fields {
+                match self.effect(write, field, earlier) {
+                    Effect::Adds => return None,
+                    Effect::Merges => merges = true,
+                    Effect::Replaces(name) => names.push(name),
+                }
+            }
+            if names.is_empty() {
+                return self.renumbers(earlier, later).then(|| RENUMBERED.to_owned());
+            }
+        }
+        let what = if merges {
+            let mut named = FxHashSet::default();
+            names.retain(|name| named.insert(name.clone()));
+            format!("'{}'", names.join("', '"))
+        } else {
+            "the fields both name".to_owned()
+        };
+        Some(format!("this definition overwrites {what}; {REPEATED_ID_HINT}"))
+    }
 }
 
-/// The finding on `later` repeating what a file before it defines under `id`, given those definitions
-/// in load order. A later `<record>` that adds a field, or adds to one, reads as a deliberate update,
-/// as does one that writes nothing. A `<record>` or `<template>` declares with `forcecreate` that the
-/// record exists, which says nothing of a record of another model.
-fn repeated(id: &str, earlier: &[&IdDef], later: &IdDef, series: Option<Series>) -> Option<String> {
-    let first = earlier.first()?;
-    if let Some((model, other)) = other_model(first, later, series) {
+/// The columns of a CSV row.
+fn cells(write: &RecordWrite) -> impl Iterator<Item = &CsvCell> {
+    write.fields.iter().filter_map(|f| f.cell.as_ref())
+}
+
+/// The lines whose subfield at `part` a CSV row writes, by the id the row names them with, without
+/// the prefix of its own `module`.
+fn line_ids<'w>(write: &'w RecordWrite, part: &[String], module: &Module) -> impl Iterator<Item = &'w str> {
+    let line = &part[..part.len() - 1];
+    let ids = cells(write)
+        .filter(move |c| c.by_id && c.path == line)
+        .flat_map(|c| &c.ids);
+    ids.map(|id| match id.split_once('.') {
+        Some((prefix, local)) if prefix == module.name => local,
+        _ => id,
+    })
+}
+
+/// The finding on `later` repeating what the files before its own define under `id`. A later
+/// `<record>` that adds a field, or adds to one, reads as a deliberate update, as does one that
+/// replaces nothing: it names no field, or only fields that keep what they hold, and
+/// `auto_sequence` writes over no `sequence`. A `<record>` or `<template>` declares with
+/// `forcecreate` that the record exists, which says nothing of a record of another model.
+fn repeated(id: &str, earlier: &Seen, later: &IdDef, on: &Repeats) -> Option<String> {
+    let first = earlier.first.as_ref()?;
+    if let Some((model, other)) = other_model(first, later, on.series) {
         return Some(format!(
             "XML id '{id}' is already a record of {model} in {}, and this definition is one of {other}; rename one",
             first.rel
@@ -2146,35 +2362,34 @@ fn repeated(id: &str, earlier: &[&IdDef], later: &IdDef, series: Option<Series>)
     if later.no_create {
         return None;
     }
-    let overwrites = match later.write {
-        Some(write) if write.fields.is_empty() => false,
-        Some(write) => earlier.iter().all(|e| e.write.is_some()) && write.fields.iter().all(|f| rewrites(f, earlier)),
-        None => true,
-    };
-    overwrites.then(|| {
-        format!(
-            "XML id '{id}' is already defined in {}, and this definition overwrites the fields both name; {REPEATED_ID_HINT}",
-            first.rel
-        )
-    })
+    let overwrites = on.overwrites(earlier, later)?;
+    Some(format!(
+        "XML id '{id}' is already defined in {}, and {overwrites}",
+        first.rel
+    ))
 }
 
 /// OD323 on what loaded data files define under an id of the module that another of them defines.
 /// Installing writes every definition of one model, so each field ends up as the last definition
-/// naming it left it, except `groups` on a `<menuitem>`, and up to 16.0 on a `<report>` or
-/// `<act_window>`, which links and unlinks instead of replacing. Demo data is meant to update what
-/// the data created.
-fn ids_repeated_across_files<'m>(module: &'m Module, series: Option<Series>, out: &mut Out<'m>) {
-    let mut defs: FxHashMap<String, Vec<IdDef<'m>>> = FxHashMap::default();
-    let files = module.data.iter().enumerate();
-    for (fi, file) in files.filter(|(_, f)| f.rank.is_some() && !f.demo) {
-        for (def, later) in id_defs(module, fi, file).filter(|(d, _)| own_id(module, &d.id)) {
-            let seen = defs.entry(full_id(&module.name, &def.id)).or_default();
-            let earlier: Vec<&IdDef> = seen.iter().filter(|e| e.file != fi).collect();
-            if let Some(message) = repeated(&def.id, &earlier, &later, series) {
+/// naming it left it. The exceptions are `groups` on a `<menuitem>`, and up to 16.0 on a `<report>`
+/// or `<act_window>`, which links and unlinks, the fields `Repeats::effect` finds to merge, and a
+/// `sequence` that `auto_sequence` writes unnamed. Demo data is meant to update what the data
+/// created.
+fn ids_repeated_across_files<'m>(on: &Repeats<'_, 'm>, out: &mut Out<'m>) {
+    let module = on.module;
+    let mut seen: FxHashMap<String, Seen<'m>> = FxHashMap::default();
+    for file in module.data.iter().filter(|f| f.rank.is_some() && !f.demo) {
+        let own = id_defs(module, file).filter(|(def, _)| own_id(module, &def.id));
+        let defs: Vec<_> = own
+            .map(|(def, later)| (full_id(&module.name, &def.id), def, later))
+            .collect();
+        for (id, def, later) in &defs {
+            if let Some(message) = seen.get(id).and_then(|earlier| repeated(&def.id, earlier, later, on)) {
                 out.push(&file.path, "OD323", def.pos, message);
             }
-            seen.push(later);
+        }
+        for (id, _, later) in defs {
+            seen.entry(id).or_default().add(later, module);
         }
     }
 }
@@ -5804,8 +6019,8 @@ impl<'m> Ctx<'_, 'm> {
     }
 }
 
-/// Whether a write of `view_ids` surely drops the rows before it on `series`: an unknown one may
-/// run below `FALSE_CLEARS`.
+/// Whether a write of an x2many such as `view_ids` surely drops the rows before it on `series`: an
+/// unknown one may run below `FALSE_CLEARS`.
 fn surely_clears(clear: RowsClear, series: Option<Series>) -> bool {
     match clear {
         RowsClear::Listed => true,
@@ -9965,6 +10180,246 @@ mod tests {
         assert_eq!(od324("False", "LOGS"), 0);
     }
 
+    /// Which of the two rules on repeated ids report `files`, with what each message says is
+    /// overwritten.
+    fn repeats(series: &str, files: &[(&str, &str)]) -> Vec<String> {
+        fn file<F>(rel: String, rank: Option<usize>, facts: F) -> crate::project::SourceFile<F> {
+            crate::project::SourceFile {
+                path: std::path::PathBuf::new(),
+                rel,
+                rank,
+                demo: false,
+                facts,
+                suppressions: Default::default(),
+                mentions: Default::default(),
+            }
+        }
+        let series = Series::parse(series);
+        let models = "class A(models.Model):
+    _name = 'm.a'
+    name = fields.Char()
+    sequence = fields.Integer()
+    props = fields.Properties(definition='parent_id.definition')
+    tag_ids = fields.Many2many('m.a')
+    line_ids = fields.One2many('m.b', 'a_id')
+    far_ids = fields.One2many('far.model', 'a_id')
+
+class B(models.Model):
+    _name = 'm.b'
+    name = fields.Char()
+    part_ids = fields.One2many('m.c', 'b_id')
+    tag_id = fields.Many2one('m.c')
+
+class C(models.Model):
+    _name = 'm.c'
+    name = fields.Char()
+";
+        let mut modules = vec![
+            crate::project::module("base", "{}"),
+            crate::project::module("m", "{'depends': ['base']}"),
+        ];
+        modules[1]
+            .python
+            .push(file("models/a.py".to_owned(), None, analyze(models, series)));
+        for (rank, (kind, text)) in files.iter().enumerate() {
+            let facts = match *kind {
+                "xml" => crate::xml::analyze(text, series),
+                model => crate::csvdata::analyze_on(text, model, &[], series),
+            };
+            modules[1].data.push(file(format!("{rank}.{kind}"), Some(rank), facts));
+        }
+        let index = Index::build(&modules, series);
+        let diags = check_module(&index, 1, series).into_iter().map(|(_, d)| d);
+        let repeated = diags.filter(|d| matches!(d.code, "OD303" | "OD323"));
+        let said = |d: crate::facts::RawDiag| {
+            let what = d.message.split("overwrites ").nth(1).unwrap_or_default();
+            format!("{} {}", d.code, what.split(';').next().unwrap_or_default())
+        };
+        repeated.map(|d| said(d).trim().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_generated_sequence_replaces_a_named_one_from_17() {
+        let named = r#"<record id="r" model="m.a"><field name="sequence">5</field></record>"#;
+        let first = format!("<odoo>{named}</odoo>");
+        let empty = r#"<odoo auto_sequence="1"><record id="r" model="m.a"/></odoo>"#;
+        let phase = r#"<record id="r" model="m.a"><field name="name">N</field></record>"#;
+        let phases = format!(r#"<odoo auto_sequence="1">{named}{phase}</odoo>"#);
+        for (series, reported) in [("16.0", false), ("17.0", true), ("20.0", true), ("", false)] {
+            let expected = |code: &str| Vec::from_iter(reported.then(|| format!("{code} its 'sequence'")));
+            assert_eq!(repeats(series, &[("xml", &first), ("xml", empty)]), expected("OD323"));
+            assert_eq!(repeats(series, &[("xml", &phases)]), expected("OD303"), "{series}");
+        }
+        let later = format!(r#"<odoo auto_sequence="1">{phase}</odoo>"#);
+        let added = repeats("18.0", &[("xml", &first), ("xml", &later)]);
+        assert!(
+            added.is_empty(),
+            "a record that adds a field reads as an update: {added:?}"
+        );
+        let props = |eval: &str| {
+            let fields = format!(r#"<field name="sequence">5</field><field name="props" eval="{eval}"/>"#);
+            format!(r#"<odoo><record id="r" model="m.a">{fields}</record></odoo>"#)
+        };
+        let merged = props("{'b': 1}").replace(r#"<field name="sequence">5</field>"#, "");
+        let merged = merged.replace("<odoo>", r#"<odoo auto_sequence="1">"#);
+        let files = [("xml", props("{'a': 1}")), ("xml", merged)];
+        assert_eq!(
+            repeats("18.0", &files.each_ref().map(|(k, t)| (*k, t.as_str()))),
+            ["OD323 its 'sequence'"]
+        );
+        let unnumbered = repeats(
+            "18.0",
+            &[("xml", r#"<odoo><record id="r" model="m.a"/></odoo>"#), ("xml", empty)],
+        );
+        assert!(unnumbered.is_empty(), "no sequence to lose: {unnumbered:?}");
+        let unseen = |text: &str| text.replace("m.a", "far.model");
+        let far = repeats("18.0", &[("xml", &unseen(&first)), ("xml", &unseen(empty))]);
+        assert!(
+            far.is_empty(),
+            "a model the scan does not see may have no sequence: {far:?}"
+        );
+    }
+
+    #[test]
+    fn a_data_file_merges_properties_from_18() {
+        let write = |eval: &str| {
+            format!(r#"<odoo><record id="r" model="m.a"><field name="props" eval="{eval}"/></record></odoo>"#)
+        };
+        let both = |series: &str, first: &str, later: &str| {
+            !repeats(series, &[("xml", &write(first)), ("xml", &write(later))]).is_empty()
+        };
+        for (series, replaced) in [("17.0", true), ("18.0", false), ("20.0", false), ("", false)] {
+            assert_eq!(both(series, "{'a': 1}", "{'b': 1}"), replaced, "{series}");
+            assert!(both(series, "{'a': 1}", "{'b': 1, 'a': 2}"), "{series}");
+        }
+        assert!(!both("18.0", "{'a': 1}", "values"));
+        assert!(!both("18.0", "values", "{'a': 1}"));
+        assert!(both("18.0", "{'a': 1}", "False"));
+        assert!(both("18.0", "{'a': 1}", "[]"));
+        let unseen = |series: &str, first: &str, later: &str| {
+            let files = [write(first), write(later)].map(|text| text.replace("m.a", "far.model"));
+            !repeats(series, &[("xml", &files[0]), ("xml", &files[1])]).is_empty()
+        };
+        assert!(!unseen("18.0", "{'a': 1}", "{'b': 1}"), "it may be a Properties field");
+        assert!(unseen("17.0", "{'a': 1}", "{'b': 1}"));
+        assert!(unseen("18.0", "{'a': 1}", "{'a': 2}"));
+        for later in ["[]", "False", "5"] {
+            assert!(unseen("18.0", "{'a': 1}", later), "{later}");
+        }
+    }
+
+    #[test]
+    fn an_eval_that_names_no_row_replaces_an_x2many_only_where_odoo_clears_it() {
+        let both = |series: &str, field: &str, later: &str| {
+            let record = |value: &str| {
+                format!(r#"<odoo><record id="r" model="m.a"><field name="{field}" {value}/></record></odoo>"#)
+            };
+            let first = record(r#"eval="[(6, 0, [1])]""#);
+            !repeats(series, &[("xml", &first), ("xml", &record(later))]).is_empty()
+        };
+        for field in ["line_ids", "tag_ids"] {
+            for series in ["9.0", "12.4", "12.5", "20.0", ""] {
+                assert!(!both(series, field, r#"eval="[]""#), "{series}");
+                for cleared in ["False", "None", "()"] {
+                    let clears = matches!(series, "12.5" | "20.0");
+                    let eval = format!(r#"eval="{cleared}""#);
+                    assert_eq!(both(series, field, &eval), clears, "{series} {cleared}");
+                }
+                for set in [r#"eval="[(5, 0, 0)]""#, r#"eval="rows""#, r#"eval="[]" search="[]""#] {
+                    assert!(both(series, field, set), "{series} {set}");
+                }
+            }
+        }
+        for field in ["name", "unseen", "props"] {
+            assert!(both("18.0", field, r#"eval="[]""#), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_csv_row_replaces_lines_only_when_it_clears_them_or_names_one_again() {
+        let model = "m.a";
+        let said = |series: &str, header: &str, rows: [&str; 2]| {
+            let [first, later] = rows.map(|row| format!("id,{header}\nr,{row}\n"));
+            repeats(series, &[(model, &first), (model, &later)]).join(" ")
+        };
+        for column in [
+            "line_ids/name",
+            "line_ids/id",
+            "line_ids/.id",
+            "line_ids",
+            "far_ids/name",
+        ] {
+            assert_eq!(said("18.0", column, ["x", "y"]), "", "{column}");
+            assert_eq!(said("12.4", column, ["x", ""]), "", "{column}");
+            assert_eq!(said("", column, ["x", ""]), "", "{column}");
+            assert_eq!(
+                said("12.5", column, ["x", ""]),
+                "OD323 the fields both name",
+                "{column}"
+            );
+        }
+        assert_eq!(said("12.4", "tag_ids/id", ["x", ""]), "");
+        assert_eq!(said("12.5", "tag_ids/id", ["x", ""]), "OD323 the fields both name");
+        assert_eq!(said("9.0", "tag_ids/id", ["x", "y"]), "OD323 the fields both name");
+        let emptied = said("18.0", "line_ids/name,line_ids/id,far_ids/name", ["x,,z", ",,w"]);
+        assert_eq!(emptied, "OD323 'line_ids'", "the field once, not its columns");
+        let again = |column: &str| said("18.0", column, ["k,x", "m.k,y"]);
+        assert_eq!(again("line_ids/id,line_ids/name"), "OD323 'line_ids/name'");
+        assert_eq!(again("line_ids/id,line_ids/tag_id/id"), "OD323 'line_ids/tag_id'");
+        assert_eq!(again("line_ids/id,line_ids/part_ids/id"), "", "a line keeps its parts");
+        assert_eq!(
+            again("line_ids/id,line_ids/part_ids/name"),
+            "",
+            "a line keeps its parts"
+        );
+        assert_eq!(again("far_ids/id,far_ids/name"), "OD323 'far_ids/name'");
+        assert_eq!(again("far_ids/id,far_ids/part/id"), "", "the part may be a One2many");
+        let parts = |series: &str, later: &str| {
+            let header = "line_ids/id,line_ids/part_ids/id,line_ids/part_ids/name";
+            said(series, header, ["k,p,P", later])
+        };
+        assert_eq!(parts("18.0", "k,p,Q"), "OD323 'line_ids/part_ids/name'");
+        assert_eq!(parts("18.0", "k,q,Q"), "");
+        assert_eq!(parts("18.0", "k,,"), "OD323 'line_ids/part_ids'");
+        assert_eq!(parts("18.0", "k,,\n,,q,Q"), "", "a row below fills the parts");
+        assert_eq!(parts("12.4", "k,,"), "");
+        assert_eq!(parts("", "k,,"), "");
+        assert_eq!(parts("18.0", "l,,"), "");
+    }
+
+    #[test]
+    fn a_csv_file_that_creates_an_id_twice_is_reported_whatever_it_writes() {
+        let file = "id,line_ids/name\nr,x\nr,y\n";
+        for (series, findings) in [("11.4", 0), ("11.5", 1), ("18.0", 1), ("", 0)] {
+            assert_eq!(repeats(series, &[("m.a", file)]).len(), findings, "{series}");
+        }
+        let record = r#"<odoo><record id="r" model="m.a"/></odoo>"#;
+        assert!(repeats("18.0", &[("xml", record), ("m.a", file)]).is_empty());
+        assert_eq!(repeats("18.0", &[("m.a", file), ("xml", record)]).len(), 1);
+        assert!(repeats("18.0", &[("m.a", "id,line_ids/name\nn.r,x\nn.r,y\n")]).is_empty());
+        assert!(repeats("18.0", &[("m.a", "id\nr\nr\n")]).is_empty());
+    }
+
+    #[test]
+    fn a_file_does_not_repeat_its_own_lines_across_files() {
+        let rows = ["r,k,x\n", "r,j,z\nr,j,q\n"].map(|rows| format!("id,line_ids/id,line_ids/name\n{rows}"));
+        let found = repeats("18.0", &[("m.a", &rows[0]), ("m.a", &rows[1])]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("OD303"), "{found:?}");
+    }
+
+    #[test]
+    fn a_csv_column_of_an_unseen_field_replaces_what_a_one2many_could_not_hold() {
+        let said = |header: &str| {
+            let rows = ["x,z", "y,w"].map(|row| format!("id,{header}\nr,{row}\n"));
+            repeats("18.0", &[("far.model", &rows[0]), ("far.model", &rows[1])]).join(" ")
+        };
+        assert_eq!(said("a,b"), "OD323 the fields both name");
+        assert_eq!(said("a,b/id"), "OD323 'a'");
+        assert_eq!(said("a/c,b/id"), "");
+        assert_eq!(said("a/c,props.owner/id"), "OD323 'props.owner'");
+    }
+
     #[test]
     fn a_selection_add_follows_base_in_a_module_with_empty_depends() {
         // In 18.0 `aaa` does not reach `base`, yet Odoo loads `base` alone first, so the field has
@@ -10051,9 +10506,9 @@ mod tests {
         };
         assert_eq!(fixed(&heir("from .a import A", "A")), [true]);
         assert_eq!(fixed(&heir("from odoo.addons.m1.models import a", "a.A")), [true]);
-        assert_eq!(fixed(&heir("from .a import Plain", "Plain")), []);
-        assert_eq!(fixed(&heir("from .a import Named", "Named")), []);
-        assert_eq!(fixed(&heir("from odoo.addons.other.models.a import A", "A")), []);
+        assert!(fixed(&heir("from .a import Plain", "Plain")).is_empty());
+        assert!(fixed(&heir("from .a import Named", "Named")).is_empty());
+        assert!(fixed(&heir("from odoo.addons.other.models.a import A", "A")).is_empty());
     }
 
     #[test]

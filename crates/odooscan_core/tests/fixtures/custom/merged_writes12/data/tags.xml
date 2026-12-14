@@ -1,0 +1,10 @@
+<odoo>
+    <record id="tag_red" model="mw12.tag">
+        <field name="name">Red</field>
+    </record>
+    <record id="box_false_rows" model="mw12.box">
+        <field name="name">False rows</field>
+        <field name="tag_ids" eval="[(6, 0, [ref('tag_red')])]"/>
+        <field name="line_ids" eval="[(0, 0, {'name': 'One'})]"/>
+    </record>
+</odoo>

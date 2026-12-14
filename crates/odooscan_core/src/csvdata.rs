@@ -2,11 +2,12 @@ use ruff_text_size::TextSize;
 
 use crate::domain;
 use crate::facts::{
-    AccessRow, ActionValue, DataFacts, DefaultFact, FieldWrite, Flag, Many2oneValue, NestedColumn, Perms, Pos, RawDiag,
-    RecordFact, RecordWrite, RuleFact, RuleGroups, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    AccessRow, ActionValue, CsvCell, DataFacts, DefaultFact, FieldWrite, Flag, Many2oneValue, NestedColumn, Perms, Pos,
+    RawDiag, RecordFact, RecordWrite, RowsClear, RuleFact, RuleGroups, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
 use crate::grants::PUBLIC_GROUPS;
 use crate::python::Locator;
+use crate::record_eval;
 use crate::series::Series;
 use crate::xml::{PERM_FIELDS, empty_json, literal, operation_perms, rule_domain_field};
 
@@ -146,6 +147,7 @@ pub fn analyze_on(text: &str, model: &str, strict: &[LineBreaks], database: Opti
         col: 1,
     };
     let mut filled = vec![false; header.len()];
+    let mut opened = None;
     for row in reader.records() {
         let Ok(row) = row else { continue };
         let pos = at(row.position().map_or(1, |p| p.line()));
@@ -153,7 +155,7 @@ pub fn analyze_on(text: &str, model: &str, strict: &[LineBreaks], database: Opti
             *filled |= !cell.is_empty();
         }
         row_ids(&mut facts, &row, &columns, model, pos, database);
-        row_write(&mut facts, &row, &columns, model, pos);
+        row_write(&mut facts, &row, &columns, model, pos, &mut opened);
         access_row(&mut facts, &row, &columns, model, pos);
         rule_row(&mut facts, &row, &columns, model, pos);
         if model == "ir.ui.view" {
@@ -334,8 +336,16 @@ fn continues(row: &csv::StringRecord, columns: &[(&str, bool)]) -> bool {
 
 /// What a row writes to the fields of its record. A database id or a nested `a/b` column replaces
 /// the field with what only a run tells, and an empty cell clears it. A row that continues the record
-/// above creates none, and gives it only the ids it names.
-fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, bool)], model: &str, pos: Pos) {
+/// above creates none: its write holds only the ids it names. It also marks the fields it fills,
+/// and the lines it names, on the write that opened the record, at `opened` in the writes.
+fn row_write(
+    facts: &mut DataFacts,
+    row: &csv::StringRecord,
+    columns: &[(&str, bool)],
+    model: &str,
+    pos: Pos,
+    opened: &mut Option<usize>,
+) {
     let continues = continues(row, columns);
     let mut fields = vec![];
     for (i, (column, is_ref)) in columns.iter().enumerate().filter(|(_, (c, _))| *c != "id") {
@@ -356,13 +366,23 @@ fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, b
             name: name.unwrap_or(column).to_owned(),
             value,
             incremental: false,
+            properties: (!is_ref && name.is_none())
+                .then(|| record_eval::json_properties(cell))
+                .flatten(),
+            clears_rows: RowsClear::Maybe,
+            cell: Some(csv_cell(column, *is_ref, cell)),
         });
     }
     if continues {
+        if let Some(above) = opened.and_then(|i| facts.writes.get_mut(i)) {
+            join_cells(&mut above.fields, &mut fields);
+        }
         fields.retain(|f| matches!(f.value, WrittenValue::Ids(_)));
         if fields.is_empty() {
             return;
         }
+    } else {
+        *opened = Some(facts.writes.len());
     }
     facts.writes.push(RecordWrite {
         id: row_id(row, columns),
@@ -373,8 +393,32 @@ fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, b
         csv: true,
         context_defaults: vec![],
         other_env: false,
+        auto_sequence: false,
         no_create: continues,
     });
+}
+
+/// What one row gives a column, `is_ref` when the header ended with the `id` that `column` lacks.
+fn csv_cell(column: &str, is_ref: bool, cell: &str) -> CsvCell {
+    let mut path = column_path(column);
+    let by_database_id = path.len() > 1 && path.pop_if(|step| REFERENCES.contains(&step.as_str())).is_some();
+    let by_id = is_ref || by_database_id;
+    let filled = !cell.is_empty();
+    CsvCell {
+        path,
+        by_id,
+        filled,
+        ids: Vec::from_iter((by_id && filled).then(|| cell.to_owned())),
+    }
+}
+
+/// Adds the cells of a row to those of the row it continues, column by column.
+fn join_cells(above: &mut [FieldWrite], row: &mut [FieldWrite]) {
+    let cells = above.iter_mut().filter_map(|f| f.cell.as_mut());
+    for (cell, more) in cells.zip(row.iter_mut().filter_map(|f| f.cell.as_mut())) {
+        cell.filled |= more.filled;
+        cell.ids.append(&mut more.ids);
+    }
 }
 
 /// The ids of a `:id` cell.
@@ -981,6 +1025,26 @@ mod tests {
         };
         assert_eq!(creates("id,a/id,a/b"), [true, false]);
         assert_eq!(creates("id,a/id,b"), [true, true]);
+    }
+
+    #[test]
+    fn a_column_holds_what_every_row_of_its_record_gives_it() {
+        let cells = |text: &str| -> Vec<String> {
+            let writes = analyze(text, "m", &[]).writes;
+            let opened = writes.iter().filter(|w| !w.no_create).flat_map(|w| &w.fields);
+            let shown = |f: &FieldWrite| {
+                let cell = f.cell.as_ref().expect("a CSV column");
+                let filled = if cell.filled { "+" } else { "-" };
+                format!("{}{filled}{}", cell.path.join("/"), cell.ids.join(","))
+            };
+            opened.map(shown).collect()
+        };
+        assert_eq!(cells("id,a/b,c\nr,,\n,x,\n"), ["a/b+", "c-"]);
+        assert_eq!(
+            cells("id,a/id,a/b\nr,k,x\n,l,\ns,,\n,m,\n"),
+            ["a+k,l", "a/b+", "a+m", "a/b-"]
+        );
+        assert_eq!(cells("id,a/.id,a/b/id,c.id\nr,7,k,8\n"), ["a+7", "a/b+k", "c+8"]);
     }
 
     #[test]

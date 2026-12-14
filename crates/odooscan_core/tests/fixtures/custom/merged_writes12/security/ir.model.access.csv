@@ -1,0 +1,4 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_mw12_tag,mw12.tag,model_mw12_tag,base.group_user,1,0,0,0
+access_mw12_box,mw12.box,model_mw12_box,base.group_user,1,0,0,0
+access_mw12_line,mw12.line,model_mw12_line,base.group_user,1,0,0,0

@@ -181,7 +181,7 @@ scripts add to a registry.
 | [OD320](OD320.md) | `unknown-server-code-method` | The code of a server action or a cron calls a method its model does not have. |
 | [OD321](OD321.md) | `wrong-model-reference` | A data record gives a relational field a record of another model. |
 | [OD322](OD322.md) | `unknown-selection-value` | A data record gives a Selection field a value it does not list. |
-| [OD323](OD323.md) | `duplicate-xmlid-across-files` | A data file defines an XML id another file of the module already defines, with another model, or overwriting the fields both name. |
+| [OD323](OD323.md) | `duplicate-xmlid-across-files` | A data file defines an XML id another file of the module already defines, with another model, or overwriting what it gives the record. |
 | [OD324](OD324.md) | `missing-required-field` | A data record is created without a required field that has no default. |
 | [OD325](OD325.md) | `t-esc-removed` | The server no longer renders t-esc in a QWeb view; use t-out. |
 | [OD326](OD326.md) | `kanban-box-renamed-card` | The kanban-box template of a kanban view is renamed card. |

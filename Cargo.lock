@@ -710,6 +710,7 @@ dependencies = [
  "ruff_text_size",
  "rustc-hash",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -19,6 +19,7 @@ rayon.workspace = true
 roxmltree.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 regex.workspace = true
 ruff_python_ast.workspace = true
 ruff_python_parser.workspace = true

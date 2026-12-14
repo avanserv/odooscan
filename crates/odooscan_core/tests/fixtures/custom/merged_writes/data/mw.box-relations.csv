@@ -1,0 +1,3 @@
+id,name,shelf_id/id,tag_ids/id
+box_moved,Moved,shelf_main,
+box_relabelled,Relabelled,,tag_red

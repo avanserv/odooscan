@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use ruff_python_ast::helpers::Truthiness;
 use ruff_python_ast::{self as ast, Expr};
 use ruff_python_parser::parse_expression;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::facts::{RowsClear, Spanned, WrittenValue};
 
@@ -235,6 +237,47 @@ fn is_keyword_dict(call: &ast::ExprCall) -> bool {
 
 fn keyword_pair(keyword: &ast::Keyword) -> Option<(&str, &Expr)> {
     Some((keyword.arg.as_ref()?.as_str(), &keyword.value))
+}
+
+/// The properties a value gives a `Properties` field: the keys of a dict, or the `name` of each
+/// dict of a list. A false value gives none, and only a run tells what any other value does.
+pub fn properties(value: &str) -> Option<Vec<String>> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Some(vec![]);
+    }
+    let parsed = parse_expression(text).ok()?;
+    match parsed.expr() {
+        expr if falsy(expr) => Some(vec![]),
+        Expr::StringLiteral(s) => json_properties(s.value.to_str()),
+        Expr::List(list) => {
+            let name = |item: &Expr| string(row_value(&row_values(item)?, "name")?);
+            list.elts.iter().map(name).collect()
+        }
+        expr => Some(row_values(expr)?.into_iter().map(|(key, _)| key.to_owned()).collect()),
+    }
+}
+
+/// What `properties` tells of a text that is JSON. Any text of a data file may come here, and
+/// `IgnoredAny` skips a value without recursion, however deep it nests.
+pub fn json_properties(text: &str) -> Option<Vec<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(vec![]);
+    }
+    if text.starts_with('{') {
+        let dict: BTreeMap<String, IgnoredAny> = serde_json::from_str(text).ok()?;
+        return Some(dict.into_keys().collect());
+    }
+    // `Property` alone also reads a list, its fields in order.
+    let _: Vec<BTreeMap<String, IgnoredAny>> = serde_json::from_str(text).ok()?;
+    let list: Vec<Property> = serde_json::from_str(text).ok()?;
+    Some(list.into_iter().map(|property| property.name).collect())
+}
+
+#[derive(Deserialize)]
+struct Property {
+    name: String,
 }
 
 /// Whether an `eval` is a list of x2many commands that all keep the other rows of the field.
@@ -535,6 +578,68 @@ mod tests {
         ] {
             assert!(incremental(eval), "{eval}");
         }
+    }
+
+    #[test]
+    fn a_dict_or_a_list_of_named_dicts_gives_its_properties() {
+        let names = |value: &str| properties(value).map(|names| names.join(" "));
+        for value in [
+            "{'a': 1, 'b': ref('x')}",
+            " dict(a=1, b=2)",
+            "[{'name': 'a', 'value': 1}, {'name': 'b'}]",
+            r#"'{"a": true, "b": null}'"#,
+        ] {
+            assert_eq!(names(value).as_deref(), Some("a b"), "{value}");
+        }
+        for value in ["", " ", "False", "None", "{}", "[]", "''"] {
+            assert_eq!(names(value).as_deref(), Some(""), "{value}");
+        }
+        for value in [
+            "values",
+            "{**values, 'a': 1}",
+            "{key: 1}",
+            "[{'type': 'char'}]",
+            "[{'name': key}]",
+            "[(4, 1)]",
+            "{'a':",
+        ] {
+            assert_eq!(names(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn only_a_text_that_may_be_json_gives_properties() {
+        assert_eq!(json_properties("\n  {\"a\": false}"), Some(vec!["a".to_owned()]));
+        assert_eq!(json_properties(" "), Some(vec![]));
+        assert_eq!(json_properties("dict(a=1)"), None);
+        assert_eq!(json_properties("False"), None);
+        assert_eq!(json_properties("{'a': 1}"), None, "Python, as a context is");
+        assert_eq!(json_properties(r#"[{"name": "a"}]"#), Some(vec!["a".to_owned()]));
+        assert_eq!(json_properties(r#"[["a"]]"#), None);
+        let value = r#"{"a": [{"b": "-- \"[("}], "c": -1.5e-3, "d": null}"#;
+        assert_eq!(
+            json_properties(value).map(|names| names.join(" ")).as_deref(),
+            Some("a c d")
+        );
+    }
+
+    #[test]
+    fn a_text_of_any_depth_is_read_or_left_without_recursion() {
+        let read = |opening: &str, step: &str, times: usize, closing: &str| {
+            json_properties(&format!("{opening}{}{closing}", step.repeat(times)))
+        };
+        assert_eq!(read("{\"a\n", "[", 1236, "\n\"}"), None, "a raw newline in a string");
+        assert_eq!(read(r#"{"a":"""e"e""""#, "[", 200_000, r#""}"#), None, "triple quotes");
+        assert_eq!(read(r#"{"a":"#, "e-", 32_491, "1}"), None, "signs after a bare e");
+        for opening in ["", r#"{"a":"#, r#"[{"name": "a", "b": "#] {
+            for step in ["[", r#"{"a":"#, "-", "not "] {
+                assert_eq!(read(opening, step, 200_000, ""), None, "{opening}{step}");
+            }
+        }
+        let deep = format!("{}{}", "[".repeat(200_000), "]".repeat(200_000));
+        let a = Some(vec!["a".to_owned()]);
+        assert_eq!(json_properties(&format!(r#"{{"a": {deep}}}"#)), a);
+        assert_eq!(json_properties(&format!(r#"[{{"b": {deep}, "name": "a"}}]"#)), a);
     }
 
     #[test]

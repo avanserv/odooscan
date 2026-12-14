@@ -1,0 +1,95 @@
+<odoo>
+    <record id="shelf_main" model="mw.shelf">
+        <field name="name">Main</field>
+        <field name="box_definition" eval="[
+            {'name': 'tint', 'string': 'Tint', 'type': 'char'},
+            {'name': 'bulk', 'string': 'Bulk', 'type': 'integer'},
+        ]"/>
+    </record>
+    <record id="shelf_redefined" model="mw.shelf">
+        <field name="name">Redefined</field>
+        <field name="box_definition" eval="[
+            {'name': 'tint', 'string': 'Tint', 'type': 'char'},
+            {'name': 'bulk', 'string': 'Bulk', 'type': 'integer'},
+        ]"/>
+    </record>
+    <record id="shelf_numbered" model="mw.shelf">
+        <field name="name">Numbered</field>
+        <field name="sequence">5</field>
+    </record>
+    <record id="shelf_plain_root" model="mw.shelf">
+        <field name="name">Plain root</field>
+        <field name="sequence">5</field>
+    </record>
+    <record id="tag_red" model="mw.tag">
+        <field name="name">Red</field>
+    </record>
+    <record id="tag_blue" model="mw.tag">
+        <field name="name">Blue</field>
+    </record>
+    <record id="line_loose" model="mw.line">
+        <field name="name">Loose</field>
+    </record>
+    <record id="line_spare" model="mw.line">
+        <field name="name">Spare</field>
+    </record>
+    <record id="part_bolt" model="mw.part">
+        <field name="name">Bolt</field>
+    </record>
+    <record id="part_nut" model="mw.part">
+        <field name="name">Nut</field>
+    </record>
+    <record id="box_other_property" model="mw.box">
+        <field name="name">Other property</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+    <record id="box_other_in_json" model="mw.box">
+        <field name="name">Other in JSON</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+    <record id="box_other_in_list" model="mw.box">
+        <field name="name">Other in a list</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+    <record id="box_other_in_csv" model="mw.box">
+        <field name="name">Other in CSV</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+    <record id="box_same_property" model="mw.box">
+        <field name="name">Same property</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+    <record id="box_renamed_too" model="mw.box">
+        <field name="name">Renamed too</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+    <record id="part_screw" model="mw.part">
+        <field name="name">Screw</field>
+    </record>
+    <record id="part_washer" model="mw.part">
+        <field name="name">Washer</field>
+    </record>
+    <record id="box_no_command" model="mw.box">
+        <field name="name">No command</field>
+        <field name="tag_ids" eval="[(6, 0, [ref('tag_red')])]"/>
+        <field name="line_ids" eval="[(0, 0, {'name': 'One'})]"/>
+    </record>
+    <record id="box_no_command_renamed" model="mw.box">
+        <field name="name">No command</field>
+        <field name="tag_ids" eval="[(6, 0, [ref('tag_red')])]"/>
+    </record>
+    <record id="box_cleared" model="mw.box">
+        <field name="name">Cleared</field>
+        <field name="tag_ids" eval="[(6, 0, [ref('tag_red')])]"/>
+    </record>
+    <record id="box_unshelved" model="mw.box">
+        <field name="name">Unshelved</field>
+        <field name="shelf_id" ref="shelf_main"/>
+    </record>
+</odoo>

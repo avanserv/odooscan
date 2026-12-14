@@ -1370,6 +1370,27 @@ pub struct FieldWrite {
     /// It adds to what the field holds rather than replacing it: x2many commands that keep the
     /// other rows, or records nested in the field.
     pub incremental: bool,
+    /// The CSV column the value comes from.
+    pub cell: Option<CsvCell>,
+    /// The properties the value sets if the field is a `Properties` one: none for a false value.
+    /// None when it does not read as a value of such a field.
+    pub properties: Option<Vec<String>>,
+    /// Whether the `eval` of an XML field clears an x2many, `Maybe` when the value is no `eval`.
+    pub clears_rows: RowsClear,
+}
+
+/// A CSV column, with what the rows of one record give it: the row that opens the record and those
+/// that continue it.
+#[derive(Debug)]
+pub struct CsvCell {
+    /// The field each step of the column names, without a last `id` or `.id`.
+    pub path: Vec<String>,
+    /// The column ends with that `id` or `.id`.
+    pub by_id: bool,
+    /// A cell holds a value.
+    pub filled: bool,
+    /// The records the cells name, when `by_id`.
+    pub ids: Vec<String>,
 }
 
 /// The record whose `<field>` encloses another, or writes it by an x2many command.
@@ -1397,6 +1418,8 @@ pub struct RecordWrite {
     /// A `uid` or a `context` of the same elements may make it load as another user or for another
     /// company than the superuser and its own.
     pub other_env: bool,
+    /// The root it sits in sets `auto_sequence`.
+    pub auto_sequence: bool,
     /// `forcecreate` is false, so the author expects the record to exist, or a CSV row continues the
     /// record above it.
     pub no_create: bool,
@@ -1539,7 +1562,7 @@ pub struct ActionFact {
     pub clears_rows: RowsClear,
 }
 
-/// Whether a write of `view_ids` drops every row the action holds before it.
+/// Whether a write of an x2many, such as the `view_ids` of an action, drops every row before it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowsClear {
     /// It keeps them on every series.

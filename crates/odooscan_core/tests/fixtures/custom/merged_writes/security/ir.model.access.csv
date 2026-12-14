@@ -1,0 +1,6 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_mw_shelf,mw.shelf,model_mw_shelf,base.group_user,1,0,0,0
+access_mw_tag,mw.tag,model_mw_tag,base.group_user,1,0,0,0
+access_mw_box,mw.box,model_mw_box,base.group_user,1,0,0,0
+access_mw_line,mw.line,model_mw_line,base.group_user,1,0,0,0
+access_mw_part,mw.part,model_mw_part,base.group_user,1,0,0,0

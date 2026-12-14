@@ -1,0 +1,3 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_mw17_shelf,mw17.shelf,model_mw17_shelf,base.group_user,1,0,0,0
+access_mw17_box,mw17.box,model_mw17_box,base.group_user,1,0,0,0
