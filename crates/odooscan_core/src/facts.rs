@@ -1089,6 +1089,10 @@ pub struct XmlDef {
     pub nested: bool,
     /// A `<record>` or `<template>` whose `forcecreate` is false. No other tag reads the attribute.
     pub no_create: bool,
+    /// The fields a tag that stands for a record writes from what it spells out, short of those it
+    /// writes by default and of the groups it links. Empty for a `<record>` and a CSV row, whose
+    /// fields `RecordWrite` holds.
+    pub spelled: Vec<String>,
 }
 
 #[derive(Debug)]

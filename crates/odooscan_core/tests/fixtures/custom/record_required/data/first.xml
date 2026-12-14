@@ -113,4 +113,11 @@
     <record id="note_then_declared_template" model="rr.note">
         <field name="name">First</field>
     </record>
+    <template id="template_rewritten" name="First">
+        <div>first</div>
+    </template>
+    <asset id="asset_rewritten" name="First">
+        <bundle>web.assets_backend</bundle>
+        <path>record_required/static/src/first.js</path>
+    </asset>
 </odoo>

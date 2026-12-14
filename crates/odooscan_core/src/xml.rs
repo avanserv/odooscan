@@ -195,6 +195,162 @@ fn defined_id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
         .or_else(|| node.attribute("t-name").filter(|_| node.has_tag_name("template")))
 }
 
+/// The fields Odoo writes from what a tag other than `<record>` spells out (18.0
+/// `odoo/tools/convert.py:266-325`, `:456-570`, 20.0 `:296-354`, `:491-608`, and up to 16.0 the
+/// `<report>` and `<act_window>` that `18446f23f11e` removes). The groups of these two and of a
+/// `<menuitem>` are left out: the tag adds them to those the record has. The names of every series
+/// stand together: where Odoo does not read an attribute, its schema refuses it or the model lacks
+/// the field, so no record writes that field.
+fn spelled_fields(node: Node) -> Vec<String> {
+    let fields = match node.tag_name().name() {
+        "menuitem" => menu_fields(node),
+        "report" => set_fields(node, REPORT_ATTRS),
+        "act_window" => window_fields(node),
+        "template" => template_fields(node),
+        "asset" => asset_fields(node),
+        _ => vec![],
+    };
+    fields.into_iter().map(str::to_owned).collect()
+}
+
+/// Each attribute of a `<menuitem>` Odoo writes when it is set, with its field.
+const MENU_ATTRS: &[(&str, &str)] = &[
+    ("name", "name"),
+    ("action", "action"),
+    ("sequence", "sequence"),
+    ("active", "active"),
+    ("load_xmlid", "load_xmlid"),
+];
+
+/// Each attribute of a `<report>` Odoo writes when it is set, with its field.
+const REPORT_ATTRS: &[(&str, &str)] = &[
+    ("string", "name"),
+    ("model", "model"),
+    ("name", "report_name"),
+    ("file", "report_file"),
+    ("file", "report_rml"),
+    ("rml", "report_rml"),
+    ("xml", "report_xml"),
+    ("xsl", "report_xsl"),
+    ("sxw", "report_sxw_content"),
+    ("report_type", "report_type"),
+    ("print_report_name", "print_report_name"),
+    ("paperformat", "paperformat_id"),
+    ("multi", "multi"),
+    ("usage", "usage"),
+    ("auto", "auto"),
+    ("header", "header"),
+    ("parser", "parser"),
+    ("attachment", "attachment"),
+    ("attachment_use", "attachment_use"),
+];
+
+/// Each attribute of an `<act_window>` Odoo writes when it is set, with its field.
+const WINDOW_ATTRS: &[(&str, &str)] = &[
+    ("name", "name"),
+    ("res_model", "res_model"),
+    ("src_model", "src_model"),
+    ("src_model", "binding_model_id"),
+    ("binding_model", "binding_model_id"),
+    ("view_id", "view_id"),
+    ("view_mode", "view_mode"),
+    ("view_type", "view_type"),
+    ("domain", "domain"),
+    ("context", "context"),
+    ("target", "target"),
+    ("usage", "usage"),
+    ("limit", "limit"),
+    ("multi", "multi"),
+    ("auto_refresh", "auto_refresh"),
+];
+
+/// Each attribute of a `<template>` Odoo writes even when it is empty, as `inherit_id=""` for no
+/// parent, with the field it is named after.
+const TEMPLATE_ATTRS: [&str; 7] = [
+    "name",
+    "key",
+    "priority",
+    "inherit_id",
+    "website_id",
+    "track",
+    "technical_usage",
+];
+
+/// The fields of `attrs` whose attribute `node` sets.
+fn set_fields(node: Node, attrs: &[(&str, &'static str)]) -> Vec<&'static str> {
+    let set = attrs.iter().filter(|(attr, _)| filled(node, attr));
+    set.map(|(_, field)| *field).collect()
+}
+
+/// Whether Odoo writes the boolean `attr` of a `<template>` or an `<asset>`.
+fn spells_boolean(node: Node, attr: &str) -> bool {
+    matches!(node.attribute(attr), Some("True" | "False"))
+}
+
+fn menu_fields(node: Node) -> Vec<&'static str> {
+    let mut fields = set_fields(node, MENU_ATTRS);
+    let inside = node.parent_element().is_some_and(|p| p.has_tag_name("menuitem"));
+    if inside || filled(node, "parent") {
+        fields.push("parent_id");
+    } else {
+        fields.extend(set_fields(node, &[("web_icon", "web_icon")]));
+    }
+    fields
+}
+
+fn window_fields(node: Node) -> Vec<&'static str> {
+    let mut fields = set_fields(node, WINDOW_ATTRS);
+    if filled(node, "src_model") {
+        fields.extend(set_fields(node, &[("key2", "binding_type")]));
+    }
+    if filled(node, "binding_model") {
+        fields.extend(set_fields(node, &[("binding_type", "binding_type")]));
+        fields.extend(node.attribute("binding_views").map(|_| "binding_view_types"));
+    }
+    fields
+}
+
+fn template_fields(node: Node) -> Vec<&'static str> {
+    let mut fields = Vec::from_iter(TEMPLATE_ATTRS.into_iter().filter(|attr| node.has_attribute(*attr)));
+    let booleans = ["active", "customize_show"].into_iter();
+    fields.extend(booleans.filter(|attr| spells_boolean(node, attr)));
+    let flags = [("primary", "mode"), ("page", "page")].into_iter();
+    let raised = flags.filter(|(attr, _)| node.attribute(*attr) == Some("True"));
+    fields.extend(raised.map(|(_, field)| field));
+    fields.extend(set_fields(node, &[("groups", "groups_id"), ("groups", "group_ids")]));
+    if spells_arch(node) {
+        fields.push("arch");
+    }
+    fields
+}
+
+/// Whether a `<template>` gives its arch more than the root Odoo makes of the tag: content, or a
+/// directive that root keeps.
+fn spells_arch(node: Node) -> bool {
+    let text = |n: Node| n.is_text() && n.text().is_some_and(|t| !t.trim().is_empty());
+    let directive = |a: Attribute| a.name().starts_with("t-") && a.name() != "t-name";
+    node.children().any(|n| n.is_element() || text(n)) || !lends_children(node) && node.attributes().any(directive)
+}
+
+fn asset_fields<'a>(node: Node<'a, '_>) -> Vec<&'a str> {
+    let mut fields = Vec::from_iter(node.attribute("name").map(|_| "name"));
+    if spells_boolean(node, "active") {
+        fields.push("active");
+    }
+    for child in node.children() {
+        match child.tag_name().name() {
+            "bundle" => {
+                fields.push("bundle");
+                fields.extend(child.attribute("directive").map(|_| "directive"));
+            }
+            "path" => fields.push("path"),
+            "field" => fields.extend(child.attribute("name")),
+            _ => {}
+        }
+    }
+    fields
+}
+
 struct Walker<'a> {
     lines: &'a Lines,
     series: Option<Series>,
@@ -224,6 +380,7 @@ impl Walker<'_> {
                 assigned: false,
                 nested: false,
                 no_create: matches!(tag, "record" | "template") && no_create(node),
+                spelled: spelled_fields(node),
             });
         }
     }
@@ -279,6 +436,7 @@ impl Walker<'_> {
                     assigned: true,
                     nested: false,
                     no_create: false,
+                    spelled: vec![],
                 });
             }
         }
@@ -3320,6 +3478,74 @@ mod tests {
             ("r", "x", false),
         ];
         assert_eq!(found, expected.map(|(i, m, t)| (i.to_owned(), m.to_owned(), t)));
+    }
+
+    #[test]
+    fn reads_the_fields_a_tag_spells_out() {
+        let spelled = |tags: &str| {
+            let facts = analyze(&format!("<odoo>{tags}</odoo>"));
+            facts.defs.last().unwrap().spelled.join(" ")
+        };
+        let cases = [
+            (r#"<menuitem id="a"/>"#, ""),
+            (
+                r#"<menuitem id="a" name="A" action="b" sequence="1" active="0" groups="g"/>"#,
+                "name action sequence active",
+            ),
+            (
+                r#"<menuitem id="a" name="" action="" parent="" web_icon="i"/>"#,
+                "web_icon",
+            ),
+            (r#"<menuitem id="a" parent="b" web_icon="i"/>"#, "parent_id"),
+            (
+                r#"<menuitem id="b"><menuitem id="a" web_icon="i"/></menuitem>"#,
+                "parent_id",
+            ),
+            (
+                r#"<report id="a" string="A" model="m" name="t" groups="g" menu="False" multi=""/>"#,
+                "name model report_name",
+            ),
+            (
+                r#"<report id="a" file="f" paperformat="p" usage="u" attachment="b" multi="True"/>"#,
+                "report_file report_rml paperformat_id multi usage attachment",
+            ),
+            (
+                r#"<act_window id="a" name="A" res_model="m" view_mode="form" limit="" groups="g"/>"#,
+                "name res_model view_mode",
+            ),
+            (
+                r#"<act_window id="a" binding_model="m" binding_type="report" binding_views=""/>"#,
+                "binding_model_id binding_type binding_view_types",
+            ),
+            (r#"<act_window id="a" binding_type="report" binding_views="form"/>"#, ""),
+            (
+                r#"<act_window id="a" src_model="m" key2="client_print_multi"/>"#,
+                "src_model binding_model_id binding_type",
+            ),
+            (r#"<template id="a"> <!-- empty --> </template>"#, ""),
+            (r#"<template id="a" t-call="b"/>"#, "arch"),
+            (r#"<template id="a" t-call="b" inherit_id="c"/>"#, "inherit_id"),
+            (r#"<template id="a">text</template>"#, "arch"),
+            (
+                r#"<template id="a" name="" inherit_id="" key="k" priority="1" track="1"><p/></template>"#,
+                "name key priority inherit_id track arch",
+            ),
+            (
+                r#"<template id="a" active="False" customize_show="1" primary="True" groups="g"/>"#,
+                "active mode groups_id group_ids",
+            ),
+            (r#"<template id="a" active="0" primary="False" groups=""/>"#, ""),
+            (
+                r#"<asset id="a" name="A" active="True"><bundle directive="after">b</bundle><path>p</path>
+                <field name="sequence">1</field></asset>"#,
+                "name active bundle directive path sequence",
+            ),
+            (r#"<asset id="a" active="1"><bundle>b</bundle></asset>"#, "bundle"),
+            (r#"<record id="a" model="m"><field name="name">A</field></record>"#, ""),
+        ];
+        for (tags, fields) in cases {
+            assert_eq!(spelled(tags), fields, "{tags}");
+        }
     }
 
     fn calls(arch: &str) -> Vec<(String, u32, u32)> {

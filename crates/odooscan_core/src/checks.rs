@@ -215,6 +215,10 @@ const CSV_BATCH: Series = Series { major: 11, minor: 5 };
 /// a `render_html` replaces the template.
 const REPORT_MODEL: Series = Series { major: 11, minor: 0 };
 
+/// The first series whose loader makes a `<template>` of a `theme_` module a `theme.ir.ui.view`
+/// (`c0968e68eda5`, 18.0 `odoo/tools/convert.py:470-473`, 20.0 `:506-509`).
+const THEME_VIEWS: Series = Series { major: 11, minor: 5 };
+
 /// The first series that asserts a `model_field` as it sets the field up (`37d701c153fe`, in no saas
 /// branch). Before, only a run reads it.
 const MODEL_FIELD_ASSERTED: Series = Series { major: 20, minor: 0 };
@@ -2061,13 +2065,13 @@ fn ids_repeated_in_a_file<'m>(on: &Repeats<'_, 'm>, out: &mut Out<'m>) {
     let module = on.module;
     let first_def = first_defs(module);
     for file in &module.data {
-        let mut in_file: FxHashMap<&str, Seen<'m>> = FxHashMap::default();
-        for (def, later) in id_defs(module, file) {
-            let earlier = in_file.entry(&def.id).or_default();
-            let exists = || {
-                let first = first_def.get(&full_id(&module.name, &def.id));
-                !own_id(module, &def.id) || first.is_some_and(|(rank, _)| file.rank.is_none_or(|r| *rank < r))
-            };
+        let mut in_file: FxHashMap<String, Seen<'m>> = FxHashMap::default();
+        for (def, later) in id_defs(on, file) {
+            let id = full_id(&module.name, &def.id);
+            let first = first_def.get(&id);
+            let earlier = in_file.entry(id).or_default();
+            let exists =
+                || !own_id(module, &def.id) || first.is_some_and(|(rank, _)| file.rank.is_none_or(|r| *rank < r));
             let rewritten = on.rewrites_in_a_file(earlier, &later) || on.creates_again(earlier, &later) && !exists();
             if rewritten || on.renumbers(earlier, &later) {
                 let mut message = format!("XML id '{}' is already defined earlier in this file", def.id);
@@ -2086,8 +2090,12 @@ struct IdDef<'m> {
     rel: &'m str,
     /// None when only a run tells it.
     model: Option<&'m str>,
+    /// The other model a `<template>` of a theme may have, in a module of an unknown series.
+    or_model: Option<&'m str>,
     /// None for a tag such as `<template>` or `<menuitem>`.
     write: Option<&'m RecordWrite>,
+    /// As `XmlDef::spelled`.
+    spelled: &'m [String],
     no_create: bool,
 }
 
@@ -2107,6 +2115,7 @@ struct Seen<'m> {
 impl<'m> Seen<'m> {
     fn add(&mut self, def: IdDef<'m>, module: &Module) {
         self.tag |= def.write.is_none();
+        self.fields.extend(def.spelled.iter().map(String::as_str));
         for (write, field) in def.write.iter().flat_map(|w| w.fields.iter().map(move |f| (w, f))) {
             self.fields.insert(&field.name);
             let properties = field.properties.iter().flatten();
@@ -2122,18 +2131,26 @@ impl<'m> Seen<'m> {
 }
 
 /// Each definition of a data file, in file order, with what it defines its id as.
-fn id_defs<'m>(module: &'m Module, file: &'m SourceFile<DataFacts>) -> impl Iterator<Item = (&'m XmlDef, IdDef<'m>)> {
+fn id_defs<'m>(on: &Repeats<'_, 'm>, file: &'m SourceFile<DataFacts>) -> impl Iterator<Item = (&'m XmlDef, IdDef<'m>)> {
+    let series = on.series;
     let writes: FxHashMap<Pos, &RecordWrite> = file.facts.writes.iter().map(|w| (w.pos, w)).collect();
-    let themed = module.name.starts_with("theme_");
+    let theme = on.module.name.starts_with("theme_");
     file.facts
         .defs
         .iter()
         .filter(|d| !d.assigned && !d.nested)
         .map(move |def| {
+            let written = def.model.as_deref();
+            let (model, or_model) = match written {
+                Some(model) if theme && def.themed => theme_tag_models(model, series),
+                _ => (written, None),
+            };
             let id_def = IdDef {
                 rel: &file.rel,
-                model: def.model.as_deref().filter(|_| !(def.themed && themed)),
+                model,
+                or_model,
                 write: writes.get(&def.pos).copied(),
+                spelled: &def.spelled,
                 no_create: def.no_create,
             };
             (def, id_def)
@@ -2158,10 +2175,24 @@ fn report_tag_model(model: &str, series: Option<Series>) -> &str {
     }
 }
 
+/// The model a theme gives a `<template>` or `<asset>`, which the parser, blind to the module,
+/// calls `model`, then the other one it may be when no series tells. Every series with the
+/// `<asset>` tag makes it a `theme.ir.asset` (18.0 `odoo/tools/convert.py:541`, 20.0 `:579`).
+fn theme_tag_models(model: &str, series: Option<Series>) -> (Option<&str>, Option<&str>) {
+    match (model, series) {
+        ("ir.ui.view", Some(s)) if s < THEME_VIEWS => (Some(model), None),
+        ("ir.ui.view", _) => (Some("theme.ir.ui.view"), series.is_none().then_some(model)),
+        _ => (Some("theme.ir.asset"), None),
+    }
+}
+
 /// The models of two definitions of one id, when they are not the same one.
 fn other_model<'m>(first: &IdDef<'m>, later: &IdDef<'m>, series: Option<Series>) -> Option<(&'m str, &'m str)> {
     let models = first.model.zip(later.model)?;
-    (report_tag_model(models.0, series) != report_tag_model(models.1, series)).then_some(models)
+    let same = report_tag_model(models.0, series) == report_tag_model(models.1, series)
+        || first.or_model == Some(models.1)
+        || later.or_model == Some(models.0);
+    (!same).then_some(models)
 }
 
 /// What a message says of a record whose `sequence` a later definition replaces without naming it.
@@ -2298,14 +2329,11 @@ impl<'m> Repeats<'_, 'm> {
 
     /// What `later` overwrites of the `earlier` files' definitions, None when it reads as a
     /// deliberate update. A field that keeps what they gave it decides nothing, so the message then
-    /// names the others.
+    /// names the others. It names them after a tag too, which spells a field by its attribute.
     fn overwrites(&self, earlier: &Seen, later: &IdDef) -> Option<String> {
         let mut names: Vec<String> = vec![];
         let mut merges = false;
         if let Some(write) = later.write {
-            if earlier.tag {
-                return None;
-            }
             for field in &write.fields {
                 match self.effect(write, field, earlier) {
                     Effect::Adds => return None,
@@ -2317,7 +2345,7 @@ impl<'m> Repeats<'_, 'm> {
                 return self.renumbers(earlier, later).then(|| RENUMBERED.to_owned());
             }
         }
-        let what = if merges {
+        let what = if merges || earlier.tag && later.write.is_some() {
             let mut named = FxHashSet::default();
             names.retain(|name| named.insert(name.clone()));
             format!("'{}'", names.join("', '"))
@@ -2379,7 +2407,7 @@ fn ids_repeated_across_files<'m>(on: &Repeats<'_, 'm>, out: &mut Out<'m>) {
     let module = on.module;
     let mut seen: FxHashMap<String, Seen<'m>> = FxHashMap::default();
     for file in module.data.iter().filter(|f| f.rank.is_some() && !f.demo) {
-        let own = id_defs(module, file).filter(|(def, _)| own_id(module, &def.id));
+        let own = id_defs(on, file).filter(|(def, _)| own_id(module, &def.id));
         let defs: Vec<_> = own
             .map(|(def, later)| (full_id(&module.name, &def.id), def, later))
             .collect();
@@ -10190,9 +10218,13 @@ mod tests {
         assert_eq!(od324("False", "LOGS"), 0);
     }
 
-    /// Which of the two rules on repeated ids report `files`, with what each message says is
-    /// overwritten.
+    /// Which of the two rules on repeated ids report the data `files` of a module `m`, with what
+    /// each message says is overwritten, or the models it says clash.
     fn repeats(series: &str, files: &[(&str, &str)]) -> Vec<String> {
+        repeats_in("m", series, files)
+    }
+
+    fn repeats_in(module: &str, series: &str, files: &[(&str, &str)]) -> Vec<String> {
         fn file<F>(rel: String, rank: Option<usize>, facts: F) -> crate::project::SourceFile<F> {
             crate::project::SourceFile {
                 path: std::path::PathBuf::new(),
@@ -10223,10 +10255,15 @@ class B(models.Model):
 class C(models.Model):
     _name = 'm.c'
     name = fields.Char()
+
+class Menu(models.Model):
+    _name = 'ir.ui.menu'
+    name = fields.Char()
+    sequence = fields.Integer()
 ";
         let mut modules = vec![
             crate::project::module("base", "{}"),
-            crate::project::module("m", "{'depends': ['base']}"),
+            crate::project::module(module, "{'depends': ['base']}"),
         ];
         modules[1]
             .python
@@ -10242,10 +10279,121 @@ class C(models.Model):
         let diags = check_module(&index, 1, series).into_iter().map(|(_, d)| d);
         let repeated = diags.filter(|d| matches!(d.code, "OD303" | "OD323"));
         let said = |d: crate::facts::RawDiag| {
-            let what = d.message.split("overwrites ").nth(1).unwrap_or_default();
+            let what = d.message.split("overwrites ").nth(1);
+            let clash = d.message.split("already a record of ").nth(1);
+            let what = what.or(clash).unwrap_or_default();
             format!("{} {}", d.code, what.split(';').next().unwrap_or_default())
         };
         repeated.map(|d| said(d).trim().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_theme_gives_its_templates_and_assets_models_of_their_own() {
+        let template = r#"<odoo><template id="r"><div/></template></odoo>"#;
+        let asset = r#"<odoo><asset id="r" name="A"><bundle>b</bundle><path>p</path></asset></odoo>"#;
+        let clashes = |module: &str, series: &str, tag: &str, model: &str| {
+            let record = format!(r#"<odoo><record id="r" model="{model}"/></odoo>"#);
+            let found = |first, later| repeats_in(module, series, &[("xml", first), ("xml", later)]).join(" ");
+            let (before, after) = (found(&record, tag), found(tag, &record));
+            assert_eq!(
+                before.contains("this definition is one of"),
+                !after.is_empty(),
+                "{before} / {after}"
+            );
+            !after.is_empty()
+        };
+        let cases = [
+            ("ir.ui.view", [false, false, true, true, true, false]),
+            ("theme.ir.ui.view", [true, true, false, false, false, false]),
+            ("res.partner", [true; 6]),
+        ];
+        for (model, expected) in cases {
+            for (series, clash) in ["9.0", "11.4", "11.5", "18.0", "20.0", ""].into_iter().zip(expected) {
+                assert_eq!(clashes("theme_m", series, template, model), clash, "{series} {model}");
+            }
+            assert_eq!(clashes("m", "18.0", template, model), model != "ir.ui.view", "{model}");
+        }
+        for series in ["17.0", "20.0", ""] {
+            assert!(!clashes("theme_m", series, asset, "theme.ir.asset"), "{series}");
+            assert!(clashes("theme_m", series, asset, "ir.asset"), "{series}");
+            assert!(!clashes("m", series, asset, "ir.asset"), "{series}");
+        }
+        let records =
+            ["ir.ui.view", "theme.ir.ui.view"].map(|m| format!(r#"<odoo><record id="r" model="{m}"/></odoo>"#));
+        let found = repeats_in("theme_m", "", &[("xml", &records[0]), ("xml", &records[1])]);
+        assert_eq!(found.len(), 1, "only a tag has either model: {found:?}");
+    }
+
+    #[test]
+    fn a_record_overwrites_what_a_tag_before_it_spells_out() {
+        let said = |series: &str, tag: &str, fields: &[&str]| {
+            let model = ["menuitem", "template"].map(|t| tag.starts_with(&format!("<{t}")));
+            let model = match model {
+                [true, _] => "ir.ui.menu",
+                [_, true] => "ir.ui.view",
+                _ => "ir.actions.report",
+            };
+            let fields: String = fields
+                .iter()
+                .map(|f| format!(r#"<field name="{f}">1</field>"#))
+                .collect();
+            let record = format!(r#"<record id="r" model="{model}">{fields}</record>"#);
+            let (first, later) = (format!("<odoo>{tag}</odoo>"), format!("<odoo>{record}</odoo>"));
+            let across = repeats(series, &[("xml", &first), ("xml", &later)]);
+            let within = repeats(series, &[("xml", &format!("<odoo>{tag}{record}</odoo>"))]);
+            (across.join(" "), within.len())
+        };
+        let menu = r#"<menuitem id="r" name="A" action="a" sequence="5" groups="base.group_user"/>"#;
+        assert_eq!(said("18.0", menu, &["name"]), ("OD323 'name'".to_owned(), 1));
+        let both = said("18.0", menu, &["sequence", "name"]);
+        assert_eq!(both, ("OD323 'sequence', 'name'".to_owned(), 1));
+        let report = r#"<report id="r" string="A" model="m" name="m.t" file="m.t"/>"#;
+        let renamed = said("16.0", report, &["name", "report_file"]);
+        assert_eq!(renamed, ("OD323 'name', 'report_file'".to_owned(), 1));
+        let template = r#"<template id="r" inherit_id="t"><div/></template>"#;
+        assert_eq!(said("18.0", template, &["arch"]).0, "OD323 'arch'");
+        let silent = [
+            (menu, "active"),
+            (menu, "groups_id"),
+            (menu, "parent_id"),
+            (r#"<menuitem id="r" action="a"/>"#, "name"),
+            (report, "multi"),
+            (template, "name"),
+            (template, "key"),
+            (template, "type"),
+        ];
+        for (tag, field) in silent {
+            assert_eq!(said("16.0", tag, &[field]), (String::new(), 0), "{field}");
+        }
+        let grown = said("18.0", menu, &["name", "active"]);
+        assert_eq!(grown, (String::new(), 1), "OD323 takes an added field as an update");
+        let record = r#"<odoo><record id="r" model="ir.ui.menu"><field name="name">A</field></record></odoo>"#;
+        let tag = r#"<odoo><menuitem id="r" action="a"/></odoo>"#;
+        let between = repeats("18.0", &[("xml", record), ("xml", tag), ("xml", record)]);
+        assert_eq!(between.last().unwrap(), "OD323 'name'", "past the tag: {between:?}");
+        assert_eq!(between.len(), 2);
+        let numbered = |tag: &str, series: &str| {
+            let first = format!("<odoo>{tag}</odoo>");
+            let later = r#"<odoo auto_sequence="1"><record id="r" model="ir.ui.menu"/></odoo>"#;
+            repeats(series, &[("xml", &first), ("xml", later)]).join(" ")
+        };
+        assert_eq!(numbered(menu, "16.0"), "");
+        assert_eq!(numbered(menu, "17.0"), "OD323 its 'sequence'");
+        assert_eq!(numbered(r#"<menuitem id="r" name="A"/>"#, "17.0"), "");
+    }
+
+    #[test]
+    fn an_id_repeats_within_a_file_with_or_without_the_prefix_of_its_module() {
+        let record = |id: &str| format!(r#"<record id="{id}" model="m.a"><field name="name">N</field></record>"#);
+        let found = |first: &str, later: &str| {
+            let text = format!("<odoo>{}{}</odoo>", record(first), record(later));
+            repeats("18.0", &[("xml", &text)]).len()
+        };
+        assert_eq!(found("r", "m.r"), 1);
+        assert_eq!(found("m.r", "r"), 1);
+        assert_eq!(found("r", "n.r"), 0);
+        assert_eq!(found("n.r", "n.r"), 1);
+        assert_eq!(repeats("18.0", &[("m.a", "id,line_ids/name\nr,x\nm.r,y\n")]).len(), 1);
     }
 
     #[test]

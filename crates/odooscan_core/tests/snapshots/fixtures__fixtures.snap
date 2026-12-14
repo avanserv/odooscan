@@ -972,6 +972,7 @@ custom/legacy14/tests/test_ledger_writes.py:9:13: OD122 UPDATE on res_partner by
 custom/legacy14/views/ledger_archive.xml:1:1: OD502 'views/ledger_archive.xml' is not in the manifest's init_xml, update_xml, data, demo_xml or demo, so Odoo never loads it
 custom/legacy14/views/ledger_reports.xml:19:71: OD201 no indexed module defines model 'legacy.ledgr'
 custom/legacy14/views/ledger_reports.xml:27:97: OD318 legacy.ledger has no primary gantt view, and nothing generates one
+custom/legacy14/views/ledger_updates.xml:3:5: OD323 XML id 'action_ledger_list' is already defined in views/ledger_reports.xml, and this definition overwrites 'view_mode'; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/legacy14/views/ledger_updates.xml:4:33: OD318 legacy.ledger has no primary gantt view, and nothing generates one
 custom/legacy14/views/ledger_updates.xml:7:5: OD323 XML id 'action_ledger_default' is already defined in views/ledger_reports.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/legacy14/views/ledger_views.xml:8:17: OD304 'x_opening_balance': legacy.ledger has no field 'x_opening_balance'
@@ -1539,6 +1540,7 @@ custom/record_required/data/second.xml:26:5: OD323 XML id 'menu_twice' is alread
 custom/record_required/data/second.xml:27:5: OD323 XML id 'action_twice' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/second.xml:28:5: OD323 XML id 'asset_twice' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/second.xml:45:5: OD323 XML id 'relinked' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
+custom/record_required/data/second.xml:60:5: OD323 XML id 'menu_then_record' is already defined in data/first.xml, and this definition overwrites 'name'; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/second.xml:63:5: OD323 XML id 'record_then_menuitem' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/second.xml:70:5: OD303 XML id 'twice_in_one_file' is already defined earlier in this file
 custom/record_required/data/second.xml:73:5: OD323 XML id 'by_id_then_name' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
@@ -1550,6 +1552,8 @@ custom/record_required/data/second.xml:106:5: OD323 XML id 'declared_then_plain'
 custom/record_required/data/second.xml:109:5: OD323 XML id 'menu_declared' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/second.xml:110:5: OD323 XML id 'asset_declared' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/second.xml:114:5: OD323 XML id 'note_then_declared_template' is already a record of rr.note in data/first.xml, and this definition is one of ir.ui.view; rename one
+custom/record_required/data/second.xml:117:5: OD323 XML id 'template_rewritten' is already defined in data/first.xml, and this definition overwrites 'name', 'arch'; remove the copy when the two say the same thing, or rename one when both are meant to exist
+custom/record_required/data/second.xml:123:5: OD323 XML id 'asset_rewritten' is already defined in data/first.xml, and this definition overwrites 'path'; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/unlisted.xml:1:1: OD502 'data/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
 custom/record_required/demo/first.xml:11:5: OD324 rr.thing.name is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required_ext/data/after.xml:3:5: OD324 rr.thing.name is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
@@ -1676,6 +1680,7 @@ custom/registry_fields/models/shipment.py:11:17: OD205 'reference' is a Many2one
 custom/registry_fields/models/shipment.py:13:19: OD205 'carrier_ids' is a Many2one field elsewhere and is redefined here as Many2many
 custom/registry_fields/models/shipment.py:24:17: OD205 'reference' is a Char field elsewhere and is redefined here as Many2one
 custom/registry_fields/models/shipment.py:26:19: OD205 'carrier_ids' is a Many2many field elsewhere and is redefined here as Many2one
+custom/repeated_ids/data/phases.xml:36:5: OD303 XML id 'menu_then_record' is already defined earlier in this file
 custom/repeated_ids/data/phases.xml:50:5: OD303 XML id 'same_field' is already defined earlier in this file
 custom/repeated_ids/data/phases.xml:57:5: OD303 XML id 'new_and_shared' is already defined earlier in this file
 custom/repeated_ids/data/phases.xml:68:5: OD303 XML id 'third_repeats_first' is already defined earlier in this file
@@ -1685,6 +1690,7 @@ custom/repeated_ids/data/phases.xml:87:5: OD303 XML id 'past_the_tag' is already
 custom/repeated_ids/data/phases.xml:88:5: OD303 XML id 'past_the_tag' is already defined earlier in this file
 custom/repeated_ids/data/phases.xml:95:5: OD303 XML id 'replaced_twice' is already defined earlier in this file
 custom/repeated_ids/data/phases.xml:102:5: OD303 XML id 'declared_shared' is already defined earlier in this file
+custom/repeated_ids/data/phases.xml:109:5: OD303 XML id 'repeated_ids.own_prefix' is already defined earlier in this file
 custom/repeated_ids/data/res.partner.csv:4:1: OD303 XML id 'csv_twice' is already defined earlier in this file
 custom/report_actions/data/demo_writes.xml:5:35: OD311 no indexed module defines template 'report_actions.absent_demo_fixes'
 custom/report_actions/data/demo_writes.xml:11:35: OD311 no indexed module defines template 'report_actions.absent_demo_type'
@@ -1743,6 +1749,7 @@ custom/report_actions/demo/reports.xml:12:46: OD319 Odoo refuses this expression
 custom/report_actions_ext/data/updates.xml:19:35: OD311 no indexed module defines template 'report_actions.absent_in_extension'
 custom/report_actions_ext/data/updates.xml:23:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
 custom/report_tag10/__manifest__.py:1:63: OD521 nothing of module 'web' is used, nor of what only it brings
+custom/report_tag10/data/reports.xml:42:5: OD303 XML id 'tag_then_paper' is already defined earlier in this file
 custom/report_tag10/data/updates.xml:2:5: OD323 XML id 'tag_replaces' is already defined in data/reports.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/report_tag10/data/updates.xml:8:5: OD323 XML id 'record_then_tag' is already defined in data/reports.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/report_tag11/__manifest__.py:1:63: OD521 nothing of module 'web' is used, nor of what only it brings
@@ -1754,6 +1761,7 @@ custom/report_tag11/data/reports.xml:29:46: OD319 Odoo refuses this expression w
 custom/report_tag11/data/reports.xml:45:5: OD303 XML id 'tag_then_paper' is already defined earlier in this file
 custom/report_tag11/data/updates.xml:2:5: OD323 XML id 'tag_replaces' is already defined in data/reports.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/report_tag11/data/updates.xml:4:5: OD323 XML id 'tag_then_record' is already a record of ir.actions.report in data/reports.xml, and this definition is one of ir.actions.report.xml; rename one
+custom/report_tag11/data/updates.xml:8:5: OD323 XML id 'tag_renamed' is already defined in data/reports.xml, and this definition overwrites 'name', 'report_name'; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/report_tag16/__manifest__.py:1:63: OD521 nothing of module 'web' is used, nor of what only it brings
 custom/report_tag16/data/reports.xml:6:71: OD311 no indexed module defines template 'report_tag16.absent_tag'
 custom/report_tag16/data/reports.xml:8:71: OD311 no indexed module defines template 'report_tag16.absent_type'
@@ -1770,6 +1778,7 @@ custom/report_tag161/data/reports.xml:28:35: OD311 no indexed module defines tem
 custom/report_tag161/data/reports.xml:29:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
 custom/report_tag161/data/updates.xml:2:5: OD323 XML id 'tag_replaces' is already defined in data/reports.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/report_unversioned/__manifest__.py:1:44: OD521 nothing of module 'web' is used, nor of what only it brings
+custom/report_unversioned/data/reports.xml:10:5: OD303 XML id 'tag_then_paper' is already defined earlier in this file
 custom/retired_dep_user/__manifest__.py:4:25: OD503 module 'prov_retired' is not installable: its manifest sets installable to False
 custom/route_auto_heir/controllers/main.py:6:9: OD231 path '/route_auto/shared' is also routed by Shared.shared in module route_auto, so one of the two hides the other
 custom/route_auto_side/controllers/main.py:6:9: OD231 path '/route_auto/side' is also routed by Shared.side in module route_auto, so one of the two hides the other
@@ -2200,6 +2209,11 @@ custom/test_scripts15/static/src/js/partner.js:7:39: OD603 no indexed module def
 custom/test_scripts15/static/src/js/partner.js:7:60: OD607 method '_secret' is private, so the server refuses to call it over RPC
 custom/test_scripts15/static/src/js/shared.js:6:13: OD611 console.log() is a debugging leftover that writes to every user's console; remove it
 custom/test_scripts18/static/src/services.js:5:24: OD616 no indexed bundle registers service 'test_scripts18_beacon'
+custom/theme_record_values/data/theme_update.xml:6:5: OD323 XML id 'thing_then_template' is already a record of rv.thing in data/theme.xml, and this definition is one of theme.ir.ui.view; rename one
+custom/theme_record_values/data/theme_update.xml:9:5: OD323 XML id 'thing_then_declared_template' is already a record of rv.thing in data/theme.xml, and this definition is one of theme.ir.ui.view; rename one
+custom/theme_record_values/data/theme_update.xml:12:5: OD323 XML id 'thing_then_asset' is already a record of rv.thing in data/theme.xml, and this definition is one of theme.ir.asset; rename one
+custom/theme_record_values/data/theme_update.xml:16:5: OD323 XML id 'template_then_thing' is already a record of theme.ir.ui.view in data/theme.xml, and this definition is one of rv.thing; rename one
+custom/theme_record_values/data/theme_update.xml:19:5: OD323 XML id 'asset_then_thing' is already a record of theme.ir.asset in data/theme.xml, and this definition is one of rv.thing; rename one
 custom/translated_shop/i18n/es.po:10:1: OD803 3 of 4 messages are untranslated, so Odoo shows them in the source language (lines 10, 15, 26)
 custom/translated_shop/i18n/fr.po:12:1: OD801 the translation's placeholder '%(nombre)s' is not in the message, so _() shows the source text instead
 custom/translated_shop/i18n/fr.po:18:1: OD801 the translation takes 1 argument by position where the message takes 2, so _() shows the source text instead

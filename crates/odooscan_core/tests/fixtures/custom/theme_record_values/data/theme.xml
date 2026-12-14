@@ -5,4 +5,24 @@
     <record id="points_at_theme_records" model="rv.thing">
         <field name="other_ids" eval="[(4, ref('home')), (4, ref('styles'))]"/>
     </record>
+
+    <record id="thing_then_template" model="rv.thing">
+        <field name="name">Thing</field>
+    </record>
+    <record id="thing_then_declared_template" model="rv.thing">
+        <field name="name">Thing</field>
+    </record>
+    <record id="thing_then_asset" model="rv.thing">
+        <field name="name">Thing</field>
+    </record>
+    <template id="template_then_thing">
+        <div/>
+    </template>
+    <asset id="asset_then_thing" name="Asset">
+        <bundle>web.assets_frontend</bundle>
+        <path>theme_record_values/static/src/theme.scss</path>
+    </asset>
+    <record id="theme_view_then_declared_template" model="theme.ir.ui.view">
+        <field name="name">Theme view</field>
+    </record>
 </odoo>
