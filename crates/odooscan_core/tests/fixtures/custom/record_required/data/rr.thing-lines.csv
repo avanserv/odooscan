@@ -1,3 +1,4 @@
-id,note,line_ids/label,# odooscan: ignore[OD309]
-with_lines,Lines,one
-,,two
+id,note,line_ids/label,line_ids/id
+with_lines,Lines,one,
+,,two,
+,,three,line_three

@@ -1,0 +1,3 @@
+<odoo>
+    <record id="fee_unnamed" model="cp.fee"/>
+</odoo>

@@ -1,0 +1,8 @@
+<odoo>
+    <record id="part_of_made" model="cp.part">
+        <field name="line_id" ref="line_made"/>
+    </record>
+    <record id="part_of_second" model="cp.part">
+        <field name="line_id" ref="line_second"/>
+    </record>
+</odoo>

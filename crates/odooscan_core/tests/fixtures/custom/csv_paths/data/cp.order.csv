@@ -1,0 +1,4 @@
+id,.id,name,note/anything,partner_id.id,tag_ids:id,line_ids/id,line_ids/name,line_ids/tag_id/id,line_ids/part_ids/id,line_ids/part_ids/name
+order_full,,Full,A note,,tag_red,line_made,One,tag_red,part_made,Bolt
+,,,,,,line_second,Two,,,
+order_moved,,Moved,,,,line_made,One again,,,

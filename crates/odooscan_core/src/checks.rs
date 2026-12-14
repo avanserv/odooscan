@@ -12,14 +12,15 @@ use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bundles::{self, XML_IN_BUNDLES};
+use crate::csvdata::DATA_TRANSLATIONS;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview, ArchValued,
     ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource, DomainFact,
     Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts,
-    JsName, Many2oneValue, MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag,
-    RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature,
-    Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef,
-    private_name,
+    JsName, Many2oneValue, MethodDef, Migrate, ModelKind, NestedColumn, OptionValue, OrmCall, OwlTemplate, Pos,
+    PyFacts, RawDiag, RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact,
+    ServerFact, Signature, Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue,
+    XmlDef, XmlRef, private_name,
 };
 use crate::grants::{self, AttachmentGrant, Grant, Grants};
 use crate::imports::{AddonImport, Fault, Graph, ROOT};
@@ -190,10 +191,9 @@ const IR_ACCESS: Series = Series { major: 19, minor: 4 };
 /// The first series without `ir.property` (`de302c2d3630`, in none of saas~17.1 to saas~17.4).
 const IR_PROPERTY_GONE: Series = Series { major: 18, minor: 0 };
 
-/// The first series whose loader skips a `name@fr` of a record or a CSV column, which the load of a
-/// language's terms reads as a translation (`b7f05277026a`; 20.0 `odoo/tools/convert.py:415-416`,
-/// `:748-752`). saas~18.1 sends the name on to `create`, or the import refuses it.
-const DATA_TRANSLATIONS: Series = Series { major: 18, minor: 2 };
+/// The first series whose import takes a column `field.property`, on a properties field
+/// (`2a3466e8f86b`, in none of saas~17.1 to saas~17.4; 18.0 `odoo/models.py:1485-1501`).
+const PROPERTY_COLUMNS: Series = Series { major: 18, minor: 0 };
 
 /// The first series with `ir.actions.report`. Through 10.0 the model is `ir.actions.report.xml`, and
 /// a `render_html` replaces the template.
@@ -2074,16 +2074,20 @@ fn id_defs<'m>(
 ) -> impl Iterator<Item = (&'m XmlDef, IdDef<'m>)> {
     let writes: FxHashMap<Pos, &RecordWrite> = file.facts.writes.iter().map(|w| (w.pos, w)).collect();
     let themed = module.name.starts_with("theme_");
-    file.facts.defs.iter().filter(|d| !d.assigned).map(move |def| {
-        let id_def = IdDef {
-            file: fi,
-            rel: &file.rel,
-            model: def.model.as_deref().filter(|_| !(def.themed && themed)),
-            write: writes.get(&def.pos).copied(),
-            no_create: def.no_create,
-        };
-        (def, id_def)
-    })
+    file.facts
+        .defs
+        .iter()
+        .filter(|d| !d.assigned && !d.nested)
+        .map(move |def| {
+            let id_def = IdDef {
+                file: fi,
+                rel: &file.rel,
+                model: def.model.as_deref().filter(|_| !(def.themed && themed)),
+                write: writes.get(&def.pos).copied(),
+                no_create: def.no_create,
+            };
+            (def, id_def)
+        })
 }
 
 /// Values are not compared, so a plain copy is reported too, and renaming it would duplicate the
@@ -5727,6 +5731,60 @@ impl<'m> Ctx<'_, 'm> {
         {
             self.record_field(out, path, &record.model.value, field);
         }
+        self.nested_columns(out, path, record);
+    }
+
+    /// OD309 for the steps of the columns past the first, which `RecordFact::fields` holds, once a
+    /// field.
+    fn nested_columns(&self, out: &mut Out<'m>, path: &'m Path, record: &RecordFact) {
+        let mut told = FxHashSet::default();
+        for column in &record.nested {
+            let Some((model, step, refused)) = self.refused_step(&record.model.value, column) else {
+                continue;
+            };
+            if !told.insert((model.clone(), step)) {
+                continue;
+            }
+            let Some(ftype) = refused else {
+                let value = step.to_owned();
+                self.record_field(out, path, &model, &Spanned { value, pos: column.pos });
+                continue;
+            };
+            let what = format!("column '{}' sets a field through", column.column);
+            let message = format!("{what} {model}.{step}, a {ftype}, which Odoo's import refuses");
+            out.push(path, "OD309", column.pos, message);
+        }
+    }
+
+    /// The step past the first where Odoo's import refuses a column, with its model: a field the
+    /// model lacks or, with its type, one that takes no subfield. The import looks a step up once a
+    /// row fills a cell two steps above it (18.0 `odoo/models.py:1489,1552-1556`, 20.0
+    /// `odoo/orm/models.py:1159,1224-1228`), and ignores what follows a field not relational.
+    fn refused_step<'c>(&self, model: &str, column: &'c NestedColumn) -> Option<(String, &'c String, Option<&'m str>)> {
+        let mut model = model.to_owned();
+        let last = column.path.len() - 1;
+        for (i, step) in column.path.iter().enumerate().take(column.filled + 2) {
+            let Ok(info) = self.index.field(&model, step, self.scope) else {
+                let taken = i == 0 || self.takes_dotted(&model, step, i <= column.filled);
+                return (!taken).then_some((model, step, None));
+            };
+            let info = info.filter(|f| i < last && !f.unsure && RELATIONAL_TYPES.contains(&f.ftype))?;
+            if i < column.filled && info.ftype != "One2many" {
+                return Some((model, step, Some(info.ftype)));
+            }
+            model = info.comodel.filter(|m| self.sees_whole_model(m))?;
+        }
+        None
+    }
+
+    /// Whether the import takes a step with a dot: one that names a property, or one under which no
+    /// row creates a record, as the check of the names leaves a dotted one out.
+    fn takes_dotted(&self, model: &str, step: &str, filled: bool) -> bool {
+        let Some((name, _)) = step.split_once('.') else {
+            return false;
+        };
+        let property = || matches!(self.index.field(model, name, self.scope), Ok(Some(f)) if f.ftype == "Properties");
+        self.series.is_none_or(|s| s >= PROPERTY_COLUMNS) && (!filled || property())
     }
 
     /// OD309 for one field a record of `model` sets. A field only outside the scope that comes

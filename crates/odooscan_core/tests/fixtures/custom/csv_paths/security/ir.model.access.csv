@@ -1,0 +1,8 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_cp_tag,cp.tag,model_cp_tag,base.group_user,1,0,0,0
+access_cp_order,cp.order,model_cp_order,base.group_user,1,0,0,0
+access_cp_line,cp.line,model_cp_line,base.group_user,1,0,0,0
+access_cp_part,cp.part,model_cp_part,base.group_user,1,0,0,0
+access_cp_box,cp.box,model_cp_box,base.group_user,1,0,0,0
+access_cp_crate,cp.crate,model_cp_crate,base.group_user,1,0,0,0
+access_cp_fee,cp.fee,model_cp_fee,base.group_user,1,0,0,0

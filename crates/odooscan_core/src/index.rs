@@ -992,6 +992,7 @@ fn module_ids(module: &Module, base: usize, xmlids: &mut XmlIds) {
             model: Some("ir.module.module"),
             spelling: None,
             holder: None,
+            nested: false,
         });
     let Some(category) = &module.manifest.category else {
         return;
@@ -1007,6 +1008,7 @@ fn module_ids(module: &Module, base: usize, xmlids: &mut XmlIds) {
                 model: Some("ir.module.category"),
                 spelling: None,
                 holder: None,
+                nested: false,
             });
     }
 }
@@ -1030,6 +1032,7 @@ fn class_ids<'m>(
             model: Some("ir.model"),
             spelling: None,
             holder: None,
+            nested: false,
         });
     }
 }
@@ -1097,6 +1100,7 @@ fn field_ids<'m>(modules: &'m [Module], models: &Models<'m>, xmlids: &mut XmlIds
                         model: Some("ir.model.fields"),
                         spelling: Some(*spelling),
                         holder: None,
+                        nested: false,
                     });
                 }
             }
@@ -1195,6 +1199,7 @@ fn inherited_field_ids<'m>(modules: &'m [Module], models: &Models<'m>, xmlids: &
                         model: Some("ir.model.fields"),
                         spelling: Some(*spelling),
                         holder,
+                        nested: false,
                     });
                 }
             }
@@ -1259,6 +1264,7 @@ fn data_ids<'m>(
                 model,
                 spelling: None,
                 holder: None,
+                nested: def.nested,
             });
         }
     }
@@ -2111,6 +2117,8 @@ pub struct XmlIdDef<'m> {
     /// Why the module holds the id of an inherited field, which only some series write there. None
     /// for an id every series writes there.
     holder: Option<FieldHolder>,
+    /// The `/id` cell of a nested CSV column.
+    nested: bool,
 }
 
 impl XmlIdDef<'_> {
@@ -2402,6 +2410,7 @@ impl<'m> Index<'m> {
                 model: Some(parent),
                 spelling: None,
                 holder: None,
+                nested: false,
             });
         }
         let models_with_access = access_models(modules, &model_by_xmlid, default_series);
@@ -4046,9 +4055,11 @@ impl<'m> Index<'m> {
     }
 
     /// The models of the records of a full XML id, as a module of `series` reads it. None when only
-    /// a run tells the model of one of them.
+    /// a run tells the model of one of them. A nested CSV id adds nothing: it names a record
+    /// another definition tells of, or one whose model the scan does not work out.
     pub fn record_models(&self, id: &str, series: Option<Series>) -> Option<Vec<&'m str>> {
-        self.xmlid_defs(id, series).iter().map(|d| d.model).collect()
+        let defs = self.xmlid_defs(id, series);
+        defs.iter().filter(|d| !d.nested).map(|d| d.model).collect()
     }
 
     /// Whether a record of `model` may be one of `comodel`: the same model, a model that inherits it
@@ -6282,6 +6293,7 @@ mod tests {
             model: None,
             spelling,
             holder: None,
+            nested: false,
         };
         let (old, new) = (Series::parse("saas~11.1"), Series::parse("saas~11.2"));
         assert!(def(Some(FieldSpelling::ByTable)).exists_in(old));
@@ -6320,6 +6332,7 @@ mod tests {
             model: None,
             spelling: None,
             holder,
+            nested: false,
         };
         assert!(def(Some(FieldHolder::Mixin)).exists_in(None));
         assert!(!def(Some(FieldHolder::Mixin)).exists_in(Series::parse("13.0")));
