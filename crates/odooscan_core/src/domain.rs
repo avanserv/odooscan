@@ -304,6 +304,24 @@ pub fn searched_model(search: &str) -> Option<String> {
     (field.value.to_str() == "model" && op.value.to_str() == "=").then(|| model.value.to_str().to_owned())
 }
 
+/// The model, None when only a run tells it, and the name of the field a `search` of
+/// `ir.model.fields` finds. A literal term on each tells them, as any other only narrows the
+/// search.
+pub fn searched_field(search: &str) -> Option<(Option<String>, String)> {
+    let parsed = parse_expression(search.trim()).ok()?;
+    let terms = items(parsed.expr())?.iter().filter(|t| str_lit(t) != Some("&"));
+    let terms = terms.map(items).collect::<Option<Vec<_>>>()?;
+    let equals = |names: &[&str]| {
+        terms.iter().find_map(|term| match term {
+            [field, op, value] if names.contains(&str_lit(field)?) && str_lit(op)? == "=" => {
+                str_lit(value).map(str::to_owned)
+            }
+            _ => None,
+        })
+    };
+    equals(&["name"]).map(|name| (equals(&["model", "model_id.model"]), name))
+}
+
 /// The fields a context's `group_by` key names, without a `:month`-style granularity.
 pub fn group_by(context: &str) -> Vec<String> {
     let Ok(parsed) = parse_expression(context.trim()) else {
@@ -545,6 +563,36 @@ mod tests {
             "[",
         ] {
             assert_eq!(searched_model(search), None, "{search}");
+        }
+    }
+
+    #[test]
+    fn reads_the_field_a_search_finds() {
+        for search in [
+            "[('model', '=', 'a.b'), ('name', '=', 'c')]",
+            " ['&', ('name', '=', 'c'), ('model_id.model', '=', 'a.b')] ",
+            "[('state', '=', state), ('model', '=', 'a.b'), ('name', '=', 'c')]",
+        ] {
+            let found = Some((Some("a.b".to_owned()), "c".to_owned()));
+            assert_eq!(searched_field(search), found, "{search}");
+        }
+        for search in [
+            "[('model_id', '=', ref('model_a_b')), ('name', '=', 'c')]",
+            "[('model', '!=', 'a.b'), ('name', '=', 'c')]",
+            "[('name', '=', 'c')]",
+        ] {
+            assert_eq!(searched_field(search), Some((None, "c".to_owned())), "{search}");
+        }
+        for search in [
+            "['|', ('model', '=', 'a.b'), ('name', '=', 'c')]",
+            "[('model', '=', 'a.b'), ('name', '=', 'c')] + extra",
+            "[('model', '=', 'a.b'), ('name', '!=', 'c')]",
+            "[('model', '=', 'a.b'), ('name', '=', field)]",
+            "[('model', '=', 'a.b'), ('ttype', '=', 'char')]",
+            "[]",
+            "",
+        ] {
+            assert_eq!(searched_field(search), None, "{search}");
         }
     }
 

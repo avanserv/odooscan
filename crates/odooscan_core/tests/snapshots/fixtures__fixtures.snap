@@ -1465,6 +1465,17 @@ custom/record_required/data/delegates.xml:25:5: OD324 rr.loop.a.name_a is requir
 custom/record_required/data/delegates.xml:25:5: OD324 rr.loop.b.name_b is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required/data/delegates.xml:28:5: OD324 rr.parent.label is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required/data/first.xml:85:5: OD308 'late_name' is defined in data/second.xml, which loads after this reference
+custom/record_required/data/owned.xml:16:5: OD324 rr.owned.by_company is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/owned.xml:16:5: OD324 rr.owned.by_user is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/owned.xml:17:5: OD324 rr.owned.by_company is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/owned.xml:17:5: OD324 rr.owned.by_user is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.by_demo is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.by_late_call is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.by_late_record is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.by_null is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.for_other_company is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.for_other_user is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required/data/preset.xml:2:5: OD324 rr.preset.on_condition is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required/data/rooted.xml:6:5: OD324 rr.named.code is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required/data/rr.note.csv:2:1: OD323 XML id 'rewritten_by_row' is already defined in data/first.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_required/data/rr.thing-bare.csv:2:1: OD324 rr.thing.name is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
@@ -1500,6 +1511,13 @@ custom/record_required_ext/data/after.xml:3:5: OD324 rr.thing.name is required a
 custom/record_required_ext/data/before.xml:3:5: OD324 rr.thing.name is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required_ext/data/before.xml:4:5: OD324 rr.scoped.added is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required_ext/data/over_demo.xml:2:5: OD324 rr.thing.name is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.by_demo is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.by_late_call is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.by_null is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.for_other_company is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.for_other_user is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.on_condition is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
+custom/record_required_ext/data/presets.xml:5:5: OD324 rr.preset.rewritten is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_required_nine/data/legacy.xml:2:5: OD324 rn.legacy.other is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value
 custom/record_rules/security/active_forms.xml:4:36: OD210 'no_active_eval': rule.ticket has no field 'no_active_eval'
 custom/record_rules/security/active_forms.xml:9:36: OD210 'no_active_one': rule.ticket has no field 'no_active_one'

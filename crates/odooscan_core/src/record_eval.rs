@@ -206,6 +206,13 @@ pub fn clears_rows(eval: &str) -> RowsClear {
     }
 }
 
+/// Whether a `context` may hold `key`: it names it, or only a run tells its keys.
+pub fn may_hold(context: &str, key: &str) -> bool {
+    let parsed = parse_expression(context.trim());
+    let pairs = parsed.as_ref().ok().and_then(|p| row_values(p.expr()));
+    pairs.is_none_or(|pairs| pairs.iter().any(|(k, _)| *k == key))
+}
+
 /// The pairs of a dict literal or a keyword `dict()`, none when a key only a run tells may be any.
 fn row_values(values: &Expr) -> Option<Vec<(&str, &Expr)>> {
     match values {

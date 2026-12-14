@@ -1,0 +1,12 @@
+<odoo>
+    <record id="record_required.default_rewritten" model="ir.default">
+        <field name="json_value">null</field>
+    </record>
+    <record model="rr.preset"/>
+    <function model="ir.default" name="set" eval="('rr.preset', 'by_late_call', 'x')"/>
+    <record id="default_by_run" model="ir.default">
+        <field name="field_id" model="ir.model.fields" eval="obj()._get('rr.named', 'code').id"/>
+        <field name="json_value">"x"</field>
+    </record>
+    <record model="rr.named"/>
+</odoo>

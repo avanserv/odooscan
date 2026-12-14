@@ -1,0 +1,76 @@
+<odoo>
+    <record id="company_other" model="res.company">
+        <field name="name">Other</field>
+    </record>
+    <record id="default_by_ref" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__by_ref"/>
+        <field name="json_value">"x"</field>
+    </record>
+    <record id="default_by_eval" model="ir.default">
+        <field name="field_id" eval="ref('field_rr_preset__by_eval')"/>
+        <field name="json_value">"x"</field>
+    </record>
+    <record id="default_by_search" model="ir.default">
+        <field name="field_id" search="[('model', '=', 'rr.preset'), ('name', '=', 'by_search')]"/>
+        <field name="json_value">"x"</field>
+    </record>
+    <record id="default_flag" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__flag"/>
+        <field name="json_value">false</field>
+    </record>
+    <record id="default_for_root" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__for_root"/>
+        <field name="json_value">"x"</field>
+        <field name="user_id" ref="base.user_root"/>
+    </record>
+    <record id="default_for_main" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__for_main"/>
+        <field name="json_value">"x"</field>
+        <field name="company_id" ref="base.main_company"/>
+    </record>
+    <record id="default_for_all" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__for_all"/>
+        <field name="json_value">"x"</field>
+        <field name="user_id" eval="False"/>
+        <field name="condition" eval="False"/>
+    </record>
+    <record id="default_rewritten" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__rewritten"/>
+        <field name="json_value">"x"</field>
+    </record>
+    <record id="default_null" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__by_null"/>
+        <field name="json_value">null</field>
+    </record>
+    <record id="default_for_other_user" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__for_other_user"/>
+        <field name="json_value">"x"</field>
+        <field name="user_id" ref="base.user_admin"/>
+    </record>
+    <record id="default_for_other_company" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__for_other_company"/>
+        <field name="json_value">"x"</field>
+        <field name="company_id" ref="company_other"/>
+    </record>
+    <record id="default_on_condition" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__on_condition"/>
+        <field name="json_value">"x"</field>
+        <field name="condition">note=x</field>
+    </record>
+    <record id="default_count" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__count"/>
+        <field name="json_value">null</field>
+    </record>
+    <record id="default_source_id" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__source_id"/>
+        <field name="json_value">null</field>
+    </record>
+    <record id="default_ratio" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__ratio"/>
+        <field name="json_value">null</field>
+    </record>
+    <record id="default_amount" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__amount"/>
+        <field name="json_value">null</field>
+    </record>
+</odoo>

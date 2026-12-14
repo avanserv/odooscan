@@ -39,3 +39,5 @@ access_rr_noted,rr.noted,model_rr_noted,base.group_user,1,0,0,0
 access_rr_filled,rr.filled,model_rr_filled,base.group_user,1,0,0,0
 access_rr_held,rr.held,model_rr_held,base.group_user,1,0,0,0
 access_rr_holder,rr.holder,model_rr_holder,base.group_user,1,0,0,0
+access_rr_preset,rr.preset,model_rr_preset,base.group_user,1,0,0,0
+access_rr_owned,rr.owned,model_rr_owned,base.group_user,1,1,1,0

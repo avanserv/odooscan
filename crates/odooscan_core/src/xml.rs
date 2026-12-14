@@ -7,10 +7,10 @@ use roxmltree::{Attribute, Document, ExpandedName, Node, ParsingOptions};
 use crate::checks::CHILD_ACTION_MODEL;
 use crate::domain;
 use crate::facts::{
-    AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied,
-    ArchField, ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DeleteFact, DomainFact,
-    Enclosing, FieldWrite, Flag, FunctionCall, Lines, Perms, Pos, RawDiag, RecordFact, RecordWrite, ReportFact,
-    RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied, ArchField,
+    ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DefaultFact, DeleteFact, DomainFact,
+    Enclosing, FieldWrite, Flag, FunctionCall, Lines, Many2oneValue, Perms, Pos, RawDiag, RecordFact, RecordWrite,
+    ReportFact, RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
 use crate::fix::{Edit, Fix};
 use crate::index::normal_parts;
@@ -287,8 +287,16 @@ impl Walker<'_> {
             self.facts.functions.push(FunctionCall {
                 model: model.to_owned(),
                 method,
-                default_of: default_of(node),
             });
+            if let Some(names) = default_of(node) {
+                self.facts.defaults.push(DefaultFact {
+                    pos: self.pos(node),
+                    field: Many2oneValue::Unread,
+                    names: Some((Some(names.0), names.1)),
+                    empty: Some(false),
+                    ..DefaultFact::default()
+                });
+            }
         }
     }
 
@@ -495,6 +503,7 @@ impl Walker<'_> {
             nested_in,
             csv: false,
             context_defaults: context_defaults(node),
+            other_env: other_env(node),
             no_create: no_create(node),
         });
     }
@@ -527,6 +536,7 @@ impl Walker<'_> {
                 nested_in: enclosing_of(node, "field_id", self.lines),
                 csv: false,
                 context_defaults: vec![],
+                other_env: false,
                 no_create: no_create(node),
             });
         }
@@ -542,11 +552,27 @@ impl Walker<'_> {
             "ir.actions.act_window.view" => self.action_view(node),
             "ir.actions.server" | CRON => self.server(node, model == CRON),
             "ir.actions.report" => self.report(node),
+            "ir.default" => self.default(node),
             _ => {}
         }
         if let Some(domain) = rule_domain_field(model) {
             self.rule(node, domain);
         }
+    }
+
+    fn default(&mut self, node: Node) {
+        let last = |name: &str| last_field_of(node, name);
+        let many2one = |name: &str| last(name).map_or(Many2oneValue::Unset, |f| many2one_value(f, self.lines));
+        self.facts.defaults.push(DefaultFact {
+            id: node.attribute("id").map(str::to_owned),
+            pos: self.pos(node),
+            field: many2one("field_id"),
+            names: last("field_id").and_then(|f| domain::searched_field(f.attribute("search")?)),
+            empty: last("json_value").map(writes_empty_json),
+            user: many2one("user_id"),
+            company: many2one("company_id"),
+            conditional: last("condition").map(|f| char_value(f).is_some()),
+        });
     }
 
     /// Odoo takes an `eval` over the text next to it, and only a run tells what that gives.
@@ -561,7 +587,7 @@ impl Walker<'_> {
             id: node.attribute("id").map(str::to_owned),
             model: written("res_model"),
             view_mode: written("view_mode"),
-            view_id: last("view_id").map_or(ActionViewId::Unset, |f| action_view_id(f, self.lines)),
+            view_id: last("view_id").map_or(Many2oneValue::Unset, |f| many2one_value(f, self.lines)),
             context_kinds: last("context").map(|f| context_view_kinds(eval_of(f).or_else(|| f.text()))),
             ..ActionFact::default()
         };
@@ -716,7 +742,7 @@ impl Walker<'_> {
             id: node.attribute("id").map(str::to_owned),
             model: written("res_model"),
             view_mode: written("view_mode"),
-            view_id: view_id.map_or(ActionViewId::Cleared, |id| ActionViewId::Ref(id.to_owned())),
+            view_id: view_id.map_or(Many2oneValue::Cleared, |id| Many2oneValue::Ref(id.to_owned())),
             context_kinds: Some(context_view_kinds(node.attribute("context"))),
             ..ActionFact::default()
         };
@@ -1282,17 +1308,28 @@ fn incremental(field: Node) -> bool {
     by_commands || field.children().any(|c| c.has_tag_name("record"))
 }
 
-/// The fields `default_*` keys name where Odoo reads a `context` for `node`: on it, and on the roots
-/// around it. An enclosing `<record>` passes its own to nothing nested in it. Any mention counts, as
-/// what a context evaluates to takes a run.
-fn context_defaults(node: Node) -> Vec<String> {
+/// The elements whose `uid` and `context` Odoo loads `node` with: it, and the roots around it. An
+/// enclosing `<record>` passes its own to nothing nested in it.
+fn env_nodes<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     let roots = node
         .ancestors()
         .skip(1)
         .filter(|n| !n.has_tag_name("record") && !n.has_tag_name("field"));
-    let contexts = std::iter::once(node)
-        .chain(roots)
-        .filter_map(|n| n.attribute("context"));
+    std::iter::once(node).chain(roots)
+}
+
+/// Whether `node` may load as another user than the superuser, or for another company than its own:
+/// `env.company` is the first of `allowed_company_ids` (18.0 `odoo/tools/convert.py:208-221`,
+/// `odoo/api.py:715-722`).
+fn other_env(node: Node) -> bool {
+    let for_company = |context: &str| !context.is_empty() && record_eval::may_hold(context, "allowed_company_ids");
+    env_nodes(node).any(|n| filled(n, "uid") || n.attribute("context").is_some_and(for_company))
+}
+
+/// The fields `default_*` keys name in the contexts Odoo loads `node` with. Any mention counts, as
+/// what a context evaluates to takes a run.
+fn context_defaults(node: Node) -> Vec<String> {
+    let contexts = env_nodes(node).filter_map(|n| n.attribute("context"));
     let keys = contexts.flat_map(|c| CONTEXT_DEFAULT.captures_iter(c));
     keys.map(|c| c[1].to_owned()).collect()
 }
@@ -1632,13 +1669,24 @@ fn bare_row_kind(row: Node) -> Option<String> {
     kind.filter(|k| !k.is_empty())
 }
 
-fn action_view_id(field: Node, lines: &Lines) -> ActionViewId {
+/// `empty_json` of what `field` writes. An `eval` of `0` writes the text `0`, which is a value.
+fn writes_empty_json(field: Node) -> bool {
+    let cleared = eval_of(field).is_some_and(|e| matches!(e.trim(), "False" | "None"));
+    cleared || char_value(field).is_some_and(|text| empty_json(&text.unwrap_or_default()))
+}
+
+/// Whether the `json_value` of an `ir.default` is no JSON, or a value that holds nothing.
+pub fn empty_json(text: &str) -> bool {
+    matches!(text.trim(), "" | "null" | "false")
+}
+
+fn many2one_value(field: Node, lines: &Lines) -> Many2oneValue {
     if !holds_record(field) {
-        return ActionViewId::Cleared;
+        return Many2oneValue::Cleared;
     }
     match written(field, lines) {
-        WrittenValue::Ids(mut ids) if ids.len() == 1 => ActionViewId::Ref(ids.remove(0).value),
-        _ => ActionViewId::Unread,
+        WrittenValue::Ids(mut ids) if ids.len() == 1 => Many2oneValue::Ref(ids.remove(0).value),
+        _ => Many2oneValue::Unread,
     }
 }
 
@@ -2981,6 +3029,34 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_user_and_the_company_a_record_loads_for() {
+        let record = |attr: &str| first_write(&format!("<record model=\"m\" {attr}/>")).other_env;
+        for attr in [
+            r#"uid="u""#,
+            r#"context="{'allowed_company_ids': [ref('c')]}""#,
+            r#"context=" dict(allowed_company_ids=[1])""#,
+            r#"context="{'lang': 'fr_FR', **{'a': 1}}""#,
+            r#"context="text""#,
+        ] {
+            assert!(record(attr), "{attr}");
+        }
+        for attr in [
+            "",
+            r#"uid="" context="" "#,
+            r#"context="{}""#,
+            r#"context="{'lang': 'allowed_company_ids'}""#,
+        ] {
+            assert!(!record(attr), "{attr}");
+        }
+        let nested = r#"<record model="m" uid="u"><field name="f"><record model="n"/></field></record>"#;
+        let other_env = |text: &str| -> Vec<bool> { analyze(text).writes.iter().map(|w| w.other_env).collect() };
+        assert_eq!(other_env(&format!("<odoo>{nested}</odoo>")), [true, false]);
+        assert_eq!(other_env(&format!(r#"<odoo uid="u">{nested}</odoo>"#)), [true, true]);
+        let data = r#"<odoo><data uid="u"><record model="m"/></data><record model="m"/></odoo>"#;
+        assert_eq!(other_env(data), [true, false]);
+    }
+
+    #[test]
     fn reads_forcecreate_as_odoo_does() {
         let no_create = |attr: &str| first_write(&format!("<record model=\"m\" {attr}/>")).no_create;
         for off in ["0", "False", "false", " OFF "] {
@@ -2995,10 +3071,11 @@ mod tests {
     #[test]
     fn reads_the_field_of_an_ir_default() {
         let default_of = |function: &str| {
-            let facts = analyze(&format!("<odoo>{function}</odoo>"));
-            facts.functions[0].default_of.clone()
+            let fact = analyze(&format!("<odoo>{function}</odoo>")).defaults.pop()?;
+            assert_eq!((fact.field, fact.empty), (Many2oneValue::Unread, Some(false)));
+            fact.names
         };
-        let found = Some(("a.b".to_owned(), "c".to_owned()));
+        let found = Some((Some("a.b".to_owned()), "c".to_owned()));
         let set = r#"model="ir.default" name="set""#;
         assert_eq!(
             default_of(&format!(r#"<function {set} eval="('a.b', 'c', ref('d'))"/>"#)),
@@ -3027,6 +3104,59 @@ mod tests {
             default_of(r#"<function model="x" name="set" eval="('a.b', 'c')"/>"#),
             None
         );
+    }
+
+    #[test]
+    fn reads_an_ir_default_record() {
+        let fact = |fields: &str| {
+            let record = format!(r#"<odoo><record id="d" model="ir.default">{fields}</record></odoo>"#);
+            analyze(&record).defaults.remove(0)
+        };
+        let bare = fact("");
+        assert_eq!((bare.id.as_deref(), bare.pos.col), (Some("d"), 7));
+        assert_eq!((bare.field, bare.names), (Many2oneValue::Unset, None));
+        assert_eq!((bare.user, bare.company), (Many2oneValue::Unset, Many2oneValue::Unset));
+        assert_eq!((bare.empty, bare.conditional), (None, None));
+
+        let by_ref = || Many2oneValue::Ref("f".to_owned());
+        assert_eq!(fact(r#"<field name="field_id" ref="f"/>"#).field, by_ref());
+        assert_eq!(fact(r#"<field name="field_id" eval="ref('f')"/>"#).field, by_ref());
+        let by_search = fact(r#"<field name="field_id" search="[('model', '=', 'a.b'), ('name', '=', 'c')]"/>"#);
+        assert_eq!(by_search.field, Many2oneValue::Unread);
+        assert_eq!(by_search.names, Some((Some("a.b".to_owned()), "c".to_owned())));
+        let by_run = fact(r#"<field name="field_id" model="ir.model.fields" eval="obj()._get('a.b', 'c').id"/>"#);
+        assert_eq!((by_run.field, by_run.names), (Many2oneValue::Unread, None));
+
+        let holders = fact(r#"<field name="user_id" ref="u"/><field name="company_id" eval="False"/>"#);
+        assert_eq!(holders.user, Many2oneValue::Ref("u".to_owned()));
+        assert_eq!(holders.company, Many2oneValue::Cleared);
+
+        let empty = |value: &str| fact(&format!(r#"<field name="json_value"{value}"#)).empty;
+        for value in [
+            ">null</field>",
+            "> false </field>",
+            "/>",
+            r#" eval="False"/>"#,
+            r#" eval="'null'"/>"#,
+        ] {
+            assert_eq!(empty(value), Some(true), "{value}");
+        }
+        for value in [
+            r#">"x"</field>"#,
+            ">0</field>",
+            r#" eval="0"/>"#,
+            r#" eval="json.dumps(False)"/>"#,
+        ] {
+            assert_eq!(empty(value), Some(false), "{value}");
+        }
+
+        let conditional = |value: &str| fact(&format!(r#"<field name="condition"{value}"#)).conditional;
+        for value in [">a=1</field>", "/>", r#" eval="'a=1'"/>"#] {
+            assert_eq!(conditional(value), Some(true), "{value}");
+        }
+        for value in [r#" eval="False"/>"#, r#" eval="text"/>"#] {
+            assert_eq!(conditional(value), Some(false), "{value}");
+        }
     }
 
     #[test]
@@ -4742,8 +4872,8 @@ mod tests {
     #[test]
     fn reads_a_view_id_as_odoo_does() {
         let view_id = |field: &str| action_facts(&action_record(field)).remove(0).view_id;
-        let by_ref = |id: &str| ActionViewId::Ref(id.to_owned());
-        assert_eq!(view_id(""), ActionViewId::Unset);
+        let by_ref = |id: &str| Many2oneValue::Ref(id.to_owned());
+        assert_eq!(view_id(""), Many2oneValue::Unset);
         for field in [
             r#"<field name="view_id" ref="v"/>"#,
             r#"<field name="view_id" eval="ref('v')"/>"#,
@@ -4760,7 +4890,7 @@ mod tests {
             r#"<field name="view_id" eval="x"/>"#,
             r#"<field name="view_id" eval="ref('v') or False"/>"#,
         ] {
-            assert_eq!(view_id(field), ActionViewId::Unread, "{field}");
+            assert_eq!(view_id(field), Many2oneValue::Unread, "{field}");
         }
         for field in [
             r#"<field name="view_id"/>"#,
@@ -4771,7 +4901,7 @@ mod tests {
             r#"<field name="view_id" eval="0"/>"#,
             r#"<field name="view_id" ref="v"/><field name="view_id" eval="False"/>"#,
         ] {
-            assert_eq!(view_id(field), ActionViewId::Cleared, "{field}");
+            assert_eq!(view_id(field), Many2oneValue::Cleared, "{field}");
         }
     }
 
@@ -4794,12 +4924,12 @@ mod tests {
     fn reads_the_views_an_act_window_tag_names() {
         let action = action_facts(r#"<act_window id="a" view_id="v" context="{'map_view_ref': 'm.v'}"/>"#).remove(0);
         assert_eq!(action.context_kinds, Some(vec!["map".to_owned()]));
-        assert_eq!(action.view_id, ActionViewId::Ref("v".to_owned()));
+        assert_eq!(action.view_id, Many2oneValue::Ref("v".to_owned()));
         assert!(action.view_kinds.is_empty());
         assert!(!action.view_of_any_kind);
         for tag in [r#"<act_window id="a" view_id=""/>"#, r#"<act_window id="a"/>"#] {
             let action = action_facts(tag).remove(0);
-            assert_eq!(action.view_id, ActionViewId::Cleared, "{tag}");
+            assert_eq!(action.view_id, Many2oneValue::Cleared, "{tag}");
             assert_eq!(action.context_kinds, Some(vec![]), "{tag}");
         }
     }

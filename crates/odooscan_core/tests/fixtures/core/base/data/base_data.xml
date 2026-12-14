@@ -1,3 +1,5 @@
 <odoo>
     <record id="main_company" model="res.company"><field name="name">Main company</field></record>
+    <record id="user_root" model="res.users"><field name="login">__system__</field></record>
+    <record id="user_admin" model="res.users"><field name="login">admin</field></record>
 </odoo>

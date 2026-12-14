@@ -1,4 +1,4 @@
-from odoo import fields, models
+from odoo import api, fields, models
 
 
 class Base(models.AbstractModel):
@@ -268,3 +268,21 @@ class IrAsset(models.Model):
     directive = fields.Char()
     path = fields.Char(required=True)
     active = fields.Boolean()
+
+
+class IrDefault(models.Model):
+    _name = "ir.default"
+
+    field_id = fields.Many2one("ir.model.fields", required=True)
+    user_id = fields.Many2one("res.users")
+    company_id = fields.Many2one("res.company")
+    condition = fields.Char()
+    json_value = fields.Char(required=True)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        return super().create(vals_list)
+
+    @api.model
+    def set(self, model, field, value, **owner):
+        return True

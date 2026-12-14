@@ -8,9 +8,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
     ActionFact, Annotation, ArchElement, ArchEmptied, ArchGivenName, ArchSubview, ArchValued, BaseSource, ClassFact,
-    ComponentItem, DataFacts, DeleteFact, Enclosing, FieldFact, FlowSummary, Heritage, JsClass, JsFacts, JsName,
-    ModelKind, OptionValue, OwlTemplate, Pos, PropItem, PyFacts, Receiver, RecordWrite, ReportFact, RouteKey, Rows,
-    RuleFact, ServerFact, Signature, Static, StaticWrite, UNREAD_TYPE, ViewFact, WrittenValue, mangled, private_name,
+    ComponentItem, DataFacts, DefaultFact, DeleteFact, Enclosing, FieldFact, FlowSummary, Heritage, JsClass, JsFacts,
+    JsName, Many2oneValue, ModelKind, OptionValue, OwlTemplate, Pos, PropItem, PyFacts, Receiver, RecordWrite,
+    ReportFact, RouteKey, Rows, RuleFact, ServerFact, Signature, Static, StaticWrite, UNREAD_TYPE, ViewFact,
+    WrittenValue, mangled, private_name,
 };
 use crate::js::{self, OWL_MODULE};
 use crate::manifest::{AutoInstall, DEPENDS_BASE};
@@ -761,8 +762,9 @@ type Writes<'m, T> = FxHashMap<String, Vec<Placed<&'m T>>>;
 /// The modules whose data give a view each `key`.
 type ViewKeys<'m> = FxHashMap<&'m str, Vec<usize>>;
 
-/// The modules whose data gives a default to each (model, field), with whether a demo file does.
-type IrDefaults<'m> = FxHashMap<(&'m str, &'m str), Vec<(usize, bool)>>;
+/// The writes of each `ir.default`, in load order, with the rank of the file and the line each
+/// loads at, None in a file only code loads.
+type IrDefaults<'m> = Vec<Vec<Placed<(Option<(usize, u32)>, &'m DefaultFact)>>>;
 
 type XmlIds<'m> = FxHashMap<String, Vec<XmlIdDef<'m>>>;
 
@@ -1262,19 +1264,20 @@ fn data_ids<'m>(
     }
 }
 
-/// The fields each `ir.default.set()` of the files manifests load gives a default, with its module
-/// and whether a demo file makes the call.
-fn ir_defaults(modules: &[Module]) -> IrDefaults<'_> {
-    let mut defaults: IrDefaults<'_> = FxHashMap::default();
-    for (mi, module) in modules.iter().enumerate() {
-        for file in module.data.iter().filter(|f| f.rank.is_some()) {
-            for (model, field) in file.facts.functions.iter().filter_map(|c| c.default_of.as_ref()) {
-                let key = (model.as_str(), field.as_str());
-                defaults.entry(key).or_default().push((mi, file.demo));
-            }
-        }
-    }
-    defaults
+fn ir_defaults<'m>(modules: &'m [Module], by_name: &FxHashMap<&str, usize>, series: Option<Series>) -> IrDefaults<'m> {
+    let order = load_order(modules, by_name, series).into_iter();
+    let writes = order.flat_map(|module| {
+        let m = &modules[module];
+        let files = loaded_data(m, m.series.or(series));
+        files.flat_map(move |f| {
+            f.facts.defaults.iter().map(move |d| {
+                let fact = (f.rank.map(|rank| (rank, d.pos.line)), d);
+                let demo = f.demo;
+                (m.name.as_str(), Placed { module, demo, fact })
+            })
+        })
+    });
+    fold_writes(writes, |(_, d)| d.id.as_ref())
 }
 
 /// Ids of records Odoo creates alongside the records of the files it loads, with their module and
@@ -1729,11 +1732,14 @@ fn load_rank(modules: &[Module], by_name: &FxHashMap<&str, usize>, series: Optio
 
 /// Folds writes of `(module name, write)`, in load order, into records: those of one id make one
 /// record, and a write without an id is a record of its own.
-fn fold_writes<'m>(writes: impl Iterator<Item = (&'m str, PlacedWrite<'m>)>) -> Vec<FoldedRecord<'m>> {
-    let mut records: Vec<FoldedRecord<'m>> = vec![];
+fn fold_writes<'m, F>(
+    writes: impl Iterator<Item = (&'m str, Placed<F>)>,
+    id: impl Fn(&F) -> Option<&String>,
+) -> Vec<Vec<Placed<F>>> {
+    let mut records: Vec<Vec<Placed<F>>> = vec![];
     let mut by_id: FxHashMap<String, usize> = FxHashMap::default();
     for (module, placed) in writes {
-        let id = placed.fact.id.as_ref().map(|id| full_id(module, id));
+        let id = id(&placed.fact).map(|id| full_id(module, id));
         let known = id.as_ref().and_then(|id| by_id.get(id)).copied();
         if let Some(at) = known {
             records[at].push(placed);
@@ -2436,7 +2442,7 @@ impl<'m> Index<'m> {
             unlinked_models: unlinked_models(modules),
             data_fields: DataFields::default(),
             derived,
-            ir_defaults: ir_defaults(modules),
+            ir_defaults: ir_defaults(modules, &by_name, default_series),
             view_keys,
             templates: Inheritance::new(template_nodes(modules, &templates_loaded)),
             routes: routing::Table::of_modules(modules),
@@ -2524,7 +2530,7 @@ impl<'m> Index<'m> {
             })
         });
         let mut fields = DataFields::default();
-        for record in fold_writes(writes) {
+        for record in fold_writes(writes, |w| w.id.as_ref()) {
             let data: FoldedRecord = record.iter().filter(|w| !w.demo).copied().collect();
             // Of the two readings of a record a demo reader takes the first, and `Scope::holds`
             // hides a demo one from a data reader, so the demo reading goes ahead. A demo reader
@@ -4672,11 +4678,81 @@ impl<'m> Index<'m> {
             .or_else(|| kept().find(|f| f.model.is_none_or(on)))
     }
 
-    /// Whether a module in `scope` gives `field` of `model` an `ir.default`. One of a demo file is no
-    /// default for `demo` false: it loads after the data, and only where demo data does.
-    pub fn ir_default(&self, model: &str, field: &str, scope: &Scope, demo: bool) -> bool {
-        let defaults = self.ir_defaults.get(&(model, field));
-        defaults.is_some_and(|d| d.iter().any(|&(mi, in_demo)| scope.sees(mi) && (demo || !in_demo)))
+    /// Whether an `ir.default` gives `field` of `model` a value when Odoo loads the file and line
+    /// `at` of module `reader`. Each is read twice, with none of the writes that may load before or
+    /// after and with all of them, and counts if either helps. `zero` tells whether a value that
+    /// holds nothing fills the field too, and `other_env` is that of the record.
+    pub fn ir_default(
+        &self,
+        (model, field): (&str, &str),
+        scope: &Scope,
+        (reader, at): (usize, Option<(usize, u32)>),
+        series: Option<Series>,
+        other_env: bool,
+        zero: impl Fn() -> bool,
+    ) -> bool {
+        let names = |mi: usize, d: &DefaultFact| self.names_default(mi, d, (model, field), series);
+        let before = |w: &Placed<(Option<(usize, u32)>, &DefaultFact)>| {
+            if w.module != reader {
+                return (w.fact.0.is_some() && self.loads_after(reader, w.module)).then_some(true);
+            }
+            let (written, read) = w.fact.0.zip(at)?;
+            (written != read).then_some(written < read)
+        };
+        let fills = |writes: &[(usize, &DefaultFact)]| {
+            let empty = writes.iter().rev().find_map(|(_, d)| d.empty);
+            writes.iter().rev().find_map(|(mi, d)| names(*mi, d)) == Some(true)
+                && writes.iter().rev().find_map(|(_, d)| d.conditional) != Some(true)
+                && (other_env || self.serves_superuser(writes))
+                && empty.is_some_and(|empty| !empty || zero())
+        };
+        let on_field = |w: &Placed<(Option<(usize, u32)>, &DefaultFact)>| names(w.module, w.fact.1) == Some(true);
+        self.ir_defaults
+            .iter()
+            .filter(|w| w.iter().any(on_field))
+            .any(|writes| {
+                [false, true].into_iter().any(|unsure| {
+                    let held = writes.iter().filter(|w| scope.reads(w) && before(w).unwrap_or(unsure));
+                    fills(&held.map(|w| (w.module, w.fact.1)).collect::<Vec<_>>())
+                })
+            })
+    }
+
+    /// Whether the `field_id` a write of module `mi` gives an `ir.default` is `field` of `model`,
+    /// or a field only a run tells. None without one.
+    fn names_default(
+        &self,
+        mi: usize,
+        write: &DefaultFact,
+        (model, field): (&str, &str),
+        series: Option<Series>,
+    ) -> Option<bool> {
+        if let Some((on, name)) = &write.names {
+            return Some(name == field && on.as_ref().is_none_or(|on| on == model));
+        }
+        let Many2oneValue::Ref(id) = &write.field else {
+            return (write.field != Many2oneValue::Unset).then_some(write.field == Many2oneValue::Unread);
+        };
+        let id = full_id(&self.modules[mi].name, id);
+        let prefixes = field_id_prefixes(model, self.classes(model), series);
+        let local = id.split_once('.').map_or(id.as_str(), |(_, local)| local);
+        let spelled = prefixes.iter().any(|p| local.strip_prefix(p.as_str()) == Some(field));
+        // An id whose model only a run tells may name any field.
+        let models = self.record_models(&id, series);
+        Some(models.is_none_or(|m| spelled && m.contains(&"ir.model.fields")))
+    }
+
+    /// Whether the `ir.default` that `writes` leave applies to the superuser, who loads the data
+    /// files (18.0 `odoo/modules/loading.py:430`, 20.0 `:380`), in its own company.
+    fn serves_superuser(&self, writes: &[(usize, &DefaultFact)]) -> bool {
+        let free = |of: fn(&DefaultFact) -> &Many2oneValue, own: &str| {
+            let last = writes.iter().rfind(|(_, d)| *of(d) != Many2oneValue::Unset);
+            last.is_none_or(|(mi, d)| match of(d) {
+                Many2oneValue::Ref(id) => full_id(&self.modules[*mi].name, id) == own,
+                _ => true,
+            })
+        };
+        free(|d| &d.user, "base.user_root") && free(|d| &d.company, "base.main_company")
     }
 
     /// Whether `field` is `id`, which every table of a model has, or a column of `model` that no
@@ -6270,10 +6346,106 @@ mod tests {
             (name, PlacedWrite { module, demo, fact })
         };
         let writes = facts.writes.iter().map(|w| placed(0, "a", w));
-        let records = fold_writes(writes.chain(elsewhere.writes.iter().map(|w| placed(1, "b", w))));
+        let writes = writes.chain(elsewhere.writes.iter().map(|w| placed(1, "b", w)));
+        let records = fold_writes(writes, |w| w.id.as_ref());
         let names: Vec<_> = records.iter().map(|r| last_text(r, "name")).collect();
         assert_eq!(names, [Some("x_new"), Some("x_idless"), Some("x_other_idless"), None]);
         assert_eq!(last_text(&records[0], "ttype"), Some("char"));
+    }
+
+    /// Whether the `base.d` default fills `a.name` for a record on the first line of the file of
+    /// rank 1 of `main`, with the files of each module by rank, None for one no manifest lists, and
+    /// what their `ir.default` holds.
+    fn defaulted(series: Option<&str>, files: &[(&str, Option<usize>, &str, &str)]) -> bool {
+        let version = series.map_or(String::new(), |s| format!("'version': '{s}.1.0', "));
+        let manifest = |keys: &str| format!("{{{version}{keys}}}");
+        let mut modules = [
+            module("base", &manifest("'depends': []")),
+            module("main", &manifest("'depends': ['base']")),
+            module("side", &manifest("'depends': ['base'], 'auto_install': True")),
+        ];
+        modules[0].python.push(python_18(
+            "class A(models.Model):\n    _name = 'a'\n    name = fields.Char()\n    code = fields.Char()\n",
+        ));
+        for (name, rank, rel, fields) in files {
+            let record = format!(r#"<odoo><record id="base.d" model="ir.default">{fields}</record></odoo>"#);
+            let mut file = data_file(rel, xml::analyze(&record, None));
+            file.rank = *rank;
+            let module = modules.iter_mut().find(|m| m.name == *name).unwrap();
+            module.data.push(file);
+        }
+        let index = Index::build(&modules, None);
+        let reader = (1, Some((1, 1)));
+        index.ir_default(
+            ("a", "name"),
+            &index.scope(1),
+            reader,
+            series.and_then(Series::parse),
+            false,
+            || false,
+        )
+    }
+
+    #[test]
+    fn an_ir_default_names_its_field_in_the_spelling_of_the_series() {
+        let gives = |series, id: &str| {
+            let fields = format!(r#"<field name="field_id" ref="{id}"/><field name="json_value">1</field>"#);
+            defaulted(series, &[("base", Some(0), "data/d.xml", &fields)])
+        };
+        let (by_table, by_name) = ("field_a_name", "field_a__name");
+        assert!(gives(Some("11.0"), by_table) && !gives(Some("11.0"), by_name));
+        assert!(gives(Some("18.0"), by_name) && !gives(Some("18.0"), by_table));
+        assert!(gives(None, by_table) && gives(None, by_name));
+        for id in ["field_a__code", "main.field_a__name", "model_a", "named_by_code"] {
+            assert!(!gives(Some("18.0"), id), "{id}");
+        }
+        let fields = r#"<field name="field_id" ref="named_by_code"/><field name="json_value">1</field></record>
+            <function model="ir.model.data" name="_update_xmlids" eval="[{'xml_id': 'base.named_by_code'}]"/>
+            <record model="a">"#;
+        assert!(defaulted(Some("18.0"), &[("base", Some(0), "data/d.xml", fields)]));
+    }
+
+    #[test]
+    fn an_ir_default_counts_for_an_owner_only_a_run_tells() {
+        let gives = |owner: &str| {
+            let default = r#"<field name="field_id" ref="field_a__name"/><field name="json_value">1</field>"#;
+            let fields = format!("{default}{owner}");
+            defaulted(Some("18.0"), &[("base", Some(0), "data/d.xml", &fields)])
+        };
+        for field in ["user_id", "company_id"] {
+            assert!(gives(&format!(r#"<field name="{field}" eval="picked"/>"#)), "{field}");
+            assert!(!gives(&format!(r#"<field name="{field}" ref="other"/>"#)), "{field}");
+        }
+    }
+
+    #[test]
+    fn an_ir_default_counts_where_it_loads_first_or_may() {
+        let gives = |files: &[(&str, Option<usize>, &str, &str)]| defaulted(Some("18.0"), files);
+        let full = r#"<field name="field_id" ref="base.field_a__name"/><field name="json_value">1</field>"#;
+        assert!(gives(&[("base", Some(2), "data/d.xml", full)]));
+        assert!(gives(&[("main", Some(0), "data/d.xml", full)]));
+        assert!(gives(&[("main", Some(1), "data/d.xml", full)]));
+        assert!(!gives(&[("main", Some(2), "data/d.xml", full)]));
+        // Only a run tells when code loads a file, and one nothing loads gives nothing.
+        assert!(gives(&[("main", None, "data/template/d.xml", full)]));
+        assert!(!gives(&[("main", None, "data/d.xml", full)]));
+    }
+
+    #[test]
+    fn a_rewrite_takes_an_ir_default_away_only_where_it_surely_loads_first() {
+        let full = r#"<field name="field_id" ref="base.field_a__name"/><field name="json_value">1</field>"#;
+        let null = r#"<field name="json_value">null</field>"#;
+        let gives = |module, rank, rel| {
+            let files = [("base", Some(0), "data/d.xml", full), (module, rank, rel, null)];
+            defaulted(Some("18.0"), &files)
+        };
+        assert!(!gives("base", Some(1), "data/e.xml"));
+        assert!(!gives("main", Some(0), "data/e.xml"));
+        assert!(gives("main", Some(1), "data/e.xml"));
+        assert!(gives("main", Some(2), "data/e.xml"));
+        assert!(gives("main", None, "data/template/e.xml"));
+        // Odoo installs `side` with `base`, ahead of `main` or after it.
+        assert!(gives("side", Some(0), "data/e.xml"));
     }
 
     #[test]

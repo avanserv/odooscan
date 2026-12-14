@@ -1377,6 +1377,9 @@ pub struct RecordWrite {
     pub csv: bool,
     /// The fields a `default_*` key names in the `context` of the record or of the roots around it.
     pub context_defaults: Vec<String>,
+    /// A `uid` or a `context` of the same elements may make it load as another user or for another
+    /// company than the superuser and its own.
+    pub other_env: bool,
     /// `forcecreate` is false, so the author expects the record to exist.
     pub no_create: bool,
 }
@@ -1426,8 +1429,23 @@ pub struct AccessRow {
 pub struct FunctionCall {
     pub model: String,
     pub method: Spanned<String>,
-    /// The model and the field of a literal `ir.default.set()`.
-    pub default_of: Option<(String, String)>,
+}
+
+/// One write to an `ir.default`: a record, a CSV row or a call of `set()`.
+#[derive(Debug, Default)]
+pub struct DefaultFact {
+    pub id: Option<String>,
+    pub pos: Pos,
+    pub field: Many2oneValue,
+    /// The model, None when only a run tells it, and the field a `search` finds or a `set()` takes,
+    /// with an unread `field`.
+    pub names: Option<(Option<String>, String)>,
+    /// Whether the `json_value` it gives holds nothing, as `null` and `false` do, None without one.
+    pub empty: Option<bool>,
+    pub user: Many2oneValue,
+    pub company: Many2oneValue,
+    /// Whether it gives a `condition`, false for one only a run tells, None without a write.
+    pub conditional: Option<bool>,
 }
 
 /// A `<delete>`: the record its `id` names, and with a `search` any record of its model.
@@ -1464,16 +1482,16 @@ impl ActionValue {
     }
 }
 
-/// What one write gives the `view_id` of a window action. `Cleared` replaces the view an earlier
-/// write gave, which `Unset` leaves.
+/// What one write gives a many2one. `Cleared` replaces the record an earlier write gave, which
+/// `Unset` leaves.
 #[derive(Debug, Default, PartialEq)]
-pub enum ActionViewId {
+pub enum Many2oneValue {
     #[default]
     Unset,
     Cleared,
     /// An XML id, which the module of the write resolves.
     Ref(String),
-    /// A view only a run tells.
+    /// A record only a run tells.
     Unread,
 }
 
@@ -1484,7 +1502,7 @@ pub struct ActionFact {
     pub id: Option<String>,
     pub model: ActionValue,
     pub view_mode: ActionValue,
-    pub view_id: ActionViewId,
+    pub view_id: Many2oneValue,
     /// The types of the `<kind>_view_ref` keys of the `context` it writes, None without a write.
     pub context_kinds: Option<Vec<String>>,
     /// The types its rows of `view_ids` name a view for.
@@ -1658,6 +1676,7 @@ pub struct DataFacts {
     pub servers: Vec<ServerFact>,
     pub reports: Vec<ReportFact>,
     pub functions: Vec<FunctionCall>,
+    pub defaults: Vec<DefaultFact>,
     pub deletes: Vec<DeleteFact>,
     pub diags: Vec<RawDiag>,
     /// The file does not decode or parse, or Odoo refuses it, so these facts say nothing of what
