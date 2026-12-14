@@ -1,0 +1,24 @@
+<odoo>
+    <record id="partner_stray_tiles" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <templates>
+                    <t t-name="kanban-box">
+                        <field name="name"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_stray_sheet" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <div class="oe_chatter"/>
+            </form>
+        </field>
+    </record>
+</odoo>

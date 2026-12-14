@@ -5550,6 +5550,84 @@ impl<'m> Index<'m> {
         }
     }
 
+    /// Whether the kanban that a `kanban-box` of `view`, a record of module `by`, joins is known to
+    /// have no `card` template once every view `by` finds applies. With `for_card`, the box takes
+    /// the place of the parent's `card`, so only a view that gives one again matters. False when a
+    /// later record of `by` replaces the arch of `view`.
+    pub fn lacks_card(&self, view: &ViewFact, for_card: bool, by: usize) -> bool {
+        if view.card == Some(true) {
+            return false;
+        }
+        let Some(start) = view.id.as_deref().or(view.inherit.as_deref()) else {
+            return for_card || !view.unread_parent;
+        };
+        let id = full_id(&self.modules[by].name, start);
+        let rewritten = || self.last_arch(&id, by).is_some_and(|last| !std::ptr::eq(last, view));
+        if view.id.is_some() && rewritten() {
+            return false;
+        }
+        (for_card || self.no_card_above(view, &id, by)) && !self.card_beside(&id, by)
+    }
+
+    /// Whether neither `view` nor an arch from the view `id` up gives a `card` template that stays,
+    /// as module `by` finds the records. False when one of them is not read. A replaced `card`
+    /// tells only in a tree where no field holds a kanban, which may be the one that lost it.
+    fn no_card_above(&self, view: &ViewFact, id: &str, by: usize) -> bool {
+        let Some(arches) = self.arches_above(id.to_owned(), by) else {
+            return false;
+        };
+        let kanban = |subview: &ArchSubview| subview.tag == "kanban";
+        let top = self.views.top(id.to_owned());
+        let sole = !self.views.any(&top, |_, fact| fact.subviews.iter().any(kanban));
+        let cards = std::iter::once(view).chain(arches).filter_map(|arch| arch.card);
+        cards.into_iter().find(|given| *given || sole) != Some(true)
+    }
+
+    /// The arch of the view `id` and of each view above it, nearest first, as `last_arch` reads
+    /// them. None when it does not read one, or two records name different parents.
+    fn arches_above(&self, mut id: String, by: usize) -> Option<Vec<&'m ViewFact>> {
+        let mut arches = vec![];
+        for _ in 0..32 {
+            arches.push(self.last_arch(&id, by)?);
+            match self.views.parents(&id)[..] {
+                [] => return Some(arches),
+                [parent] => id = parent.to_owned(),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The record whose arch Odoo keeps for the view `id`, as module `by` finds it: the last to
+    /// write one, since each replaces the arch before it. None when the scan does not read that
+    /// arch, the parent of the view, the record that creates it or a view file of that module.
+    fn last_arch(&self, id: &str, by: usize) -> Option<&'m ViewFact> {
+        let nodes = self.views.nodes.get(id)?;
+        owner_node(id, nodes, self.modules).filter(|n| !self.modules[n.module].lost_views())?;
+        let last = nodes
+            .iter()
+            .filter(|n| self.sees(by, n.module) && (n.fact.has_arch || n.fact.arch_unread))
+            .max_by_key(|n| (self.load_rank[n.module], n.order))?;
+        let unread = last.fact.arch_unread || nodes.iter().any(|n| n.fact.unread_parent);
+        (!unread).then_some(last.fact)
+    }
+
+    /// Whether a view that may apply with `id` without being above it may give a `card` template,
+    /// as module `by` finds the records. The priority and the database id decide which of two
+    /// extensions of a view applies last, so one that gives it counts wherever it stands.
+    fn card_beside(&self, id: &str, by: usize) -> bool {
+        let above = self.views.upward(id);
+        let top = self.views.top(id.to_owned());
+        self.views.any(&top, |module, fact| {
+            let Some(view) = fact.id.as_deref() else { return false };
+            let view = full_id(&self.modules[module].name, view);
+            (fact.card == Some(true) || fact.arch_unread)
+                && self.sees(by, module)
+                && !above.contains(view.as_str())
+                && self.views.combines(&view, id, self.modules)
+        })
+    }
+
     /// The id and nodes of the view at the root of `id`'s inheritance. None when the top is a view
     /// only other modules' untyped records write, none of them a parent: Odoo sets the type only at
     /// create, from the owner's record, which gives the parent too unless a later record writes it.

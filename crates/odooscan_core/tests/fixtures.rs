@@ -404,7 +404,11 @@ fn raw_severity_follows_the_module_series_and_the_view_type() {
 
 #[test]
 fn kanban_box_severity_follows_the_module_series() {
-    let expected = [("bad_sale", Severity::Warning), ("modern19", Severity::Error)];
+    let expected = [
+        ("arch_markup181", Severity::Error),
+        ("bad_sale", Severity::Warning),
+        ("modern19", Severity::Error),
+    ];
     assert_eq!(severities("OD326"), expected.map(|(m, s)| (m.to_owned(), s)));
 }
 
@@ -412,6 +416,7 @@ fn kanban_box_severity_follows_the_module_series() {
 fn chatter_div_is_reported_from_saas_17_2() {
     let expected = [
         ("arch_directives191", Severity::Warning),
+        ("arch_markup181", Severity::Warning),
         ("bad_sale", Severity::Warning),
         ("web_keys", Severity::Warning),
         ("web_keys172", Severity::Warning),

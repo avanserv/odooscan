@@ -15,12 +15,12 @@ use crate::bundles::{self, XML_IN_BUNDLES};
 use crate::csvdata::DATA_TRANSLATIONS;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview, ArchValued,
-    ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, CsvCell, DataFacts, Definition, DefinitionSource,
-    DomainFact, Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass,
-    JsFacts, JsName, Many2oneValue, MethodDef, Migrate, ModelKind, NestedColumn, OptionValue, OrmCall, OwlTemplate,
-    Pos, PyFacts, RawDiag, RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact,
-    ServerFact, Signature, Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue,
-    XmlDef, XmlRef, private_name,
+    ArchWidget, BaseSource, BoxPlace, ClassBase, ClassFact, ComponentTag, CsvCell, DataFacts, Definition,
+    DefinitionSource, DomainFact, Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact,
+    ImportGuard, JsClass, JsFacts, JsName, Many2oneValue, MethodDef, Migrate, ModelKind, NestedColumn, OptionValue,
+    OrmCall, OwlTemplate, Pos, PyFacts, RawDiag, RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey,
+    RowsClear, RuleFact, ServerFact, Signature, Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE,
+    ViewFact, WrittenValue, XmlDef, XmlRef, private_name,
 };
 use crate::grants::{self, AttachmentGrant, Grant, Grants};
 use crate::imports::{AddonImport, Fault, Graph, ROOT};
@@ -849,7 +849,7 @@ fn refused_file_names<'m>(index: &Index<'m>, mi: usize, series: Option<Series>, 
 }
 
 /// OD325 on the `t-esc` of a view the server renders, or of one whose directives it validates. It
-/// needs no index: a view whose tree is out of reach falls back to its own type. Odoo refuses
+/// runs without base: a view whose tree is out of reach falls back to its own type. Odoo refuses
 /// `t-out` too in a view without templates, so the rename would only hide the finding there.
 fn removed_escapes<'m>(index: &Index<'m>, mi: usize, out: &mut Out<'m>) {
     let module = &index.modules[mi];
@@ -879,12 +879,18 @@ fn removed_escapes<'m>(index: &Index<'m>, mi: usize, out: &mut Out<'m>) {
 /// inherits or updates a view out of the scan: that root may be QWeb, whatever tag, a `<form>`
 /// among them, opens the arch.
 fn validated_kind<'a>(index: &'a Index, mi: usize, module: &Module, view: &'a ViewFact) -> Option<&'a str> {
+    let kind = known_kind(index, mi, module, view)?;
+    (kind != QWEB && !unvalidated_view(index, mi, module, view)).then_some(kind)
+}
+
+/// The type of the tree `view` belongs to, else the one the record writes. None when neither tells,
+/// as for a view that writes no type under a parent out of the scan.
+fn known_kind<'a>(index: &'a Index, mi: usize, module: &Module, view: &'a ViewFact) -> Option<&'a str> {
     let root = match view.inherit.as_deref().or(view.id.as_deref()) {
         Some(start) => index.tree_type(full_id(&module.name, start), mi),
         None => view.kind.as_deref(),
     };
-    let kind = root.or(view.written_type.as_deref())?;
-    (kind != QWEB && !unvalidated_view(index, mi, module, view)).then_some(kind)
+    root.or(view.written_type.as_deref())
 }
 
 /// The first series that refuses a view holding a directive its type does not allow
@@ -1026,10 +1032,26 @@ fn tree_holds(index: &Index, mi: usize, view: &ViewFact, holds: impl Fn(usize, &
 /// record inheriting a `<template>` is: the server renders its markup as it is.
 fn dropped_markup<'m>(index: &Index<'m>, mi: usize, out: &mut Out<'m>) {
     let module = &index.modules[mi];
-    for file in &module.data {
+    for file in module.data.iter().filter(|f| f.rank.is_some()) {
         for view in file.facts.views.iter().filter(|v| !qweb_view(index, mi, module, v)) {
-            out.diags
-                .extend(view.dropped.iter().map(|d| (file.path.as_path(), d.clone())));
+            let lacks = |place| place == BoxPlace::Own || index.lacks_card(view, place == BoxPlace::ForCard, mi);
+            for found in view.boxes.iter().filter(|b| lacks(b.place)) {
+                out.push(
+                    &file.path,
+                    "OD326",
+                    found.pos,
+                    "the kanban-box template is renamed card",
+                );
+            }
+            for chatter in &view.chatters {
+                let drawn_in = chatter.drawn_in.as_deref();
+                let kind = drawn_in.or_else(|| known_kind(index, mi, module, view));
+                if kind.is_none_or(|k| k == "form") {
+                    let message =
+                        "a div with class oe_chatter renders as a plain div, without the chatter; write <chatter/>";
+                    out.push(&file.path, "OD327", chatter.pos, message);
+                }
+            }
         }
     }
 }
@@ -9583,7 +9605,6 @@ mod tests {
     #[test]
     fn a_t_raw_is_worded_by_the_type_and_the_series() {
         let drawn = |tag: &str| arch_view("v", "", &format!(r#"<{tag}><p t-raw="a"/></{tag}>"#));
-        let parent = |id: &str| format!(r#"<field name="inherit_id" ref="{id}"/>"#);
         let spec = r#"<p position="after"><p t-raw="a"/></p>"#;
         let template = r#"<template id="t"><p t-raw="a"/></template>"#.to_owned();
         let typed = arch_view(
@@ -9591,18 +9612,18 @@ mod tests {
             r#"<field name="type">qweb</field>"#,
             r#"<div><p t-raw="a"/></div>"#,
         );
-        let outside = arch_view("v", &parent("other.v"), spec);
+        let outside = arch_view("v", &inherits("other.v"), spec);
         let typed_outside = arch_view(
             "v",
-            &format!(r#"{}<field name="type">form</field>"#, parent("other.v")),
+            &format!(r#"{}<field name="type">form</field>"#, inherits("other.v")),
             spec,
         );
         let update = |arch: &str| arch_view("other.v", "", arch);
-        let updated_child = format!("{}{}", update("<div/>"), arch_view("v", &parent("other.v"), spec));
+        let updated_child = format!("{}{}", update("<div/>"), arch_view("v", &inherits("other.v"), spec));
         let extended = format!(
             "{}{}",
             arch_view("k", "", "<kanban/>"),
-            arch_view("v", &parent("k"), spec)
+            arch_view("v", &inherits("k"), spec)
         );
         // The loader types a `<template>` QWeb whatever it extends, so Odoo does not validate it.
         let skipped = format!(
@@ -9651,12 +9672,11 @@ mod tests {
     fn a_t_esc_is_fixed_where_templates_are_drawn() {
         let escape = r#"<span t-esc="a"/>"#;
         let within = |tag: &str| format!("<{tag}>{escape}</{tag}>");
-        let parent = |id: &str| format!(r#"<field name="inherit_id" ref="{id}"/>"#);
         let extended = |root: &str, spec: &str| {
             format!(
                 "{}{}",
                 arch_view("r", "", &format!("<{root}/>")),
-                arch_view("v", &parent("r"), spec)
+                arch_view("v", &inherits("r"), spec)
             )
         };
         let nested = |tag: &str| {
@@ -9737,7 +9757,11 @@ mod tests {
         }
         // The root may be QWeb or not, so nothing tells what Odoo does.
         assert_eq!(
-            arch_findings("OD325", "saas~19.1", &arch_view("v", &parent("other.v"), &under("//t"))),
+            arch_findings(
+                "OD325",
+                "saas~19.1",
+                &arch_view("v", &inherits("other.v"), &under("//t"))
+            ),
             []
         );
         // An update writing no type keeps the stored one, which the root tag does not tell.
@@ -9751,14 +9775,341 @@ mod tests {
         }
         let typed = arch_view(
             "v",
-            &format!(r#"{}<field name="type">form</field>"#, parent("other.v")),
+            &format!(r#"{}<field name="type">form</field>"#, inherits("other.v")),
             &under("//t"),
         );
         assert_eq!(outcomes(arch_findings("OD325", "saas~19.1", &typed)), [(true, false)]);
         // A view of the tree locates by the name the fix would rewrite.
-        let guard = arch_view("g", &parent("v"), r#"<span t-esc="a" position="after"/>"#);
+        let guard = arch_view("g", &inherits("v"), r#"<span t-esc="a" position="after"/>"#);
         let guarded = format!("{}{guard}", arch_view("v", "", &within("kanban")));
         assert_eq!(outcomes(arch_findings("OD325", "saas~19.1", &guarded)), [(true, false)]);
+    }
+
+    const BOX: &str = r#"<t t-name="kanban-box"/>"#;
+    const CARD: &str = r#"<t t-name="card"/>"#;
+
+    fn tiles(content: &str) -> String {
+        format!("<kanban><templates>{content}</templates></kanban>")
+    }
+
+    fn inherits(parent: &str) -> String {
+        format!(r#"<field name="inherit_id" ref="{parent}"/>"#)
+    }
+
+    fn spec_in_templates(content: &str) -> String {
+        format!(r#"<xpath expr="//templates" position="inside">{content}</xpath>"#)
+    }
+
+    /// The record `id` adding `content` to the templates of `parent`.
+    fn adds(id: &str, parent: &str, content: &str) -> String {
+        arch_view(id, &inherits(parent), &spec_in_templates(content))
+    }
+
+    /// The record `id` putting `content` in place of the card of `parent`.
+    fn for_card(id: &str, parent: &str, content: &str) -> String {
+        let spec = format!(r#"<t t-name="card" position="replace">{content}</t>"#);
+        arch_view(id, &inherits(parent), &spec)
+    }
+
+    /// How many `kanban-box` the first of `modules` is reported for, each with its `depends` and
+    /// the views of its one data file.
+    fn boxes_found(modules: &[(&str, &str, &str)]) -> usize {
+        let files: Vec<_> = modules.iter().map(|&(_, _, views)| [(0, views)]).collect();
+        let modules = modules.iter().zip(&files);
+        let modules: Vec<ArchModule> = modules
+            .map(|(&(name, depends, _), f)| (name, depends, &f[..]))
+            .collect();
+        tree_findings("OD326", "saas~18.1", &modules).len()
+    }
+
+    #[test]
+    fn a_kanban_box_is_reported_where_the_views_above_leave_no_card() {
+        let root = |content: &str| arch_view("p", "", &tiles(content));
+        let sheet = |content: &str| {
+            let field = format!(r#"<form><field name="line_ids">{}</field></form>"#, tiles(content));
+            arch_view("p", "", &field)
+        };
+        let typed = |fields: &str, arch: &str| arch_view("v", &format!("{}{fields}", inherits("p")), arch);
+        let within = spec_in_templates(BOX);
+        let searched = r#"<field name="inherit_id" search="[]"/>"#;
+        let both = format!("{BOX}{CARD}");
+        let opened = format!(r#"<field name="line_ids" position="inside">{}</field>"#, tiles(BOX));
+        let swapped = format!(r#"<t t-name="card" position="replace">{BOX}</t>"#);
+        let unread = r#"<record id="p" model="ir.ui.view"><field name="arch_base">a</field></record>"#;
+        let ranked =
+            |id: &str| format!(r#"<record id="{id}" model="ir.ui.view"><field name="priority">9</field></record>"#);
+        let unnamed = |record: String| record.replace(r#" id="v""#, "");
+        let keeps = r#"<t t-name="card" position="after"><p/></t>"#;
+        for (found, views) in [
+            (1, vec![root(""), adds("v", "p", BOX)]),
+            (0, vec![root(CARD), adds("v", "p", BOX)]),
+            (1, vec![sheet(""), adds("v", "p", BOX)]),
+            (0, vec![sheet(CARD), adds("v", "p", BOX)]),
+            (1, vec![arch_view("v", "", &tiles(BOX))]),
+            // The nearest view that gives or replaces one tells.
+            (0, vec![root(CARD), adds("q", "p", "<p/>"), adds("v", "q", BOX)]),
+            (0, vec![root(""), adds("q", "p", CARD), adds("v", "q", BOX)]),
+            (1, vec![root(CARD), for_card("q", "p", ""), adds("v", "q", BOX)]),
+            (0, vec![root(CARD), for_card("q", "p", CARD), adds("v", "q", BOX)]),
+            (
+                0,
+                vec![root(CARD), arch_view("q", &inherits("p"), keeps), adds("v", "q", BOX)],
+            ),
+            // Another kanban of the form may hold the one that stays.
+            (0, vec![sheet(CARD), for_card("q", "p", ""), adds("v", "q", BOX)]),
+            (1, vec![sheet(CARD), for_card("v", "p", BOX)]),
+            (1, vec![root(CARD), for_card("v", "p", BOX)]),
+            (0, vec![root(CARD), for_card("v", "p", &format!("{BOX}{CARD}"))]),
+            (
+                0,
+                vec![root(CARD), typed(r#"<field name="mode">primary</field>"#, &within)],
+            ),
+            // Nothing tells what a parent out of reach holds, but its card is replaced.
+            (0, vec![adds("v", "other.p", BOX)]),
+            (1, vec![for_card("v", "other.p", BOX)]),
+            (0, vec![arch_view("v", searched, &within)]),
+            (0, vec![unnamed(arch_view("v", searched, &within))]),
+            (1, vec![unnamed(arch_view("v", searched, &swapped))]),
+            (0, vec![unnamed(arch_view("v", searched, &swapped.replace(BOX, &both)))]),
+            (
+                0,
+                vec![unnamed(arch_view(
+                    "v",
+                    "",
+                    &format!("<card><templates>{both}</templates></card>"),
+                ))],
+            ),
+            (0, vec![unread.to_owned(), adds("v", "p", BOX)]),
+            (0, vec![root(""), unread.to_owned(), adds("v", "p", BOX)]),
+            // A record that writes no arch leaves the one before it.
+            (0, vec![root(CARD), ranked("p"), adds("v", "p", BOX)]),
+            (1, vec![root(""), adds("v", "p", BOX), ranked("v")]),
+            // A kanban the arch opens has the templates it opens with, whatever the parent holds.
+            (1, vec![sheet(CARD), arch_view("v", &inherits("p"), &opened)]),
+            // A view without an id still has a parent.
+            (1, vec![root(""), unnamed(adds("v", "p", BOX))]),
+            (0, vec![root(CARD), unnamed(adds("v", "p", BOX))]),
+        ] {
+            assert_eq!(boxes_found(&[("main", "", &views.concat())]), found, "{views:?}");
+        }
+    }
+
+    #[test]
+    fn a_kanban_a_field_holds_is_not_the_one_a_box_joins() {
+        let lines = r#"<field name="line_ids">"#;
+        let root = |field: &str| {
+            arch_view(
+                "p",
+                "",
+                &format!("<kanban>{field}<templates>{CARD}</templates></kanban>"),
+            )
+        };
+        let nested = root(&format!("{lines}{}</field>", tiles(CARD)));
+        let plain = root(r#"<field name="line_ids"/>"#);
+        let removes = |expr: &str| {
+            let spec = format!(r#"<xpath expr="{expr}" position="replace"/>"#);
+            format!("{}{}", arch_view("q", &inherits("p"), &spec), adds("v", "q", BOX))
+        };
+        for (found, root, expr) in [
+            (0, &nested, "//field[@name='line_ids']/kanban"),
+            (0, &nested, "//templates"),
+            (0, &plain, "//field[@name='line_ids']/kanban"),
+            (1, &plain, "//templates"),
+        ] {
+            let views = format!("{root}{}", removes(expr));
+            assert_eq!(boxes_found(&[("main", "", &views)]), found, "{views}");
+        }
+        // The tree of a parent out of the scan may hold one, wherever the card goes.
+        let field =
+            format!(r#"<xpath expr="//field[@name='line_ids']/kanban/templates" position="inside">{BOX}</xpath>"#);
+        let drops = r#"<t t-name="card" position="replace"/>"#;
+        let both = format!("<data>{drops}{field}</data>");
+        for views in [
+            arch_view("v", &inherits("sale.f"), &both),
+            arch_view("sale.q", "", &both),
+            arch_view("q", &inherits("sale.f"), drops) + &arch_view("v", &inherits("q"), &field),
+        ] {
+            assert_eq!(boxes_found(&[("main", "", &views)]), 0, "{views}");
+        }
+        // Where the tree is read, the removal tells, with or without an id.
+        let named = arch_view(
+            "v",
+            &inherits("p"),
+            &format!("<data>{drops}{}</data>", spec_in_templates(BOX)),
+        );
+        for view in [named.replace(r#" id="v""#, ""), named] {
+            assert_eq!(boxes_found(&[("main", "", &format!("{plain}{view}"))]), 1, "{view}");
+        }
+    }
+
+    #[test]
+    fn a_card_beside_the_view_silences_a_kanban_box() {
+        let root = arch_view("p", "", &tiles(""));
+        let boxed = adds("v", "p", BOX);
+        let mode = r#"<field name="mode">primary</field>"#;
+        let spec = spec_in_templates(CARD);
+        let primary = arch_view("s", &format!("{}{mode}", inherits("p")), &spec);
+        let unread = format!(
+            r#"<record id="s" model="ir.ui.view">{}<field name="arch_base">a</field></record>"#,
+            inherits("p")
+        );
+        for (found, beside) in [
+            (0, adds("s", "p", CARD)),
+            (0, adds("s", "v", CARD)),
+            (1, adds("s", "p", "<p/>")),
+            (1, primary),
+            (0, unread),
+        ] {
+            let views = format!("{root}{boxed}{beside}");
+            assert_eq!(boxes_found(&[("main", "", &views)]), found, "{beside}");
+        }
+        // Either extension of the parent may apply last.
+        let replaced = format!(
+            "{}{}{}",
+            arch_view("p", "", &tiles(CARD)),
+            for_card("v", "p", BOX),
+            adds("s", "p", CARD)
+        );
+        assert_eq!(boxes_found(&[("main", "", &replaced)]), 0);
+        let removed = replaced.replace(r#"id="s""#, r#"id="s2""#) + &for_card("s", "p", "");
+        assert_eq!(boxes_found(&[("main", "", &removed)]), 0);
+
+        // Only the modules it depends on are sure to be installed.
+        let base = ("xbase", "", root.as_str());
+        let (boxed, beside) = (adds("v", "xbase.p", BOX), adds("s", "xbase.p", CARD));
+        let main = |depends| ("main", depends, boxed.as_str());
+        let side = |depends| ("xside", depends, beside.as_str());
+        assert_eq!(boxes_found(&[main("'xside'"), side("'xbase'"), base]), 0);
+        assert_eq!(boxes_found(&[main("'xbase'"), side("'xbase'"), base]), 1);
+        assert_eq!(boxes_found(&[main("'xbase'"), side("'main'"), base]), 1);
+    }
+
+    #[test]
+    fn a_kanban_box_meets_the_arch_the_last_record_leaves() {
+        let (with, without) = (tiles(CARD), tiles(""));
+        let update = |id: &str, arch: &str| arch_view(id, "", arch);
+        let boxed = adds("v", "xbase.p", BOX);
+        let scan = |depends: &str, creator: &str, updated: &str| {
+            let (creator, updated) = (update("p", creator), update("xbase.p", updated));
+            let base = ("xbase", "", creator.as_str());
+            boxes_found(&[("main", depends, &boxed), ("xside", "'xbase'", &updated), base])
+        };
+        assert_eq!(scan("'xside'", &with, &without), 1);
+        assert_eq!(scan("'xside'", &without, &with), 0);
+        // An update of a module it does not depend on may never load.
+        assert_eq!(scan("'xbase'", &with, &without), 0);
+        assert_eq!(scan("'xbase'", &without, &with), 1);
+        // Only the record that creates the view tells whether it has a parent.
+        let updated = update("xbase.p", &without);
+        assert_eq!(
+            boxes_found(&[("main", "'xside'", &boxed), ("xside", "'xbase'", &updated)]),
+            0
+        );
+
+        // A file of its module that does not parse may hold a later record.
+        let creator = update("p", &without);
+        for (found, files) in [(1, &[(0, &*creator)][..]), (0, &[(0, &*creator), (1, "<")])] {
+            let modules = [("main", "'xbase'", &[(0, &*boxed)][..]), ("xbase", "", files)];
+            assert_eq!(tree_findings("OD326", "saas~18.1", &modules).len(), found);
+        }
+
+        let local = format!("{}{}", update("p", &without), adds("v", "p", BOX));
+        assert_eq!(boxes_found(&[("main", "", &local)]), 1);
+        let rewritten = format!("{local}{}", adds("v", "p", "<p/>"));
+        assert_eq!(boxes_found(&[("main", "", &rewritten)]), 0);
+        // Which of two parents the view keeps is not read.
+        let parent = inherits("q");
+        let moving = format!(r#"<record id="v" model="ir.ui.view">{parent}</record>"#);
+        let moved = format!("{}{local}{moving}", update("q", &with));
+        assert_eq!(boxes_found(&[("main", "", &moved)]), 0);
+        // An update that names no parent finds it in the record that creates the view.
+        let spec = spec_in_templates(BOX);
+        let updating = update("xbase.q", &spec);
+        for (found, root) in [(0, &with), (1, &without)] {
+            let creator = format!("{}{}", update("p", root), adds("q", "p", "<p/>"));
+            let modules = [("main", "'xbase'", updating.as_str()), ("xbase", "", &creator)];
+            assert_eq!(boxes_found(&modules), found, "{root}");
+        }
+        let creator = format!("{}{}", update("p", &with), adds("q", "p", "<p/>"));
+        let base = ("xbase", "", creator.as_str());
+        let card = |content: &str| {
+            let spec = format!(r#"<xpath expr="//t[@t-name='card']" position="replace">{content}</xpath>"#);
+            update("xbase.q", &spec)
+        };
+        assert_eq!(boxes_found(&[("main", "'xbase'", &card(BOX)), base]), 1);
+        let below = card("") + &adds("v", "xbase.q", BOX);
+        assert_eq!(boxes_found(&[("main", "'xbase'", &below), base]), 1);
+    }
+
+    #[test]
+    fn a_chatter_div_is_reported_in_a_form() {
+        let chatter = r#"<div class="oe_chatter"/>"#;
+        let drawn = |tag: &str| arch_view("p", "", &format!("<{tag}>{chatter}</{tag}>"));
+        let spec = |expr: &str| format!(r#"<xpath expr="{expr}" position="inside">{chatter}</xpath>"#);
+        let under =
+            |fields: &str, parent: &str, arch: &str| arch_view("v", &format!("{}{fields}", inherits(parent)), arch);
+        let root =
+            |tag: &str, arch: &str| format!("{}{}", arch_view("p", "", &format!("<{tag}/>")), under("", "p", arch));
+        let typed = |kind: &str| format!(r#"<field name="type">{kind}</field>"#);
+        for (found, views) in [
+            (1, drawn("form")),
+            (0, drawn("kanban")),
+            (0, drawn("search")),
+            (0, drawn("activity")),
+            (1, root("form", &spec("//sheet"))),
+            (0, root("kanban", &spec("//t"))),
+            (0, root("form", &spec("//field[@name='line_ids']/kanban//t"))),
+            (1, root("kanban", &spec("//field[@name='line_ids']/form"))),
+            // A parent out of the scan may be a form, unless something tells its type.
+            (1, under("", "other.p", &spec("//sheet"))),
+            (0, under(&typed("kanban"), "other.p", &spec("//t"))),
+            (1, under(&typed("form"), "other.p", &spec("//t"))),
+            (
+                0,
+                under(
+                    "",
+                    "other.p",
+                    &format!(r#"<kanban position="inside">{chatter}</kanban>"#),
+                ),
+            ),
+            (
+                1,
+                under("", "other.p", &format!(r#"<sheet position="after">{chatter}</sheet>"#)),
+            ),
+            (0, arch_view("other.p", "", &format!("<search>{chatter}</search>"))),
+            // Each root of the arch may sit in another view.
+            (
+                1,
+                under(
+                    "",
+                    "other.p",
+                    &format!(r#"<kanban position="attributes"/><sheet position="after">{chatter}</sheet>"#),
+                ),
+            ),
+            (
+                0,
+                root("form", &format!(r#"<kanban position="inside">{chatter}</kanban>"#)),
+            ),
+            (
+                1,
+                root("form", &format!(r#"<kanban position="after">{chatter}</kanban>"#)),
+            ),
+            // The type the last record writes wins over the root that the first one opens with.
+            (
+                0,
+                format!(
+                    "{}{}",
+                    root("form", &spec("//t")),
+                    arch_view("p", &typed("kanban"), "<kanban/>")
+                ),
+            ),
+        ] {
+            assert_eq!(
+                tree_findings("OD327", "saas~18.1", &[("main", "", &[(0, &views)])]).len(),
+                found,
+                "{views}"
+            );
+        }
     }
 
     #[test]
@@ -9767,7 +10118,6 @@ mod tests {
             let found = tree_findings(code, "saas~19.1", modules).into_iter();
             found.map(|(line, severity, _, _)| (line, severity)).collect()
         };
-        let parent = |id: &str| format!(r#"<field name="inherit_id" ref="{id}"/>"#);
         let error = Some(Severity::Error);
 
         let template = [(0, r#"<template id="homepage"><div/></template>"#)];
@@ -9776,7 +10126,7 @@ mod tests {
         let update = [(0, update.as_str())];
         let child = arch_view(
             "v",
-            &parent("website.homepage"),
+            &inherits("website.homepage"),
             r#"<p position="after"><p t-esc="a"/></p>"#,
         );
         let updating = [("xaa", "'website'", &update[..]), ("website", "", &template)];
@@ -9806,7 +10156,7 @@ mod tests {
         let views = format!(
             "{}\n{}",
             arch_view("zzz.k", "", r#"<div><p t-raw="a"/></div>"#),
-            arch_view("v", &parent("zzz.k"), r#"<p position="after"><p t-raw="a"/></p>"#)
+            arch_view("v", &inherits("zzz.k"), r#"<p position="after"><p t-raw="a"/></p>"#)
         );
         let views = [(0, views.as_str())];
         let kanban = [("aaa", "'zzz'", &views[..]), ("zzz", "", &owner[..])];
