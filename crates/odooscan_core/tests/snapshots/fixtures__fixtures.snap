@@ -174,6 +174,7 @@ custom/bad_sale/models/models.py:51:7: OD401 model 'bad.order.line' has no ir.mo
 custom/bad_sale/models/models.py:57:9: OD113 fields_view_get() is removed; override _get_view() or get_views() instead
 custom/bad_sale/models/models.py:64:12: OD205 'name' is a Char field elsewhere and is redefined here as Text
 custom/bad_sale/models/models.py:72:19: OD131 == between secrets takes longer the more of the secret a guess gets right, which lets a caller find it a character at a time; compare them with consteq() or hmac.compare_digest()
+custom/bad_sale/models/models.py:88:7: OD401 model 'bad.order.fee' has no ir.model.access rule, so only the superuser can use it
 custom/bad_sale/models/projects.py:7:34: OD202 model 'project.project' comes from module project; add it to depends
 custom/bad_sale/models/projects.py:8:31: OD202 model 'project.task' comes from module project; add it to depends
 custom/bad_sale/models/projects.py:9:36: OD202 model 'account.analytic.line' comes from module analytic; add it to depends
@@ -1035,6 +1036,11 @@ custom/legacy17/views/partner_nickname_views.xml:1:1: OD502 'views/partner_nickn
 custom/legacy17/views/partner_pages.xml:4:20: OD311 no indexed module defines template 'legacy17.partner_motto_page'
 custom/legacy17/views/partner_pages.xml:5:20: OD311 no indexed module defines template 'legacy17.partner_ported_page'
 custom/legacy17/views/partner_ported_views.xml:1:1: OD502 'views/partner_ported_views.xml' is listed under update_xml, which Odoo ignores in this series; move it to data
+custom/legacy9/data/bases.xml:6:38: OD321 'legacy9.main_gauge' is a record of legacy9.gauge, but legacy9.entry.ledger_id takes legacy9.ledger
+custom/legacy9/data/bases.xml:7:40: OD321 'legacy9.main_gauge' is a record of legacy9.gauge, but legacy9.entry.register_id takes legacy9.register
+custom/legacy9/data/bases.xml:8:37: OD321 'legacy9.main_gauge' is a record of legacy9.gauge, but legacy9.entry.tally_id takes legacy9.tally
+custom/legacy9/data/bases.xml:12:38: OD321 'legacy9.main_gauge' is a record of legacy9.gauge, but legacy9.ask.prompt_id takes legacy9.prompt
+custom/legacy9/data/bases.xml:16:38: OD321 'legacy9.main_register' is a record of legacy9.register, but legacy9.entry.ledger_id takes legacy9.ledger
 custom/legacy9/data/calls.xml:4:41: OD314 res.partner has no method 'create_workflo'
 custom/legacy9/data/calls.xml:19:7: OD320 res.partner has no method '_nope_after_attrs'
 custom/legacy9/data/calls.xml:25:34: OD320 res.partner has no method '_nope_default_code'
@@ -1050,6 +1056,7 @@ custom/legacy9/data/res.partner-translated.csv:1:1: OD309 res.partner has no fie
 custom/legacy9/data/rewrites.xml:2:5: OD323 XML id 'rewritten_code' is already defined in data/calls.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/legacy9/data/rewrites.xml:6:5: OD323 XML id 'rewritten_state' is already defined in data/calls.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/legacy9/data/translated.xml:5:9: OD309 res.partner has no field 'name@fr'
+custom/legacy9/models/bases.py:18:7: OD401 model 'legacy9.tally' has no ir.model.access rule, so only the superuser can use it
 custom/legacy9/models/columns.py:31:33: OD203 'holder_id.ghost': legacy9.columns has no field 'ghost'
 custom/legacy9/models/columns.py:37:14: OD203 'sequence': legacy9.columns.twice has no field 'sequence'
 custom/legacy9/models/res_company.py:14:40: OD211 no parent class of res.company defines '_auto_finish', so this super() call fails
@@ -1634,6 +1641,10 @@ custom/record_values/data/references.xml:50:37: OD321 'record_values.parent_1' i
 custom/record_values/data/references.xml:54:44: OD321 'record_values.other_1' is a record of rv.other, but rv.thing.blended_heir_id takes rv.blended.heir
 custom/record_values/data/references.xml:58:37: OD321 'record_values.parent_1' is a record of rv.parent, but rv.chained.other_id takes rv.other
 custom/record_values/data/references.xml:59:29: OD322 rv.chained.state has no value 'zz'
+custom/record_values/data/references.xml:63:38: OD321 'record_values.report_1' is a record of rv.report, but rv.thing.parent_id takes rv.parent
+custom/record_values/data/references.xml:64:38: OD321 'record_values.parent_1' is a record of rv.parent, but rv.thing.report_id takes rv.report
+custom/record_values/data/references.xml:68:37: OD321 'record_values.settled_1' is a record of rv.settled, but rv.thing.other_id takes rv.other
+custom/record_values/data/references.xml:69:39: OD321 'record_values.other_1' is a record of rv.other, but rv.thing.settled_id takes rv.settled
 custom/record_values/data/replaced.xml:4:5: OD323 XML id 'replaced_later' is already defined in data/silent.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/record_values/data/rv.thing.csv:7:1: OD321 'record_values.other_1' is a record of rv.other, but rv.thing.parent_id takes rv.parent
 custom/record_values/data/rv.thing.csv:7:1: OD321 'record_values.parent_1' is a record of rv.parent, but rv.thing.other_ids takes rv.other
@@ -2123,6 +2134,7 @@ custom/sql_columns/models/delegations.py:354:39: OD224 o.name: parcel_outlet has
 custom/sql_columns/models/delegations.py:401:23: OD224 t.x_old_terminal_id: parcel_terminal has no such column, since parcel.terminal has no field x_old_terminal_id; name the column of a stored field of parcel.terminal
 custom/sql_columns/models/delegations.py:401:44: OD224 t.weight_uom_id: parcel_terminal has no such column, since parcel.terminal has no field weight_uom_id; name the column of a stored field of parcel.terminal
 custom/sql_columns/models/delegations.py:401:84: OD224 t.name: parcel_terminal has no such column, since name is a field of parcel.depot, which parcel.terminal reaches through _inherits; join parcel_depot on x_terminal_depot_id
+custom/sql_columns/models/delegations.py:426:39: OD224 t.x_tote_tag: parcel_trolley has no such column, since x_tote_tag is a field of parcel.tote, which parcel.trolley reaches through _inherits; join parcel_bag on x_tote_id
 custom/sql_columns/models/parcels.py:76:5: OD226 _auto = False leaves parcel.report without a table, and nothing creates the view parcel_report; create it in init(), or drop _auto = False
 custom/sql_columns/models/parcels.py:168:63: OD227 write_date: parcel_beacon has no such column, since parcel.beacon.write_date is not created, as parcel.beacon sets _log_access to False; drop it from the definition, or log access on the model
 custom/sql_columns/models/parcels.py:219:62: OD224 t.channel: parcel_tracker has no such column, since parcel.tracker.channel is not stored; set store=True on the field, or read it through the ORM

@@ -75,3 +75,17 @@ class SaleOrderSecret(models.Model):
         if rotated and not trusted:
             self.line_ids.unlink()
         return res
+
+
+class SaleHelpers(models.BaseModel):
+    _register = False
+
+    def rounded(self, amount):
+        return round(amount, 2)
+
+
+# Python reads BaseModel after Model, so the helper leaves this one a regular model.
+class SaleOrderFee(SaleHelpers, models.Model):
+    _name = "bad.order.fee"
+
+    amount = fields.Float()

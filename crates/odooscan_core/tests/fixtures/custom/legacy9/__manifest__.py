@@ -13,6 +13,7 @@
         "views/buttons.xml",
         "views/columns.xml",
         "views/aliases.xml",
+        "data/bases.xml",
     ],
     "demo": ["demo/rewrites.xml"],
     "assets": {"web.assets_backend": ["legacy9/static/src/**/*"]},

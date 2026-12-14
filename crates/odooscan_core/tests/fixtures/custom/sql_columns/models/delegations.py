@@ -1,4 +1,4 @@
-from odoo import fields, models
+from odoo import fields, models, release
 
 COUNTER_PARENTS = {"parcel.depot": "x_counter_depot_id"}
 MOORING_EXTRA = "parcel.boxed"
@@ -400,4 +400,28 @@ class ParcelTerminal(models.Model):
         self.env.cr.execute(
             "SELECT t.x_old_terminal_id, t.weight_uom_id, t.x_terminal_depot_id, t.name FROM parcel_terminal t"
         )
+        return self.env.cr.fetchall()
+
+
+class ParcelTote(models.Model):
+    _name = "parcel.tote"
+    _description = "Parcel tote"
+    _table = "parcel_bag"
+
+    if release.version_info < (18, 0):
+        _table = "parcel_old_bag"
+
+    x_tote_tag = fields.Char()
+
+
+# The message names the _table read, though only a run tells whether the if replaces it.
+class ParcelTrolley(models.Model):
+    _name = "parcel.trolley"
+    _description = "Parcel trolley"
+    _inherits = {"parcel.tote": "x_tote_id"}
+
+    x_tote_id = fields.Many2one("parcel.tote", required=True, ondelete="cascade")
+
+    def x_trolley_columns(self):
+        self.env.cr.execute("SELECT t.x_tote_tag FROM parcel_trolley t")
         return self.env.cr.fetchall()

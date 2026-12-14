@@ -111,10 +111,13 @@ in one file.
 
 ## OD2: models and fields
 
-Models, fields and methods, checked against every module in the dependency graph. A class is a
-model when its bases include `Model`, `TransientModel` or `AbstractModel`, their aliases `osv`,
-`osv_memory` and `osv_abstract`, or from saas~19.1 `CachedModel`. Any other base is a plain Python
-base class: only Python knows its fields and methods, so a rule whose page says so skips the model.
+Models, fields and methods, checked against every module in the dependency graph. A class is a model
+when its bases include `Model`, `TransientModel` or `AbstractModel`, their aliases `osv`,
+`osv_memory` and `osv_abstract`, or from saas~19.1 `CachedModel`. So is one on the `BaseModel` the
+file imports from Odoo: a regular model through 9.saas~9, and an abstract one from 9.saas~10, where
+`AbstractModel` is the same class, or in a module of unknown series. Any other base is a plain
+Python base class: only Python knows its fields and methods, so a rule whose page says so skips the
+model.
 
 | Code | Name | Reports |
 | --- | --- | --- |

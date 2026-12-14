@@ -1059,11 +1059,11 @@ fn field_id_prefixes(model: &str, classes: &[(usize, &ClassFact)], series: Optio
 }
 
 /// Whether `local` may be the id of a field of `class`, spelled from a table the index cannot tell:
-/// Odoo spells it by table in `series`, and none of `classes`, those of the model, sets the table or
-/// introduces the model. Only a declared field counts, so a typo on the common extension of an
-/// outside model stays reported, and only after a table that is not `known_table`, so an id of an
-/// indexed model without its module does too. `any_field` is for a class that may hold fields the
-/// scan lacks: with no field to end on, `local` tells no table from a name.
+/// Odoo spells it by table in `series`, and none of `classes`, those of the model, sets a table the
+/// scan reads or introduces the model. Only a declared field counts, so a typo on the common
+/// extension of an outside model stays reported, and only after a table that is not `known_table`,
+/// so an id of an indexed model without its module does too. `any_field` is for a class that may
+/// hold fields the scan lacks: with no field to end on, `local` tells no table from a name.
 fn unseen_table_id(
     classes: &[(usize, &ClassFact)],
     class: &ClassFact,
@@ -1073,7 +1073,8 @@ fn unseen_table_id(
     any_field: bool,
 ) -> bool {
     let by_table = series.is_none_or(|s| FieldSpelling::of(s) == FieldSpelling::ByTable);
-    let unseen = classes.iter().all(|(_, c)| !c.new_model && c.table.is_none());
+    let reads_table = |c: &ClassFact| !c.table_hidden && matches!(c.table, Some(OptionValue::Str(_)));
+    let unseen = classes.iter().all(|(_, c)| !c.new_model && !reads_table(c));
     let Some(rest) = local.strip_prefix("field_").filter(|_| by_table && unseen) else {
         return false;
     };
@@ -4552,9 +4553,19 @@ impl<'m> Index<'m> {
         self.classes(model).iter().any(|(mi, c)| c.new_model && scope.sees(*mi))
     }
 
-    /// The table of `model`: the `_table` its classes in scope set, or its name with dots made
-    /// underscores. None when they set different ones, or one Python computes.
+    /// The table of `model`, as `read_table` gives it, or None when one of its classes in scope
+    /// also binds `_table` where the scan does not read it.
     pub fn table(&self, model: &str, scope: &Scope) -> Option<String> {
+        let hides = |(mi, c): &(usize, &ClassFact)| scope.sees(*mi) && c.table_hidden;
+        if self.classes(model).iter().any(hides) {
+            return None;
+        }
+        self.read_table(model, scope)
+    }
+
+    /// The `_table` the classes of `model` in scope set where the scan reads it, or its name with
+    /// dots made underscores. None when they set different ones, or one Python computes.
+    pub fn read_table(&self, model: &str, scope: &Scope) -> Option<String> {
         let mut tables = self
             .classes(model)
             .iter()
@@ -4615,12 +4626,13 @@ impl<'m> Index<'m> {
     /// Whether a field of a module in `scope` that may be a stored Many2many keeps its rows in
     /// `table`, which it names with `relation`, or which Odoo names after the tables of its model and
     /// comodel. Odoo gives a field it does not store no table (18.0 `odoo/fields.py:4989-5009`, 20.0
-    /// `odoo/orm/fields_relational.py:1318-1340`).
+    /// `odoo/orm/fields_relational.py:1318-1340`). A model that also binds `_table` unread keeps
+    /// the table the scan reads here, as OD226 reports a model whose table no relation gives.
     pub fn relation_table(&self, table: &str, scope: &Scope) -> bool {
         let named = |model: &str, field: &FieldFact| match field.rows.as_ref().and_then(|r| r.table.as_ref()) {
             Some(Rows::Relation(relation)) => relation == table,
             Some(Rows::Comodel(comodel)) => {
-                let mut tables = [self.table(model, scope), self.table(comodel, scope)];
+                let mut tables = [self.read_table(model, scope), self.read_table(comodel, scope)];
                 tables.sort();
                 matches!(tables, [Some(a), Some(b)] if format!("{a}_{b}_rel") == table)
             }
@@ -5984,7 +5996,7 @@ impl<'m> RoutePath<'m> {
 
 /// The tables of the models a non-abstract class introduces with `_name`: each `_table` their
 /// classes set, or else the name with dots made underscores. A model with a `_table` that is no
-/// literal has none.
+/// literal has none. One that `ClassFact::table_hidden` leaves in doubt still counts.
 fn table_models<'m>(models: &Models<'m>) -> FxHashMap<String, Vec<&'m str>> {
     let mut by_table: FxHashMap<String, Vec<&'m str>> = FxHashMap::default();
     for (&model, classes) in models {
@@ -6004,7 +6016,8 @@ fn table_models<'m>(models: &Models<'m>) -> FxHashMap<String, Vec<&'m str>> {
     by_table
 }
 
-/// Each `_table` of `classes`, as None where only a run tells the value.
+/// Each `_table` of `classes` the scan reads, as None where it is no literal. One that
+/// `ClassFact::table_hidden` leaves in doubt still counts.
 fn literal_tables<'c>(classes: &[(usize, &'c ClassFact)]) -> impl Iterator<Item = Option<&'c str>> {
     let set = classes.iter().filter_map(|(_, c)| c.table.as_ref());
     set.map(|t| match t {
@@ -6239,6 +6252,25 @@ mod tests {
     }
 
     #[test]
+    fn a_table_bound_unread_keeps_the_ids_and_relations_of_the_one_read() {
+        let mut modules = [module("base", "{'version': '18.0.1.0', 'depends': []}")];
+        modules[0].python.push(python_18(
+            "class A(models.Model):\n    _name = 'a.b'\n    _table = 't'\n    if NEW:\n        _table = 'u'\n    \
+             name = fields.Char()\n    d_ids = fields.Many2many('c.d')\n\n\
+             class C(models.Model):\n    _name = 'c.d'\n",
+        ));
+        let index = Index::build(&modules, None);
+        let scope = index.scope(0);
+        assert_eq!(index.table("a.b", &scope), None);
+        assert_eq!(index.table("c.d", &scope).as_deref(), Some("c_d"));
+        assert_eq!(index.table_models("t"), ["a.b"]);
+        assert!(index.relation_table("c_d_t_rel", &scope));
+        let ten = Series::parse("10.0");
+        assert_eq!(index.field_prefixes("a.b", ten), ["field_t_"]);
+        assert!(!index.xmlid_defs("base.field_t_name", ten).is_empty());
+    }
+
+    #[test]
     fn a_table_outside_the_index_names_only_declared_fields() {
         let source = "class A(models.Model):\n    _inherit = 'a.b'\n    stock = fields.Integer()\n";
         let facts = python::analyze(source, Series::parse("10.0"));
@@ -6273,17 +6305,20 @@ mod tests {
             true
         ));
 
-        let source = "class C(models.Model):\n    _inherit = 'a.b'\n    _table = 'rack'\n";
-        let tabled = python::analyze(source, Series::parse("10.0"));
-        let classes = [(0, class), (0, &tabled.classes[0])];
-        assert!(!unseen_table_id(
-            &classes,
-            class,
-            "field_rack_stock",
-            Series::parse("10.0"),
-            |_| false,
-            true
-        ));
+        for (table, unseen) in [
+            ("    _table = 'rack'\n", false),
+            ("    _table = TABLE\n", true),
+            ("    if NEW:\n        _table = 'rack'\n", true),
+            ("    _table = 'rack'\n    if NEW:\n        _table = 'bin'\n", true),
+            ("    if NEW:\n        _table = 'bin'\n    _table = 'rack'\n", false),
+        ] {
+            let source = format!("class C(models.Model):\n    _inherit = 'a.b'\n{table}");
+            let tabled = python::analyze(&source, Series::parse("10.0"));
+            let classes = [(0, class), (0, &tabled.classes[0])];
+            let series = Series::parse("10.0");
+            let id = unseen_table_id(&classes, class, "field_shelf_stock", series, |_| false, false);
+            assert_eq!(id, unseen, "{table}");
+        }
     }
 
     #[test]
@@ -10656,6 +10691,26 @@ Order.components.Card = null;
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn a_table_bound_unread_may_be_that_of_another_model() {
+        let stands_for = |source: &str, model: &str, comodel: &str| {
+            let mut modules = base_class_modules("'base'", "");
+            modules[1].python.push(python_18(source));
+            let index = Index::build(&modules, None);
+            let kit = index.scope(index.by_name["kit"]);
+            index.stands_for(model, comodel, &kit)
+        };
+        let bound = "class Bin(models.Model):\n    _name = 'kit.bin'\n    if NEW:\n        _table = 'kit_thing'\n";
+        assert_eq!(stands_for(bound, "kit.bin", "kit.thing"), Some(true));
+        assert_eq!(stands_for(bound, "kit.thing", "kit.bin"), Some(true));
+        let extended = bound.replace("_name = 'kit.bin'", "_inherit = 'kit.other'");
+        assert_eq!(stands_for(&extended, "kit.thing", "kit.other"), Some(true));
+        let read = format!("{bound}    _table = 'kit_bin'\n");
+        assert_eq!(stands_for(&read, "kit.bin", "kit.thing"), Some(false));
+        let unread = format!("{bound}    print 'x'\n");
+        assert_eq!(stands_for(&unread, "kit.thing", "kit.bin"), Some(true));
     }
 
     #[test]

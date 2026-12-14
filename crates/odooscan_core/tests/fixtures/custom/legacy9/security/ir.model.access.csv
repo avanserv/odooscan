@@ -5,3 +5,6 @@ access_columns_user,columns user,model_legacy9_columns_user,base.group_user,1,1,
 access_ledger,ledger,model_legacy9_ledger,base.group_user,1,1,1,1
 access_gauge,gauge,model_legacy9_gauge,base.group_user,1,1,1,1
 access_columns_twice,columns twice,model_legacy9_columns_twice,base.group_user,1,1,1,1
+access_register,register,model_legacy9_register,base.group_user,1,1,1,1
+access_stamp,stamp,model_legacy9_stamp,base.group_user,1,1,1,1
+access_entry,entry,model_legacy9_entry,base.group_user,1,1,1,1

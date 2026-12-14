@@ -1,4 +1,4 @@
-from odoo import fields, models
+from odoo import fields, models, release
 
 
 class RackAway(models.Model):
@@ -17,3 +17,22 @@ class OldAway(models.Model):
     _inherit = "field.ids.old"
 
     tally = fields.Integer()
+
+
+PALLETS = "pallet" + "_table"
+
+
+class PalletAway(models.Model):
+    _inherit = "ghost.pallet"
+    _table = PALLETS
+
+    weight = fields.Integer()
+
+
+class StandAway(models.Model):
+    _inherit = "ghost.stand"
+
+    if release.version_info >= (10, 0):
+        _table = "stand_table"
+
+    depth = fields.Integer()

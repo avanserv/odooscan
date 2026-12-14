@@ -13,3 +13,7 @@ access_rv_line,rv.line,model_rv_line,base.group_user,1,0,0,0
 access_rv_thing,rv.thing,model_rv_thing,base.group_user,1,0,0,0
 access_rv_stamped,rv.stamped,model_rv_stamped,base.group_user,1,0,0,0
 access_rv_chained,rv.chained,model_rv_chained,base.group_user,1,0,0,0
+access_rv_branched,rv.branched,model_rv_branched,base.group_user,1,0,0,0
+access_rv_tried,rv.tried,model_rv_tried,base.group_user,1,0,0,0
+access_rv_unpacked,rv.unpacked,model_rv_unpacked,base.group_user,1,0,0,0
+access_rv_settled,rv.settled,model_rv_settled,base.group_user,1,0,0,0

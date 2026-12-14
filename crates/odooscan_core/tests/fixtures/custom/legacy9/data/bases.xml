@@ -1,0 +1,23 @@
+<odoo>
+    <record id="main_gauge" model="legacy9.gauge"><field name="name">Gauge</field></record>
+    <record id="main_register" model="legacy9.register"><field name="name">Register</field></record>
+
+    <record id="comodels_on_orm_bases" model="legacy9.entry">
+        <field name="ledger_id" ref="main_gauge"/>
+        <field name="register_id" ref="main_gauge"/>
+        <field name="tally_id" ref="main_gauge"/>
+    </record>
+
+    <record id="comodel_on_osv_memory" model="legacy9.ask">
+        <field name="prompt_id" ref="main_gauge"/>
+    </record>
+
+    <record id="target_on_base_model" model="legacy9.entry">
+        <field name="ledger_id" ref="main_register"/>
+    </record>
+
+    <!-- The plain base of the comodel may set its _table. -->
+    <record id="comodel_on_a_plain_base" model="legacy9.entry">
+        <field name="stamp_id" ref="main_gauge"/>
+    </record>
+</odoo>
