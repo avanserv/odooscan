@@ -143,4 +143,42 @@
         <field name="state">code</field>
         <field name="code">record._nope_own_parent()</field>
     </record>
+
+    <record id="parent_cleared_by_eval" model="ir.actions.server">
+        <field name="name">parent_cleared_by_eval</field>
+        <field name="model_id" ref="model_child_task"/>
+        <field name="parent_id" eval="False"/>
+        <field name="state">code</field>
+        <field name="code">record.action_plan()</field>
+    </record>
+
+    <record id="parent_cleared_by_empty_field" model="ir.actions.server">
+        <field name="name">parent_cleared_by_empty_field</field>
+        <field name="model_id" ref="model_child_task"/>
+        <field name="parent_id"/>
+        <field name="state">code</field>
+        <field name="code">record.action_plan()</field>
+    </record>
+
+    <record id="parent_cleared_after_a_ref" model="ir.actions.server">
+        <field name="name">parent_cleared_after_a_ref</field>
+        <field name="model_id" ref="model_child_task"/>
+        <field name="parent_id" ref="plan_action"/>
+        <field name="parent_id" eval="False"/>
+        <field name="state">code</field>
+        <field name="code">record.action_plan()</field>
+    </record>
+
+    <record id="broken_child_parent" model="ir.actions.server">
+        <field name="name">broken_child_parent</field>
+        <field name="model_id" ref="model_child_plan"/>
+        <field name="state">multi</field>
+        <field name="child_ids">
+            <record id="broken_child" model="ir.actions.server">
+                <field name="name">broken_child</field>
+                <field name="state">code</field>
+                <field name="code">]</field>
+            </record>
+        </field>
+    </record>
 </odoo>

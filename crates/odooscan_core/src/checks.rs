@@ -153,8 +153,9 @@ const TRANSIENT_ACCESS: Series = Series { major: 13, minor: 2 };
 
 /// The first series that gives a child action the model of its parent as it creates the child
 /// (`45a5562fc41b`; 20.0 `odoo/addons/base/models/ir_actions.py:696-700`). `write` leaves the model
-/// alone (`:714-717`), so this says nothing of a child linked after its creation.
-const CHILD_ACTION_MODEL: Series = Series { major: 18, minor: 2 };
+/// alone (`:714-717`), so this says nothing of a child linked after its creation. The same commit
+/// makes `child_ids` a one2many, the only type of field whose nested records Odoo creates.
+pub(crate) const CHILD_ACTION_MODEL: Series = Series { major: 18, minor: 2 };
 
 /// The first series whose server action defaults to `object_write` (18.0
 /// `odoo/addons/base/models/ir_actions.py:548`), where 10.0 defaults to `code`. `c56b74622141`
@@ -9084,6 +9085,10 @@ mod tests {
                 <field name="parent_id" ref="parent"/>
                 <field name="state">multi</field>
             </record>
+            <record id="cleared" model="ir.actions.server">
+                <field name="parent_id" eval="False"/>
+                <field name="state">multi</field>
+            </record>
         </odoo>"#;
         let mut modules = vec![crate::project::module("main", "{'version': '1.0'}")];
         modules[0].data.push(crate::project::SourceFile {
@@ -9096,10 +9101,12 @@ mod tests {
             mentions: Default::default(),
         });
         let index = Index::build(&modules, None);
-        let loads = |series| server_loads(&index, &index.scope(0), series, &index.server_writes["main.child"]);
+        let loads_as = |id: &str, series| server_loads(&index, &index.scope(0), series, &index.server_writes[id]);
+        let loads = |series| loads_as("main.child", series);
         assert!(!loads(Series::parse("saas~18.1")));
         assert!(loads(Series::parse("saas~18.2")));
         assert!(!loads(None));
+        assert!(!loads_as("main.cleared", Series::parse("saas~18.2")));
     }
 
     /// The OD210 messages of `main`, which depends on `owner` and which `dependent` depends on.

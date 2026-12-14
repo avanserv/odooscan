@@ -12,6 +12,7 @@
         "data/updates.xml",
         "data/ir.actions.server-rows.csv",
         "data/demo_writes.xml",
+        "data/children.xml",
     ],
     "demo": ["demo/rewrites.xml"],
     "license": "LGPL-3",

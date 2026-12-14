@@ -1,0 +1,23 @@
+<odoo>
+    <record id="links_a_nested_child" model="ir.actions.server">
+        <field name="name">links_a_nested_child</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="state">multi</field>
+        <field name="child_ids" eval="[(4, ref('nested_call'))]"/>
+    </record>
+
+    <record id="parent_on_job" model="ir.actions.server">
+        <field name="name">parent_on_job</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="state">multi</field>
+    </record>
+
+    <!-- Only from saas~18.2 does Odoo give a child the model of its parent. -->
+    <record id="child_on_note" model="ir.actions.server">
+        <field name="name">child_on_note</field>
+        <field name="model_id" ref="model_server_note"/>
+        <field name="parent_id" ref="parent_on_job"/>
+        <field name="state">code</field>
+        <field name="code">record.action_close()</field>
+    </record>
+</odoo>
