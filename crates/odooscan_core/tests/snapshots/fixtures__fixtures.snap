@@ -1137,6 +1137,11 @@ custom/legacy_rpc16/static/src/js/partner_widget.js:9:32: OD603 no indexed modul
 custom/legacy_rpc16/static/src/js/partner_widget.js:10:59: OD604 model 'res.partner' has no method 'action_gone'
 custom/legacy_rpc16/static/src/js/partner_widget.js:11:55: OD607 method '_compute_secret' is private, so the server refuses to call it over RPC
 custom/legacy_rpc16/static/src/js/partner_widget.js:12:56: OD607 method '_hidden_helper' is private, so the server refuses to call it over RPC
+custom/lent_data/data/tags.xml:3:9: OD301 module lent_data defines no XML id 'lent_data.badge_old_lent_plate'
+custom/lent_data/extra/old/badges.xml:1:1: OD502 'extra/old/badges.xml' is not in the manifest's data or demo, so Odoo never loads it
+custom/lent_data/models/rooms.py:24:7: OD401 model 'lent.shelf' has no ir.model.access rule, so only the superuser can use it
+custom/lent_data/security/ir.model.access-lent.csv:5:1: OD402 no group limits this row, so every user, public and portal included, gets write, create or unlink on model_lent_lamp; name a group
+custom/lent_data/security/old/ir.model.access-lent.csv:1:1: OD502 'security/old/ir.model.access-lent.csv' is not in the manifest's data or demo, so Odoo never loads it
 custom/locators_unread/views/views.xml:58:13: OD310 no <div id="ebb_gap"> in view locators_unread.view_ebb_form or the views that extend it
 custom/locators_unread/views/views.xml:107:13: OD310 no <div id="drift_gap"> in view locators_unread.view_drift_form or the views that extend it
 custom/m2m_rows_bin_user/models/bin_note.py:12:5: OD226 _auto = False leaves x.bin.note without a table, and nothing creates the view x_bin_note_rel; create it in init(), or drop _auto = False
@@ -1967,9 +1972,12 @@ custom/saas192/models/upgrade.py:20:9: OD126 overriding read_group() no longer w
 custom/saas192/models/upgrade.py:32:5: OD126 importing odoo.osv no longer works from saas~19.1; use odoo.fields.Domain
 custom/saas193/models/ledger.py:4:7: OD401 model 'saas.before.ledger' has no ir.model.access rule, so only the superuser can use it
 custom/saas193/models/memo.py:8:34: OD219 'stage' sets tracking, but saas.memo does not inherit mail.thread, so Odoo ignores it and logs a warning; inherit mail.thread or remove tracking
+custom/saas193/populate/limits.xml:1:1: OD502 'populate/limits.xml' is not in the manifest's init_xml, data or demo, so Odoo never loads it
+custom/saas193/populate/old/limits.xml:1:1: OD502 'populate/old/limits.xml' is not in the manifest's init_xml, data or demo, so Odoo never loads it
 custom/saas193/security/ir.model.access.csv:2:1: OD402 no group limits this row, so every user, public and portal included, gets write, create or unlink on model_saas_before_desk; name a group
 custom/saas193/security/ir.model.access.csv:3:1: OD402 base.group_portal gets write, create or unlink on model_saas_before_desk; public and portal access should be read-only and go through controllers
 custom/saas194/models/ledger.py:4:7: OD401 model 'saas.after.ledger' has no ir.access rule with a group, so only the superuser can use it
+custom/saas194/populate/old/limits.xml:1:1: OD502 'populate/old/limits.xml' is not in the manifest's init_xml, data or demo, so Odoo never loads it
 custom/selection_add14/models/res_partner.py:8:45: OD216 'sa14_stage' is required, so Odoo refuses ondelete 'set null' for the selection_add value 'held'; give it 'cascade', 'set default' or a function
 custom/selection_add171/models/res_partner.py:23:50: OD216 Odoo looks up the label of the new selection_add value 'held' of 'sa171_level' among the values the field has, and raises a KeyError; give it a label
 custom/selection_add171/models/res_partner.py:24:50: OD216 Odoo looks up the label of the new selection_add value 'held' of 'sa171_grade' among the values the field has, and raises a KeyError; give it a label

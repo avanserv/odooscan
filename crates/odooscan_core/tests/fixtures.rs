@@ -490,6 +490,7 @@ fn access_severity_follows_the_module_series() {
         ("encoded_lost_stranger", Severity::Warning),
         ("falsy_names20", Severity::Info),
         ("legacy9", Severity::Warning),
+        ("lent_data", Severity::Warning),
         ("modern20", Severity::Info),
         ("nameless_models", Severity::Warning),
         ("saas132", Severity::Warning),

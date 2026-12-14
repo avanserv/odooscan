@@ -18,6 +18,7 @@ use crate::facts::{
     Spanned, SqlColumn, SqlView, Subject, UNREAD_TYPE, XmlRef, mangled, private_name,
 };
 use crate::fix::{self, Edit, Fix};
+use crate::index::normal_parts;
 use crate::method_body::is_name;
 use crate::placeholders::{self, Specs};
 use crate::route_body::{self, RouteBody};
@@ -154,6 +155,24 @@ pub fn str_lit(expr: &Expr) -> Option<&str> {
         Expr::StringLiteral(s) => Some(s.value.to_str()),
         _ => None,
     }
+}
+
+fn names_data_file(text: &str) -> bool {
+    text.ends_with(".xml") || text.ends_with(".csv")
+}
+
+/// The `<module>/<path>` of the file that `parts` name once joined, as `file_path()` finds it on
+/// the addons path: normalized, and without the leading `addons/` it drops (18.0
+/// `odoo/tools/misc.py:213-216`). None for a bare file name, or for an absolute part, which names
+/// no module: it is also what follows a name in `path + "/data/a.xml"`.
+fn addons_file(parts: &[&str]) -> Option<String> {
+    if parts.iter().any(|p| p.starts_with(['/', '\\'])) {
+        return None;
+    }
+    let path = parts.join("/").replace('\\', "/");
+    let parts = normal_parts(&path);
+    let parts = parts.strip_prefix(&["addons"]).unwrap_or(&parts);
+    (parts.len() > 1).then(|| parts.join("/"))
 }
 
 /// The last name in a dotted expression: `cr` for `self.env.cr`.
@@ -5485,9 +5504,31 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
 
     fn file_mention(&mut self, s: &ast::ExprStringLiteral) {
         let text = s.value.to_str();
-        if text.ends_with(".xml") || text.ends_with(".csv") {
+        if names_data_file(text) {
             let base = text.rsplit(['/', '\\']).next().unwrap_or(text);
             self.facts.file_mentions.push(base.to_owned());
+            self.facts.path_mentions.extend(addons_file(&[text]));
+        }
+    }
+
+    /// The files a call names over its arguments, as `convert_file(env, "sale", "data/a.xml", {})`
+    /// and `get_module_resource("sale", "data", "a.xml")` do: each run of literals up to the name
+    /// of a file.
+    fn split_paths(&mut self, call: &ast::ExprCall) {
+        let mut run = vec![];
+        for arg in call.arguments.iter_source_order() {
+            let Some(text) = str_lit(arg.value()) else {
+                run.clear();
+                continue;
+            };
+            run.push(text);
+            if names_data_file(text) {
+                // `file_mention` reads a name that stands alone.
+                if run.len() > 1 {
+                    self.facts.path_mentions.extend(addons_file(&run));
+                }
+                run.clear();
+            }
         }
     }
 
@@ -5516,6 +5557,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
         self.created_views(call);
         self.update_env_user(call);
         self.tour_names(call);
+        self.split_paths(call);
     }
 
     /// OD132 on `_()` run at import, where no context, `self` or request gives a language, so it
@@ -6759,6 +6801,54 @@ mod tests {
         assert_eq!(names(field("fields.Reference('_targets')")), ["_targets"]);
         assert!(names(field("fields.Selection([('a', 'A')], group_expand=True)")).is_empty());
         assert!(names(field("fields.Char('_label')")).is_empty());
+    }
+
+    #[test]
+    fn reads_the_paths_of_the_data_files_code_names() {
+        let paths = |code: &str| analyze(code, None).path_mentions;
+        for code in [
+            "x = 'a/data/b.xml'",
+            "load('a/data/b.xml')",
+            r"x = 'a\\data\\b.xml'",
+            "x = './a//data/./b.xml'",
+            "x = '../../a/data/old/../b.xml'",
+            "x = 'addons/a/data/b.xml'",
+            "x = 'a/data/' 'b.xml'",
+            "load('a', 'data', 'b.xml')",
+            "load(env, 'a', 'data/b.xml', {}, 'init')",
+            "load(env, 'a', './data/b.xml', 'init')",
+            "load('b', env, 'a', 'data/b.xml')",
+            "load(env=env, module='a', filename='data/b.xml', idref=None)",
+            "load('a', *args, 'a', name='data/b.xml')",
+            "load(a=load('a', 'data/b.xml'))",
+        ] {
+            // A name with a folder is read alone too: the argument before may be no part of it.
+            let mut found = paths(code);
+            found.retain(|p| p != "data/b.xml");
+            assert_eq!(found, ["a/data/b.xml"], "{code}");
+        }
+        assert_eq!(paths("load('init', 'a/b.xml')"), ["init/a/b.xml", "a/b.xml"]);
+        assert_eq!(paths("load('a', 'b.csv', 'c.xml')"), ["a/b.csv"]);
+        for code in [
+            "x = 'b.xml'",
+            "load('b.xml')",
+            "x = '/a/data/b.xml'",
+            r"x = '\\a\\data\\b.xml'",
+            "x = path + '/a/b.xml'",
+            "load('a', '/data/b.xml')",
+            "load('/a', 'b.xml')",
+            "load('a', env, 'b.xml')",
+            "load('a', *args, 'b.xml')",
+            "load('a', 'b.py', 'data')",
+            "load('a' + 'b.xml')",
+            "load('a', f'{name}.xml')",
+            "x = f'a/{name}.xml'",
+            "x = 'a/../b.xml'",
+            "x = 'addons/b.xml'",
+            "x = ['a', 'b.xml']",
+        ] {
+            assert!(paths(code).is_empty(), "{code}: {:?}", paths(code));
+        }
     }
 
     #[test]

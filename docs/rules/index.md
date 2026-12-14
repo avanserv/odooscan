@@ -11,7 +11,8 @@ suppressions and links keep working. A retired rule leaves a gap.
 A rule marked as needing the index checks one module against the others: the models, fields,
 methods, XML ids and views of every module it depends on. It is off unless `base` is among the
 indexed modules, and a notice says so. The other rules run without `base`. Most read one file, or
-one module, at a time; a few, such as [OD326](OD326.md), also read the parent views the scan holds.
+one module, at a time; a few also read what the scan holds of other modules, such as the parent
+views for [OD326](OD326.md), and the Python that loads a data file for [OD502](OD502.md).
 
 The series of a rule is the range of Odoo versions it applies to. Each module is checked against
 the series its manifest version names, and a module whose series is unknown gets only the rules

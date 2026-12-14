@@ -17,6 +17,11 @@ use crate::{csvdata, decode, imports, index, js, owl, po, python, routing, sql, 
 
 const MANIFESTS: &[&str] = &["__manifest__.py", "__openerp__.py"];
 
+/// The first series with the `populate` addon (`9065debececb`), which loads the XML files directly
+/// in the `populate/` folder of every installed module (20.0
+/// `addons/populate/utils/loading.py:57-72`).
+const POPULATE: Series = Series { major: 19, minor: 4 };
+
 const ACCESS_MODELS: &[&str] = &["ir.model.access", "ir.access"];
 
 /// The extensions of the files a bundle takes (18.0 `odoo/tools/constants.py:4-7`).
@@ -30,7 +35,8 @@ pub struct SourceFile<T> {
     /// Path relative to the module directory, with `/` separators, as the manifest writes it.
     pub rel: String,
     /// Load position among the files the manifest loads in the module's series, as
-    /// `Manifest::loaded_files` orders them; `None` when Odoo never loads it.
+    /// `Manifest::loaded_files` orders them; `None` when it loads the file under no key. Code may
+    /// still load it: see `code_loaded`.
     pub rank: Option<usize>,
     /// Odoo first loads it as demo data, which a database may skip.
     pub demo: bool,
@@ -114,6 +120,10 @@ pub struct Module {
     /// The words of every file of a checked module read with text, the manifest included; none
     /// for an indexed one.
     pub words: Words,
+    /// The `.xml` and `.csv` files of the module, relative to it, that the Python of another
+    /// scanned module names by path. That module need not depend on this one: a module may also
+    /// load a file of one that extends it, once it finds it installed.
+    pub named_elsewhere: FxHashSet<String>,
 }
 
 impl Module {
@@ -154,8 +164,13 @@ impl Module {
 
     /// The `.xml` and `.csv` file names the module's Python mentions, its manifest aside.
     pub fn code_mentions(&self) -> FxHashSet<&str> {
-        let code = self.python.iter().filter(|f| f.path != self.manifest_path);
-        code.flat_map(|f| &f.facts.file_mentions).map(String::as_str).collect()
+        let mentions = self.code().flat_map(|f| &f.facts.file_mentions);
+        mentions.map(String::as_str).collect()
+    }
+
+    /// The Python files of the module but its manifest, whose entries load nothing by themselves.
+    fn code(&self) -> impl Iterator<Item = &SourceFile<PyFacts>> {
+        self.python.iter().filter(|f| f.path != self.manifest_path)
     }
 }
 
@@ -183,19 +198,30 @@ pub(crate) fn module(name: &str, manifest: &str) -> Module {
         unread_text: false,
         lost_mentions: vec![],
         words: Words::default(),
+        named_elsewhere: FxHashSet::default(),
     }
 }
 
-/// Whether the module loads the file itself, given its `Module::code_mentions`: chart templates,
-/// any file its Python names by base name, and any file the manifest lists under a key Odoo loads
-/// nothing from, unless a legacy key `series` ignores lists it too: that file was meant to load
-/// from there. A manifest entry matches by path: a base name would also match each entry of
-/// `data`, and so every `tests/` copy of a listed file.
-pub fn code_loaded(rel: &str, mentions: &FxHashSet<&str>, manifest: &Manifest, series: Option<Series>) -> bool {
+/// Whether code loads the file of `module` at `rel`, given its `Module::code_mentions`: chart
+/// templates, `populated` files, any file its Python names by base name or another module's names
+/// by path, and any file the manifest lists under a key Odoo loads nothing from, unless a legacy
+/// key `series` ignores lists it too: that file was meant to load from there. A manifest entry
+/// matches by path: a base name would also match each entry of `data`, and so every `tests/` copy
+/// of a listed file. Another module matches by path too, as the base name may be its own file's.
+pub fn code_loaded(rel: &str, mentions: &FxHashSet<&str>, module: &Module, series: Option<Series>) -> bool {
+    let manifest = &module.manifest;
     let base = rel.rsplit('/').next().unwrap_or_default();
     mentions.contains(base)
+        || module.named_elsewhere.contains(rel)
         || rel.starts_with("data/template/")
+        || populated(rel, series)
         || (manifest.unread.iter().any(|f| f == rel) && manifest.ignored_key(rel, series).is_none())
+}
+
+/// Whether the `populate` addon may load the file at `rel`, as it may on an unknown series.
+fn populated(rel: &str, series: Option<Series>) -> bool {
+    let file = rel.strip_prefix("populate/").filter(|f| f.ends_with(".xml"));
+    file.is_some_and(|f| !f.contains('/')) && series.is_none_or(|s| s >= POPULATE)
 }
 
 fn manifest_in(dir: &Path) -> Option<PathBuf> {
@@ -488,6 +514,7 @@ pub fn load(
         .par_iter_mut()
         .zip(&known)
         .for_each(|(module, known)| read_again(module, default_series, known, &routes, taint));
+    fill_named_elsewhere(&mut modules);
     notices.extend(python2_notices(&modules, default_series));
     let (broken, rejected_notices) = rejected_manifests(&rejected);
     notices.extend(rejected_notices);
@@ -814,6 +841,23 @@ fn read_again(
     });
 }
 
+/// Fills `Module::named_elsewhere` from the paths the Python of each module names.
+fn fill_named_elsewhere(modules: &mut [Module]) {
+    let by_name: FxHashMap<&str, usize> = modules.iter().enumerate().map(|(i, m)| (m.name.as_str(), i)).collect();
+    let mut named: Vec<(usize, String)> = vec![];
+    for (mi, module) in modules.iter().enumerate() {
+        let paths = module.code().flat_map(|f| &f.facts.path_mentions);
+        for (owner, rel) in paths.filter_map(|path| path.split_once('/')) {
+            if let Some(&oi) = by_name.get(owner).filter(|&&oi| oi != mi) {
+                named.push((oi, rel.to_owned()));
+            }
+        }
+    }
+    for (oi, rel) in named {
+        modules[oi].named_elsewhere.insert(rel);
+    }
+}
+
 /// Module directories by name, with whether each is checked, keeping the first of each name.
 fn candidates(paths: &[PathBuf], addons_paths: &[PathBuf]) -> Vec<(String, PathBuf, bool)> {
     let mut seen = FxHashSet::default();
@@ -887,6 +931,7 @@ fn read_module(
         unread_text: false,
         lost_mentions: vec![],
         words: Words::default(),
+        named_elsewhere: FxHashSet::default(),
     }))
 }
 
@@ -1371,7 +1416,7 @@ mod tests {
     #[test]
     fn code_loads_the_files_it_names_and_chart_templates() {
         let mentions = FxHashSet::from_iter(["pages.xml"]);
-        let none = Manifest::default();
+        let none = module("own", "{}");
         assert!(code_loaded("data/pages.xml", &mentions, &none, None));
         assert!(code_loaded("pages.xml", &mentions, &none, None));
         assert!(code_loaded(
@@ -1386,7 +1431,7 @@ mod tests {
 
     #[test]
     fn code_loads_the_files_a_key_odoo_ignores_lists_by_path() {
-        let m = manifest::parse(r#"{"data": ["views/a.xml"], "other_files": ["data/b.xml"]}"#).unwrap();
+        let m = module("own", r#"{"data": ["views/a.xml"], "other_files": ["data/b.xml"]}"#);
         let mentions = FxHashSet::default();
         assert!(code_loaded("data/b.xml", &mentions, &m, None));
         assert!(!code_loaded("tests/b.xml", &mentions, &m, None));
@@ -1395,10 +1440,83 @@ mod tests {
 
     #[test]
     fn code_does_not_load_a_file_a_legacy_key_was_meant_to() {
-        let m = manifest::parse(r#"{"update_xml": ["views/a.xml"], "other_files": ["views/a.xml"]}"#).unwrap();
+        let m = module(
+            "own",
+            r#"{"update_xml": ["views/a.xml"], "other_files": ["views/a.xml"]}"#,
+        );
         let mentions = FxHashSet::default();
         assert!(!code_loaded("views/a.xml", &mentions, &m, Series::parse("17.0")));
         assert!(code_loaded("views/a.xml", &mentions, &m, Series::parse("14.0")));
+    }
+
+    #[test]
+    fn code_of_another_module_loads_a_file_by_its_path() {
+        let mut m = module("own", "{}");
+        m.named_elsewhere = FxHashSet::from_iter(["extra/a.xml", "b.xml"].map(str::to_owned));
+        let loaded = |rel: &str| code_loaded(rel, &FxHashSet::default(), &m, None);
+        assert!(loaded("extra/a.xml") && loaded("b.xml"));
+        assert!(!loaded("extra/old/a.xml") && !loaded("a.xml") && !loaded("extra/b.xml"));
+    }
+
+    #[test]
+    fn the_populate_addon_loads_the_xml_at_the_top_of_its_folder() {
+        let m = module("own", "{}");
+        let loaded = |rel: &str, series: &str| code_loaded(rel, &FxHashSet::default(), &m, Series::parse(series));
+        assert!(loaded("populate/a.xml", "saas~19.4") && loaded("populate/a.xml", "20.0"));
+        assert!(!loaded("populate/a.xml", "saas~19.3") && !loaded("populate/a.xml", "18.0"));
+        assert!(code_loaded("populate/a.xml", &FxHashSet::default(), &m, None));
+        for rel in [
+            "populate/old/a.xml",
+            "populate/a.csv",
+            "data/populate/a.xml",
+            "populates/a.xml",
+        ] {
+            assert!(!loaded(rel, "20.0"), "{rel}");
+            assert!(!code_loaded(rel, &FxHashSet::default(), &m, None), "{rel}");
+        }
+    }
+
+    #[test]
+    fn a_module_keeps_the_paths_other_modules_name_in_it() {
+        let dir = scratch("named-elsewhere");
+        let own = written(&dir.join("checked"), "own", "{}");
+        std::fs::write(
+            own.join("hooks.py"),
+            "load('own/extra/self.xml')\nload('lib/extra/lib.xml')",
+        )
+        .unwrap();
+        // Scanned ahead of the addons path, so the module of this name there is not read.
+        let twin = written(&dir.join("checked"), "twin", "{}");
+        std::fs::write(twin.join("hooks.py"), "load('own', 'extra', 'twin.xml')").unwrap();
+        let addons = dir.join("addons");
+        let shadowed = written(&addons, "twin", "{}");
+        std::fs::write(shadowed.join("hooks.py"), "load('own', 'extra', 'shadowed.xml')").unwrap();
+        let lib = written(
+            &addons,
+            "lib",
+            "{'data': ['own/extra/manifest.xml'], 'x': 'own/extra/key.xml'}",
+        );
+        std::fs::write(
+            lib.join("hooks.py"),
+            "load('own', 'extra/lib.xml')\nload('gone', 'a.xml')",
+        )
+        .unwrap();
+        std::fs::create_dir_all(lib.join("tests")).unwrap();
+        std::fs::write(lib.join("tests/test_a.py"), "load('own', 'extra/test.xml')").unwrap();
+        let modules = load(&[dir.join("checked")], &[addons], None, None, &TaintTable::default()).modules;
+        let _ = std::fs::remove_dir_all(&dir);
+        let named = |name: &str| {
+            let m = modules.iter().find(|m| m.name == name).unwrap();
+            let mut paths: Vec<_> = m.named_elsewhere.iter().map(String::as_str).collect();
+            paths.sort_unstable();
+            (m.checked, paths)
+        };
+        assert_eq!(
+            named("own"),
+            (true, vec!["extra/lib.xml", "extra/test.xml", "extra/twin.xml"])
+        );
+        assert_eq!(named("lib"), (false, vec!["extra/lib.xml"]));
+        assert_eq!(named("twin"), (true, vec![]));
     }
 
     #[test]

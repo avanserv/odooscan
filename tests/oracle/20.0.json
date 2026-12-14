@@ -103,18 +103,6 @@
       "count": 1
     },
     {
-      "path": "addons/account/populate/benchmarks.xml",
-      "code": "OD502",
-      "message": "'populate/benchmarks.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/account/populate/populate_demo.xml",
-      "code": "OD502",
-      "message": "'populate/populate_demo.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
       "path": "addons/account/security/ir.access.csv",
       "code": "OD407",
       "message": "account.cash.rounding.company_id has no index, yet ir.access record account.account_cash_rounding_comp_rule filters reads of account.cash.rounding on it; add index=True to the field",
@@ -4021,30 +4009,6 @@
       "count": 1
     },
     {
-      "path": "addons/product/populate/benchmarks.xml",
-      "code": "OD502",
-      "message": "'populate/benchmarks.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/product/populate/common.xml",
-      "code": "OD502",
-      "message": "'populate/common.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/product/populate/config_parameter.xml",
-      "code": "OD502",
-      "message": "'populate/config_parameter.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/product/populate/populate_demo.xml",
-      "code": "OD502",
-      "message": "'populate/populate_demo.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
       "path": "addons/product/security/ir.access.csv",
       "code": "OD407",
       "message": "product.category.company_id has no index, yet ir.access record product.product_category_comp_rule filters reads of product.category on it; add index=True to the field",
@@ -4108,18 +4072,6 @@
       "path": "addons/project/models/project_task_type.py",
       "code": "OD103",
       "message": "do not commit the cursor; Odoo commits when the request ends and rolls back on error",
-      "count": 1
-    },
-    {
-      "path": "addons/project/populate/benchmarks.xml",
-      "code": "OD502",
-      "message": "'populate/benchmarks.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/project/populate/populate_demo.xml",
-      "code": "OD502",
-      "message": "'populate/populate_demo.xml' is not in the manifest's data or demo, so Odoo never loads it",
       "count": 1
     },
     {
@@ -4276,18 +4228,6 @@
       "path": "addons/sale/data/sale_demo.xml",
       "code": "OD303",
       "message": "XML id 'sale_order_9' is already defined earlier in this file",
-      "count": 1
-    },
-    {
-      "path": "addons/sale/populate/benchmarks.xml",
-      "code": "OD502",
-      "message": "'populate/benchmarks.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/sale/populate/populate_demo.xml",
-      "code": "OD502",
-      "message": "'populate/populate_demo.xml' is not in the manifest's data or demo, so Odoo never loads it",
       "count": 1
     },
     {
@@ -4541,18 +4481,6 @@
       "code": "OD134",
       "message": "search() runs a query for each record of the loop, keyed on warehouse_id; search once for all of them and group the result by warehouse_id",
       "count": 2
-    },
-    {
-      "path": "addons/stock/populate/benchmarks.xml",
-      "code": "OD502",
-      "message": "'populate/benchmarks.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
-    },
-    {
-      "path": "addons/stock/populate/populate_demo.xml",
-      "code": "OD502",
-      "message": "'populate/populate_demo.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
     },
     {
       "path": "addons/stock/report/stock_forecasted.py",
@@ -5014,12 +4942,6 @@
       "path": "addons/test_mass_mailing/__manifest__.py",
       "code": "OD521",
       "message": "nothing of module 'test_mail_sms' is used, nor of what only it brings",
-      "count": 1
-    },
-    {
-      "path": "addons/test_populate/populate/sample_blueprints.xml",
-      "code": "OD502",
-      "message": "'populate/sample_blueprints.xml' is not in the manifest's data or demo, so Odoo never loads it",
       "count": 1
     },
     {
@@ -6317,12 +6239,6 @@
       "code": "OD137",
       "message": "write() of the same values on each record of the loop updates them one at a time; write them once on the whole recordset",
       "count": 2
-    },
-    {
-      "path": "odoo/addons/base/populate/common.xml",
-      "code": "OD502",
-      "message": "'populate/common.xml' is not in the manifest's data or demo, so Odoo never loads it",
-      "count": 1
     },
     {
       "path": "odoo/addons/base/security/ir.access.csv",

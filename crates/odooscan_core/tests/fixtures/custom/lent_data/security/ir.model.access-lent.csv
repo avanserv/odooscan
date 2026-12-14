@@ -1,0 +1,5 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_lent_room,room,model_lent_room,base.group_user,1,0,0,0
+access_lent_desk,desk,model_lent_desk,base.group_user,1,0,0,0
+access_lent_chair,chair,model_lent_chair,base.group_user,1,0,0,0
+access_lent_lamp,lamp,model_lent_lamp,,1,1,0,0
