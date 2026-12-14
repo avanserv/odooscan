@@ -8,3 +8,9 @@ class LegacyStampAsync(models.Model):
 
     def await(self):
         return self.async
+
+    def _describe(self):
+        return f"{dict(async=1, await=2)}"
+
+    async def _describe_later(self):
+        return f"{dict(async=1, await=2)}"
