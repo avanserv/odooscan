@@ -39,7 +39,7 @@ use crate::project::{
 use crate::routing::{ClassAt, Endpoint, Origin};
 use crate::rules::{Severity, rule};
 use crate::series::{self, Series};
-use crate::xml::{LOCATOR, QWEB, UNKNOWN_CONTEXT};
+use crate::xml::{LOCATOR, QWEB, TEMPLATE_VIEWS, UNKNOWN_CONTEXT};
 use crate::{domain, flows, manifest, modifier, module_state, po, python};
 
 /// The directory of IoT box drivers and interfaces. The box downloads a zip of the
@@ -338,6 +338,7 @@ pub fn check_module<'m>(index: &Index<'m>, mi: usize, series: Option<Series>) ->
     refused_server_code(index, mi, series, &mut out);
     refused_file_names(index, mi, series, &mut out);
     removed_escapes(index, mi, &mut out);
+    raw_outputs(index, mi, series, &mut out);
     renamed_lists(index, mi, &mut out);
     dropped_markup(index, mi, &mut out);
     template_messages(module, series, &mut out);
@@ -847,17 +848,90 @@ fn refused_file_names<'m>(index: &Index<'m>, mi: usize, series: Option<Series>, 
     }
 }
 
-/// OD325 on the `t-esc` of a view the server renders, which needs no index: a view whose tree is out
-/// of reach falls back to its own type. The web client still reads `t-esc` in the archs it compiles,
-/// such as a kanban's.
+/// OD325 on the `t-esc` of a view the server renders, or of one whose directives it validates. It
+/// needs no index: a view whose tree is out of reach falls back to its own type. Odoo refuses
+/// `t-out` too in a view without templates, so the rename would only hide the finding there.
 fn removed_escapes<'m>(index: &Index<'m>, mi: usize, out: &mut Out<'m>) {
     let module = &index.modules[mi];
     for file in module.data.iter().filter(|f| f.rank.is_some()) {
-        for view in file.facts.views.iter().filter(|v| qweb_view(index, module, v)) {
+        for view in file.facts.views.iter().filter(|v| !v.escapes.is_empty()) {
+            let kind = validated_kind(index, mi, module, view);
+            if kind.is_none() && !qweb_view(index, mi, module, view) {
+                continue;
+            }
+            let escapes = view.escapes.iter().map(|e| {
+                let mut d = e.diag.clone();
+                if let Some(kind) = kind {
+                    d.message = refused_directive("t-esc");
+                    let templated = e.templated.unwrap_or_else(|| TEMPLATE_VIEWS.contains(&kind));
+                    d.fix = d.fix.filter(|_| templated);
+                }
+                d
+            });
             let guarded = || tree_holds(index, mi, view, |_, v| v.escape_specs);
-            push_guarded(out, &file.path, &view.escapes, guarded);
+            push_guarded(out, &file.path, &escapes.collect::<Vec<_>>(), guarded);
         }
     }
+}
+
+/// The type of `view` when Odoo validates the directives of its arch, as it does in every type but
+/// QWeb. None for a view that writes no type and whose root no indexed record creates, as one that
+/// inherits or updates a view out of the scan: that root may be QWeb, whatever tag, a `<form>`
+/// among them, opens the arch.
+fn validated_kind<'a>(index: &'a Index, mi: usize, module: &Module, view: &'a ViewFact) -> Option<&'a str> {
+    let root = match view.inherit.as_deref().or(view.id.as_deref()) {
+        Some(start) => index.tree_type(full_id(&module.name, start), mi),
+        None => view.kind.as_deref(),
+    };
+    let kind = root.or(view.written_type.as_deref())?;
+    (kind != QWEB && !unvalidated_view(index, mi, module, view)).then_some(kind)
+}
+
+/// The first series that refuses a view holding a directive its type does not allow
+/// (`7fd5cec72b3c`; 18.0 `odoo/addons/base/models/ir_ui_view.py:2005-2030`). None allows `t-raw`,
+/// and from `OUTPUTS_REMOVED` none allows `t-esc` (20.0 `:2415-2439`).
+const DIRECTIVES_VALIDATED: Series = Series { major: 16, minor: 1 };
+
+/// The first series whose QWeb knows neither `t-esc` (`2cdad8b831ec`) nor `t-raw`
+/// (`98becce07181`).
+const OUTPUTS_REMOVED: Series = Series { major: 19, minor: 1 };
+
+fn refused_directive(name: &str) -> String {
+    format!(
+        "Odoo refuses {name} in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the \
+         templates of a kanban, activity, gantt or hierarchy, or a field elsewhere"
+    )
+}
+
+/// OD307 on each `t-raw`, worded by what Odoo does with it there.
+fn raw_outputs<'m>(index: &Index<'m>, mi: usize, series: Option<Series>, out: &mut Out<'m>) {
+    let module = &index.modules[mi];
+    let Some(series) = series else { return };
+    for file in &module.data {
+        for view in file.facts.views.iter().filter(|v| !v.raws.is_empty()) {
+            let (message, severity) = raw_output(validated_kind(index, mi, module, view), series);
+            let raws = view.raws.iter();
+            let found = raws.map(|pos| RawDiag::new("OD307", *pos, &*message).with_severity(severity));
+            out.diags.extend(found.map(|d| (file.path.as_path(), d)));
+        }
+    }
+}
+
+/// What OD307 says in a view of the validated type `kind`, with the severity it carries. Only the
+/// form and the kanban of 16.0 compile their arch to Owl, which renders `t-raw` as `t-out`, and of
+/// the two only the kanban takes `t-out` without a log. Activity and gantt still write HTML there.
+fn raw_output(kind: Option<&str>, series: Series) -> (String, Option<Severity>) {
+    let message = match kind {
+        Some(_) if series >= DIRECTIVES_VALIDATED => return (refused_directive("t-raw"), Some(Severity::Error)),
+        Some("form" | "kanban") if series.major == 16 => {
+            "the web client logs t-raw as a Forbidden directive and renders it as t-out, which escapes plain text; write t-out in a kanban's templates, or a field elsewhere"
+        }
+        _ if series >= OUTPUTS_REMOVED => {
+            "the server no longer knows t-raw and renders nothing for it; write t-out and wrap trusted HTML in Markup"
+        }
+        _ => "t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup",
+    };
+    (message.to_owned(), None)
 }
 
 /// OD306 on each `<tree>` of a view, unfixed while `tree_guarded` holds.
@@ -953,7 +1027,7 @@ fn tree_holds(index: &Index, mi: usize, view: &ViewFact, holds: impl Fn(usize, &
 fn dropped_markup<'m>(index: &Index<'m>, mi: usize, out: &mut Out<'m>) {
     let module = &index.modules[mi];
     for file in &module.data {
-        for view in file.facts.views.iter().filter(|v| !qweb_view(index, module, v)) {
+        for view in file.facts.views.iter().filter(|v| !qweb_view(index, mi, module, v)) {
             out.diags
                 .extend(view.dropped.iter().map(|d| (file.path.as_path(), d.clone())));
         }
@@ -984,8 +1058,13 @@ const VIEW_WIDGET_KINDS: &[&str] = &["form", "list", "tree", "kanban"];
 
 /// Whether the view renders on the server. The tree's root decides, since a kanban arch runs
 /// `t-call` in the client whatever the type of a view extending it.
-fn qweb_view(index: &Index, module: &Module, view: &ViewFact) -> bool {
-    root_kind(index, module, view).or(view.kind.as_deref()) == Some(QWEB)
+fn qweb_view(index: &Index, mi: usize, module: &Module, view: &ViewFact) -> bool {
+    let start = view.inherit.as_deref().or(view.id.as_deref());
+    let known = start.and_then(|start| index.tree_type(full_id(&module.name, start), mi));
+    known
+        .or_else(|| root_kind(index, module, view))
+        .or(view.kind.as_deref())
+        == Some(QWEB)
 }
 
 /// Whether `_check_xml` may skip the view before it checks a field or a model, which it does when
@@ -1002,7 +1081,7 @@ fn unvalidated_view(index: &Index, mi: usize, module: &Module, view: &ViewFact) 
         None => match updated() {
             Some(kind) => kind.is_none_or(|k| k == QWEB),
             None if view.unread_parent => true,
-            None => inherited().map_or_else(|| qweb_view(index, module, view), |k| k.is_none_or(|k| k == QWEB)),
+            None => inherited().map_or_else(|| qweb_view(index, mi, module, view), |k| k.is_none_or(|k| k == QWEB)),
         },
     }
 }
@@ -5892,7 +5971,7 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     fn qweb_calls(&self, out: &mut Out<'m>, path: &'m Path, view: &ViewFact) {
-        if !qweb_view(self.index, self.module, view) {
+        if !qweb_view(self.index, self.mi, self.module, view) {
             return;
         }
         for call in &view.calls {
@@ -9291,6 +9370,7 @@ mod tests {
     use crate::manifest::{OdooReads, Taken};
     use crate::python::analyze;
     use crate::routing::{Origin, Table};
+    use crate::rules::Severity;
     use crate::series::Series;
 
     fn everyone_row(group: &str, grants: Perms) -> AccessRow {
@@ -9454,6 +9534,292 @@ mod tests {
         assert!(loads(Series::parse("saas~18.2")));
         assert!(!loads(None));
         assert!(!loads_as("main.cleared", Series::parse("saas~18.2")));
+    }
+
+    /// The `code` findings of a module of `series` whose one data file holds `views`, in order: the
+    /// line, the severity it carries, the message and whether it has a fix.
+    fn arch_findings(code: &str, series: &str, views: &str) -> Vec<(u32, Option<Severity>, String, bool)> {
+        tree_findings(code, series, &[("main", "", &[(0, views)])])
+    }
+
+    /// The name of a module, its `depends` and its data files, each its load rank and its views.
+    type ArchModule<'a> = (&'a str, &'a str, &'a [(usize, &'a str)]);
+
+    /// `arch_findings` for the first of `modules`.
+    fn tree_findings(code: &str, series: &str, modules: &[ArchModule]) -> Vec<(u32, Option<Severity>, String, bool)> {
+        let module = |&(name, depends, files): &ArchModule| {
+            let manifest = format!("{{'version': '{series}.1.0', 'depends': [{depends}]}}");
+            let mut module = crate::project::module(name, &manifest);
+            let files = files.iter().map(|(rank, views)| crate::project::SourceFile {
+                path: std::path::PathBuf::new(),
+                rel: format!("views/{rank}.xml"),
+                rank: Some(*rank),
+                demo: false,
+                facts: crate::xml::analyze(&format!("<odoo>{views}</odoo>"), Series::parse(series)),
+                suppressions: Default::default(),
+                mentions: Default::default(),
+            });
+            module.data.extend(files);
+            module
+        };
+        let modules: Vec<_> = modules.iter().map(module).collect();
+        let index = Index::build(&modules, None);
+        let found = check_module(&index, 0, Series::parse(series)).into_iter();
+        found
+            .filter(|(_, d)| d.code == code)
+            .map(|(_, d)| (d.pos.line, d.severity, d.message, d.fix.is_some()))
+            .collect()
+    }
+
+    fn arch_view(id: &str, fields: &str, arch: &str) -> String {
+        format!(r#"<record id="{id}" model="ir.ui.view">{fields}<field name="arch" type="xml">{arch}</field></record>"#)
+    }
+
+    const REFUSED: &str = "Forbidden owl directive";
+    const LOGGED: &str = "the web client logs t-raw";
+    const UNKNOWN: &str = "the server no longer knows";
+    const UNESCAPED: &str = "t-raw renders unescaped HTML";
+
+    #[test]
+    fn a_t_raw_is_worded_by_the_type_and_the_series() {
+        let drawn = |tag: &str| arch_view("v", "", &format!(r#"<{tag}><p t-raw="a"/></{tag}>"#));
+        let parent = |id: &str| format!(r#"<field name="inherit_id" ref="{id}"/>"#);
+        let spec = r#"<p position="after"><p t-raw="a"/></p>"#;
+        let template = r#"<template id="t"><p t-raw="a"/></template>"#.to_owned();
+        let typed = arch_view(
+            "v",
+            r#"<field name="type">qweb</field>"#,
+            r#"<div><p t-raw="a"/></div>"#,
+        );
+        let outside = arch_view("v", &parent("other.v"), spec);
+        let typed_outside = arch_view(
+            "v",
+            &format!(r#"{}<field name="type">form</field>"#, parent("other.v")),
+            spec,
+        );
+        let update = |arch: &str| arch_view("other.v", "", arch);
+        let updated_child = format!("{}{}", update("<div/>"), arch_view("v", &parent("other.v"), spec));
+        let extended = format!(
+            "{}{}",
+            arch_view("k", "", "<kanban/>"),
+            arch_view("v", &parent("k"), spec)
+        );
+        // The loader types a `<template>` QWeb whatever it extends, so Odoo does not validate it.
+        let skipped = format!(
+            r#"{}<template id="t" inherit_id="k">{spec}</template>"#,
+            arch_view("k", "", "<kanban/>")
+        );
+        let error = Some(Severity::Error);
+        let cases = [
+            (drawn("kanban"), [UNESCAPED, LOGGED, REFUSED, REFUSED, REFUSED]),
+            (drawn("form"), [UNESCAPED, LOGGED, REFUSED, REFUSED, REFUSED]),
+            (drawn("activity"), [UNESCAPED, UNESCAPED, REFUSED, REFUSED, REFUSED]),
+            (extended, [UNESCAPED, LOGGED, REFUSED, REFUSED, REFUSED]),
+            (template, [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN]),
+            (typed, [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN]),
+            (outside, [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN]),
+            (
+                update(r#"<div><p t-raw="a"/></div>"#),
+                [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN],
+            ),
+            (
+                update(r#"<form><p t-raw="a"/></form>"#),
+                [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN],
+            ),
+            (
+                update(r#"<form position="inside"><p t-raw="a"/></form>"#),
+                [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN],
+            ),
+            (update(spec), [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN]),
+            (updated_child, [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN]),
+            (typed_outside, [UNESCAPED, LOGGED, REFUSED, REFUSED, REFUSED]),
+            (skipped, [UNESCAPED, UNESCAPED, UNESCAPED, UNESCAPED, UNKNOWN]),
+        ];
+        for (view, messages) in cases {
+            for (series, message) in ["15.0", "16.0", "saas~16.1", "19.0", "saas~19.1"].iter().zip(messages) {
+                let found = arch_findings("OD307", series, &view);
+                let [(1, severity, said, false)] = &found[..] else {
+                    panic!("{series} {view}: {found:?}")
+                };
+                assert!(said.contains(message), "{series} {view}: {said}");
+                assert_eq!(*severity, error.filter(|_| message == REFUSED), "{series} {view}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_t_esc_is_fixed_where_templates_are_drawn() {
+        let escape = r#"<span t-esc="a"/>"#;
+        let within = |tag: &str| format!("<{tag}>{escape}</{tag}>");
+        let parent = |id: &str| format!(r#"<field name="inherit_id" ref="{id}"/>"#);
+        let extended = |root: &str, spec: &str| {
+            format!(
+                "{}{}",
+                arch_view("r", "", &format!("<{root}/>")),
+                arch_view("v", &parent("r"), spec)
+            )
+        };
+        let nested = |tag: &str| {
+            arch_view(
+                "v",
+                "",
+                &format!(r#"<form><field name="l">{}</field></form>"#, within(tag)),
+            )
+        };
+        let placed = |expr: &str, position: &str| {
+            let kanban = within("kanban");
+            extended(
+                "form",
+                &format!(r#"<xpath expr="{expr}" position="{position}">{kanban}</xpath>"#),
+            )
+        };
+        let under = |expr: &str| format!(r#"<xpath expr="{expr}" position="inside">{escape}</xpath>"#);
+        let set = r#"<b position="attributes"><attribute name="t-esc">a</attribute></b>"#;
+        let outcomes = |found: Vec<(u32, Option<Severity>, String, bool)>| -> Vec<(bool, bool)> {
+            found
+                .into_iter()
+                .map(|(_, _, m, fix)| (m.contains(REFUSED), fix))
+                .collect()
+        };
+        for (view, refused, fix) in [
+            (arch_view("v", "", &within("kanban")), true, true),
+            (arch_view("v", "", &within("form")), true, false),
+            (nested("kanban"), true, true),
+            (arch_view("v", "", &within("activity")), true, true),
+            (arch_view("v", "", &within("gantt")), true, true),
+            (arch_view("v", "", &within("hierarchy")), true, true),
+            // Odoo opens no such view there, so the form's rules apply.
+            (nested("activity"), true, false),
+            (nested("gantt"), true, false),
+            (nested("hierarchy"), true, false),
+            (
+                arch_view("v", "", &format!("<form><group>{}</group></form>", within("kanban"))),
+                true,
+                false,
+            ),
+            // A `<form>` a card holds is plain markup, one under a field is a subview.
+            (
+                arch_view(
+                    "v",
+                    "",
+                    &format!(r#"<kanban><t t-name="card">{}</t></kanban>"#, within("form")),
+                ),
+                true,
+                true,
+            ),
+            (
+                arch_view(
+                    "v",
+                    "",
+                    &format!(r#"<kanban><field name="l">{}</field></kanban>"#, within("form")),
+                ),
+                true,
+                false,
+            ),
+            (placed("//group", "inside"), true, false),
+            (placed("//field[@name='l']", "inside"), true, true),
+            (placed("//field[@name='l']", "after"), true, false),
+            (placed("//field[@name='l']", "replace"), true, false),
+            (placed("//field[@name='l']/*", "replace"), true, true),
+            (placed("//list", "before"), true, true),
+            (placed("//list", "inside"), true, false),
+            (extended("kanban", &under("//t")), true, true),
+            (extended("gantt", &under("//t")), true, true),
+            (extended("form", &under("//field/kanban//t")), true, false),
+            (extended("kanban", set), true, false),
+            (format!("<template id=\"t\">{}</template>", within("form")), false, true),
+        ] {
+            assert_eq!(
+                outcomes(arch_findings("OD325", "saas~19.1", &view)),
+                [(refused, fix)],
+                "{view}"
+            );
+        }
+        // The root may be QWeb or not, so nothing tells what Odoo does.
+        assert_eq!(
+            arch_findings("OD325", "saas~19.1", &arch_view("v", &parent("other.v"), &under("//t"))),
+            []
+        );
+        // An update writing no type keeps the stored one, which the root tag does not tell.
+        for arch in [
+            within("div"),
+            within("form"),
+            format!(r#"<p position="after">{escape}</p>"#),
+        ] {
+            let update = arch_view("other.v", "", &arch);
+            assert_eq!(arch_findings("OD325", "saas~19.1", &update), [], "{update}");
+        }
+        let typed = arch_view(
+            "v",
+            &format!(r#"{}<field name="type">form</field>"#, parent("other.v")),
+            &under("//t"),
+        );
+        assert_eq!(outcomes(arch_findings("OD325", "saas~19.1", &typed)), [(true, false)]);
+        // A view of the tree locates by the name the fix would rewrite.
+        let guard = arch_view("g", &parent("v"), r#"<span t-esc="a" position="after"/>"#);
+        let guarded = format!("{}{guard}", arch_view("v", "", &within("kanban")));
+        assert_eq!(outcomes(arch_findings("OD325", "saas~19.1", &guarded)), [(true, false)]);
+    }
+
+    #[test]
+    fn an_update_keeps_the_type_of_the_view_it_updates() {
+        let found = |code: &str, modules: &[ArchModule]| -> Vec<(u32, Option<Severity>)> {
+            let found = tree_findings(code, "saas~19.1", modules).into_iter();
+            found.map(|(line, severity, _, _)| (line, severity)).collect()
+        };
+        let parent = |id: &str| format!(r#"<field name="inherit_id" ref="{id}"/>"#);
+        let error = Some(Severity::Error);
+
+        let template = [(0, r#"<template id="homepage"><div/></template>"#)];
+        let page = r#"<div class="oe_chatter"><p t-esc="a"/></div>"#;
+        let update = arch_view("website.homepage", "", page);
+        let update = [(0, update.as_str())];
+        let child = arch_view(
+            "v",
+            &parent("website.homepage"),
+            r#"<p position="after"><p t-esc="a"/></p>"#,
+        );
+        let updating = [("xaa", "'website'", &update[..]), ("website", "", &template)];
+        assert_eq!(found("OD325", &updating), [(1, None)]);
+        assert_eq!(found("OD327", &updating), []);
+        let third = [("xab", "'xaa'", &[(0, child.as_str())][..]), updating[0], updating[1]];
+        assert_eq!(found("OD325", &third), [(1, None)]);
+        // A type a module of its dependencies writes replaces the creator's.
+        let typed = arch_view("website.homepage", r#"<field name="type">form</field>"#, "<form/>");
+        let typed = [(0, typed.as_str())];
+        let retyped = [third[0], ("xaa", "'website'", &typed[..]), updating[1]];
+        let messages = tree_findings("OD325", "saas~19.1", &retyped);
+        assert!(messages.len() == 1 && messages[0].2.contains(REFUSED), "{messages:?}");
+        // Nothing says that a module it does not depend on is installed.
+        let aside = [
+            ("xab", "'website'", third[0].2),
+            ("xaa", "'website'", &typed[..]),
+            updating[1],
+        ];
+        let messages = tree_findings("OD325", "saas~19.1", &aside);
+        assert!(messages.len() == 1 && messages[0].2.contains(UNKNOWN), "{messages:?}");
+
+        // The file indexed first loads last, so the second one creates the view.
+        let late = arch_view("k", "", "<div/>");
+        let creates = arch_view("k", "", "<kanban/>");
+        let owner = [(1, late.as_str()), (0, creates.as_str())];
+        let views = format!(
+            "{}\n{}",
+            arch_view("zzz.k", "", r#"<div><p t-raw="a"/></div>"#),
+            arch_view("v", &parent("zzz.k"), r#"<p position="after"><p t-raw="a"/></p>"#)
+        );
+        let views = [(0, views.as_str())];
+        let kanban = [("aaa", "'zzz'", &views[..]), ("zzz", "", &owner[..])];
+        for series in ["saas~16.1", "saas~19.1"] {
+            let found = tree_findings("OD307", series, &kanban);
+            let lines: Vec<_> = found.iter().map(|(line, severity, _, _)| (*line, *severity)).collect();
+            assert_eq!(lines, [(1, error), (2, error)], "{series}");
+        }
+        let logged = tree_findings("OD307", "16.0", &kanban);
+        assert!(
+            logged.len() == 2 && logged.iter().all(|(_, _, m, _)| m.contains(LOGGED)),
+            "{logged:?}"
+        );
     }
 
     /// The OD210 messages of `main`, which depends on `owner` and which `dependent` depends on.

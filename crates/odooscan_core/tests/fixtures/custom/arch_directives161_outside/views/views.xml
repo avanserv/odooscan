@@ -1,0 +1,28 @@
+<odoo>
+    <record id="ghost_note" model="ir.ui.view">
+        <field name="inherit_id" ref="ghost_enterprise.ghost_page"/>
+        <field name="arch" type="xml">
+            <p position="after">
+                <p t-raw="partner.name"/>
+            </p>
+        </field>
+    </record>
+
+    <record id="ghost_enterprise.ghost_home" model="ir.ui.view">
+        <field name="arch" type="xml">
+            <div>
+                <p t-raw="partner.name"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ghost_sheet" model="ir.ui.view">
+        <field name="type">form</field>
+        <field name="inherit_id" ref="ghost_enterprise.ghost_sheet"/>
+        <field name="arch" type="xml">
+            <p position="after">
+                <p t-raw="record.data.name"/>
+            </p>
+        </field>
+    </record>
+</odoo>

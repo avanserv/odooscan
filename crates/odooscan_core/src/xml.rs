@@ -9,8 +9,9 @@ use crate::domain;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied, ArchField,
     ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DefaultFact, DeleteFact, DomainFact,
-    Enclosing, FieldWrite, Flag, FunctionCall, Lines, Many2oneValue, Perms, Pos, RawDiag, RecordFact, RecordWrite,
-    ReportFact, RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    Enclosing, Escape, FieldWrite, Flag, FunctionCall, Lines, Many2oneValue, Perms, Pos, RawDiag, RecordFact,
+    RecordWrite, ReportFact, RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef,
+    XmlRef,
 };
 use crate::fix::{Edit, Fix};
 use crate::index::normal_parts;
@@ -83,6 +84,12 @@ const INDIRECT_VALUE: [&str; 4] = ["ref", "search", "file", "type"];
 
 /// Tags under which a `<field>` opens a subview on the field's comodel.
 const SUBVIEWS: &[&str] = &["list", "tree", "form", "kanban", "graph", "pivot", "calendar", "search"];
+
+/// View types whose arch may hold `t-out`, on every series that OD325 runs on (18.0
+/// `odoo/addons/base/models/ir_ui_view.py:1804-1805`, `addons/mail/models/ir_ui_view.py:10-11`,
+/// `addons/web_hierarchy/models/ir_ui_view.py:28-29`, and `web_gantt` of Enterprise). saas~19.4
+/// adds `card`, and 20.0 `calendar` and `map`.
+pub const TEMPLATE_VIEWS: [&str; 4] = ["kanban", "activity", "gantt", "hierarchy"];
 
 /// Attributes of a calendar whose value starts with a field the view loads, through 19.0. saas~19.1
 /// drops `date_delay` (`40c75d3635b4`, 20.0 `odoo/addons/base/models/ir_ui_view.py:1943-1949`), so
@@ -460,20 +467,6 @@ impl Walker<'_> {
         }
     }
 
-    fn unsafe_qweb(&mut self, node: Node) {
-        for n in node
-            .descendants()
-            .filter(|n| n.has_attribute("t-raw") && !lends_children(*n))
-        {
-            let pos = self.pos(n);
-            self.facts.diags.push(RawDiag::new(
-                "OD307",
-                pos,
-                "t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup",
-            ));
-        }
-    }
-
     fn data(&mut self, node: Node) {
         for child in node.children().filter(Node::is_element) {
             match child.tag_name().name() {
@@ -487,7 +480,6 @@ impl Walker<'_> {
                     }
                     self.template(child);
                     self.groups(child);
-                    self.unsafe_qweb(child);
                 }
                 "menuitem" => self.menuitem(child),
                 "act_window" | "report" | "asset" => self.shorthand(child),
@@ -576,9 +568,10 @@ impl Walker<'_> {
         {
             let pos = self.pos(n);
             arch_element(n, pos, &[], &mut view);
-            if bare_attr(n, "t-esc").is_some() && !locates(n) {
-                view.escapes.push(escape(n, pos));
-            }
+            old_outputs(n, pos, &mut view);
+        }
+        if !extends {
+            old_outputs(node, self.pos(node), &mut view);
         }
         self.facts.views.push(view);
     }
@@ -1294,11 +1287,6 @@ impl Walker<'_> {
                         attr.name()
                     ),
                 )),
-                "t-raw" => self.facts.diags.push(RawDiag::new(
-                    "OD307",
-                    pos,
-                    "t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup",
-                )),
                 _ => {
                     for cap in ACTION_REF.captures_iter(attr.value()) {
                         self.reference(&cap[1], node);
@@ -1322,21 +1310,19 @@ impl Walker<'_> {
         }
     }
 
-    /// OD326 and OD327 on markup the web client stops reading, and the `t-esc` that OD325 checks once
-    /// it knows which tree the view belongs to. A spec locates the parent's markup rather than adding
-    /// its own.
+    /// OD326 and OD327 on markup the web client stops reading, and the directives OD307 and OD325
+    /// check once they know which tree the view belongs to. A spec locates the parent's markup
+    /// rather than adding its own.
     fn arch_markup(node: Node, tag: &str, pos: Pos, view: &mut ViewFact) {
         if locates(node) {
             return;
         }
-        if bare_attr(node, "t-esc").is_some() {
-            view.escapes.push(escape(node, pos));
-        }
+        old_outputs(node, pos, view);
         if node.attribute("t-name") == Some("kanban-box") && !beside_card(node) {
             view.dropped
                 .push(RawDiag::new("OD326", pos, "the kanban-box template is renamed card"));
         }
-        if tag == "div" && has_class(node, "oe_chatter") {
+        if (tag == "div" && has_class(node, "oe_chatter")) || gives_chatter(node) {
             view.dropped.push(RawDiag::new(
                 "OD327",
                 pos,
@@ -1385,8 +1371,17 @@ fn beside_card(template: Node) -> bool {
 }
 
 fn has_class(node: Node, class: &str) -> bool {
-    node.attribute("class")
-        .is_some_and(|c| c.split_whitespace().any(|token| token == class))
+    node.attribute("class").is_some_and(|c| holds_class(c, class))
+}
+
+fn holds_class(classes: &str, class: &str) -> bool {
+    classes.split_whitespace().any(|token| token == class)
+}
+
+/// Whether `node` is an `<attribute>` spec giving a `<div>` the class `oe_chatter`.
+fn gives_chatter(node: Node) -> bool {
+    attribute_given(node, "class").is_some_and(|c| holds_class(&c, "oe_chatter"))
+        && node.parent_element().and_then(spec_tag) == Some("div")
 }
 
 /// The record `node` around what its `field` nests or creates by command.
@@ -2120,6 +2115,70 @@ fn meets_escape(node: Node) -> bool {
     let name = node.attribute("name").unwrap_or_default();
     let plain = !filled(node, "add") && !filled(node, "remove") && !node.text().unwrap_or_default().is_empty();
     OUT_BESIDE_ESCAPE.contains(&name) || (name == "t-out" && !plain)
+}
+
+/// The value the `<attribute>` spec `node` gives `attr` of the element its parent spec locates.
+/// None when it gives none, or an empty one, which deletes the attribute. Odoo strips each value of
+/// an `add` and joins it to what the element holds, here a `?`, by the separator, a comma by
+/// default: without `separator=" "` a class sticks to the one before it (18.0
+/// `odoo/tools/template_inheritance.py:243-301`).
+fn attribute_given(node: Node, attr: &str) -> Option<String> {
+    if !node.has_tag_name("attribute") || node.attribute("name") != Some(attr) {
+        return None;
+    }
+    let under = node.parent_element()?;
+    if !spec(under) || under.attribute("position") != Some("attributes") {
+        return None;
+    }
+    if let Some(add) = node.attribute("add").filter(|a| !a.is_empty()) {
+        // Python refuses to split at an empty separator, so the file does not load.
+        let separator = node.attribute("separator").unwrap_or(",");
+        let added = (!separator.is_empty()).then(|| add.split(separator).map(str::trim))?;
+        let added: Vec<&str> = added.filter(|a| !a.is_empty()).collect();
+        return (!added.is_empty()).then(|| format!("?{separator}{}", added.join(separator)));
+    }
+    let text = node.text().filter(|t| !t.is_empty() && !filled(node, "remove"));
+    text.map(str::to_owned)
+}
+
+/// Notes the `t-esc` and the `t-raw` that `node` gives the arch, as its own or by an `<attribute>`.
+/// Odoo validates the combined arch, so one a spec only locates by is the parent's.
+fn old_outputs(node: Node, pos: Pos, view: &mut ViewFact) {
+    if locates(node) {
+        return;
+    }
+    let gives = |attr| bare_attr(node, attr).is_some() || attribute_given(node, attr).is_some();
+    if gives("t-esc") {
+        view.escapes.push(Escape {
+            diag: escape(node, pos),
+            templated: node.ancestors().find_map(templated),
+        });
+    }
+    if gives("t-raw") {
+        view.raws.push(pos);
+    }
+}
+
+/// Whether the view `node` opens holds templates, None when it opens none, as an HTML `<form>` in a
+/// card or a `<gantt>` inside a field, which belong to the view around them.
+fn templated(node: Node) -> Option<bool> {
+    let tag = node.tag_name().name();
+    let opens = SUBVIEWS.contains(&tag) && node.parent_element().is_some_and(|p| opens_views(p));
+    opens.then_some(tag == "kanban")
+}
+
+/// Whether a view tag under `parent` opens a view. Only a root does, or a direct child of a field
+/// (18.0 `odoo/addons/base/models/ir_ui_view.py:1614-1621`), so a spec must put it inside a field,
+/// or where a view sits. `<data>` holds specs, which locate a view the parent opens.
+fn opens_views(parent: Node) -> bool {
+    if !spec(parent) {
+        return parent.has_tag_name("field") || lends_children(parent);
+    }
+    let target = spec_tag(parent);
+    if puts_inside(parent, None) {
+        return target == Some("field");
+    }
+    target.is_some_and(|t| SUBVIEWS.contains(&t)) || beside_subview(parent, None)
 }
 
 /// OD325 on `node`. Through 19.0, `_compile_directive_out` renders the first of `t-out`, `t-field`,
@@ -3867,12 +3926,7 @@ mod tests {
     }
 
     fn raw_lines(facts: &DataFacts) -> Vec<u32> {
-        facts
-            .diags
-            .iter()
-            .filter(|d| d.code == "OD307")
-            .map(|d| d.pos.line)
-            .collect()
+        facts.views.iter().flat_map(|v| &v.raws).map(|p| p.line).collect()
     }
 
     #[test]
@@ -6563,7 +6617,7 @@ mod tests {
     }
 
     fn escape_lines(view: &ViewFact) -> Vec<u32> {
-        view.escapes.iter().map(|d| d.pos.line).collect()
+        view.escapes.iter().map(|e| e.diag.pos.line).collect()
     }
 
     #[test]
@@ -6586,9 +6640,102 @@ mod tests {
         assert_eq!(escape_lines(&record), [2]);
     }
 
+    /// The lines on which an extension whose one spec on a `div` holds `content` gives a `t-esc`,
+    /// then a `t-raw`, then the `oe_chatter` class.
+    fn given_lines(position: &str, content: &str) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+        let spec = view(&format!(
+            "<record id=\"v\" model=\"ir.ui.view\"><field name=\"inherit_id\" ref=\"p\"/><field name=\"arch\" \
+             type=\"xml\"><xpath expr=\"//div[@id='a']\" position=\"{position}\">\n{content}</xpath></field></record>"
+        ));
+        let raws = spec.raws.iter().map(|p| p.line).collect();
+        let dropped = spec.dropped.iter().map(|d| d.pos.line).collect();
+        (escape_lines(&spec), raws, dropped)
+    }
+
+    #[test]
+    fn an_attribute_spec_gives_an_output_or_the_chatter_class() {
+        for spec in [
+            "\">a</attribute>",
+            "\" add=\"a\"/>",
+            "\" add=\"a\" remove=\"b\"/>",
+            "\"> </attribute>",
+        ] {
+            let given = |name: &str| given_lines("attributes", &format!("<attribute name=\"{name}{spec}"));
+            assert_eq!(given("t-esc"), (vec![2], vec![], vec![]), "{spec}");
+            assert_eq!(given("t-raw"), (vec![], vec![2], vec![]), "{spec}");
+        }
+        let none = (vec![], vec![], vec![]);
+        for spec in [
+            "\"/>",
+            "\" add=\"\"/>",
+            "\" remove=\"a\"/>",
+            "\"><!-- c -->a</attribute>",
+        ] {
+            for name in ["t-esc", "t-raw"] {
+                let content = format!("<attribute name=\"{name}{spec}");
+                assert_eq!(given_lines("attributes", &content), none, "{content}");
+            }
+        }
+        for blank in ["\" add=\" \"/>", "\" add=\",\"/>", "\" add=\"a\" separator=\"\"/>"] {
+            let content = format!("<attribute name=\"t-raw{blank}");
+            assert_eq!(given_lines("attributes", &content), none, "{content}");
+        }
+        // Only a spec placed at `attributes` reads them.
+        assert_eq!(given_lines("inside", r#"<attribute name="t-raw">a</attribute>"#), none);
+
+        let class = |spec: &str| given_lines("attributes", &format!(r#"<attribute name="class"{spec}"#));
+        let chatter = (vec![], vec![], vec![2]);
+        for spec in [
+            ">oe_chatter</attribute>",
+            ">o_a oe_chatter</attribute>",
+            r#" add="oe_chatter" separator=" "/>"#,
+            r#" add="o_a oe_chatter"/>"#,
+            r#" add="o_a  oe_chatter" separator="  "/>"#,
+        ] {
+            assert_eq!(class(spec), chatter, "{spec}");
+        }
+        for spec in [
+            ">oe_chatter_box</attribute>",
+            // By default a comma glues it to the class the element holds.
+            r#" add="oe_chatter"/>"#,
+            // Odoo strips the value first, so a space does not part them.
+            r#" add=" oe_chatter"/>"#,
+            r#" add="o_a, oe_chatter"/>"#,
+            r#" remove="oe_chatter" separator=" "/>"#,
+        ] {
+            assert_eq!(class(spec), none, "{spec}");
+        }
+        let parent = r#"<field name="inherit_id" ref="p"/>"#;
+        let on = |tag: &str| {
+            let set = r#"<attribute name="class">oe_chatter</attribute>"#;
+            arch_codes(
+                parent,
+                &format!(r#"<{tag} name="a" position="attributes">{set}</{tag}>"#),
+            )
+        };
+        assert_eq!(on("div"), ["OD327"]);
+        assert_eq!(on("span"), [""; 0]);
+    }
+
+    #[test]
+    fn a_spec_locates_a_t_raw_and_a_template_root_gives_both_outputs() {
+        let spec = extension("<p t-raw=\"a\" position=\"replace\">\n<p t-raw=\"b\"/></p>");
+        assert_eq!(spec.raws.iter().map(|p| p.line).collect::<Vec<_>>(), [2]);
+        let moved = extension(r#"<p position="after"><b t-raw="a" t-esc="a" position="move"/></p>"#);
+        assert!(moved.raws.is_empty() && moved.escapes.is_empty());
+        let prefixed = view(r#"<template id="t"><p xmlns:x="urn:x" x:t-raw="a"/></template>"#);
+        assert!(prefixed.raws.is_empty());
+        let root = view(r#"<template id="t" t-esc="a" t-raw="b"/>"#);
+        assert_eq!((escape_lines(&root), root.raws.len()), (vec![1], 1));
+        assert!(root.escapes[0].diag.fix.is_none());
+        let dropped = view(r#"<template id="t" inherit_id="u" t-esc="a" t-raw="b"/>"#);
+        assert!(dropped.escapes.is_empty() && dropped.raws.is_empty());
+    }
+
     /// The OD306 and OD325 findings of `facts`, wherever the facts hold them.
     fn renames(facts: &DataFacts) -> Vec<&RawDiag> {
-        let views = facts.views.iter().flat_map(|v| v.renamed.iter().chain(&v.escapes));
+        let views = facts.views.iter();
+        let views = views.flat_map(|v| v.renamed.iter().chain(v.escapes.iter().map(|e| &e.diag)));
         let all = facts.diags.iter().chain(views);
         all.filter(|d| matches!(d.code, "OD306" | "OD325")).collect()
     }

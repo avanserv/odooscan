@@ -11,6 +11,26 @@ custom/access_rows/security/ir.model.access-rewrite.csv:2:1: OD323 XML id 'acces
 custom/access_rows/security/ir.model.access.csv:2:1: OD402 no group limits this row, so every user, public and portal included, gets write, create or unlink on model_access_desk; name a group
 custom/access_rows/security/ir.model.access.csv:3:1: OD402 no group limits this row, so every user, public and portal included, gets write, create or unlink on model_access_desk; name a group
 custom/access_rows/security/ir.model.access.csv:4:1: OD402 no group limits this row, so every user, public and portal included, gets write, create or unlink on model_access_desk; name a group
+custom/arch_directives161/views/views.xml:10:29: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives161/views/views.xml:24:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives161/views/views.xml:30:33: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives161/views/views.xml:55:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives161/views/views.xml:58:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives161/views/views.xml:64:9: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
+custom/arch_directives161/views/views.xml:71:17: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
+custom/arch_directives161_outside/__manifest__.py:4:25: OD503 module 'ghost_enterprise' is not on the addons path
+custom/arch_directives161_outside/views/views.xml:6:17: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
+custom/arch_directives161_outside/views/views.xml:14:17: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
+custom/arch_directives161_outside/views/views.xml:24:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/views.xml:8:25: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/views.xml:30:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/views.xml:33:17: OD325 Odoo refuses t-esc in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/views.xml:44:25: OD325 Odoo refuses t-esc in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/views.xml:56:17: OD325 Odoo refuses t-esc in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/views.xml:67:17: OD327 a div with class oe_chatter renders as a plain div, without the chatter; write <chatter/>
+custom/arch_directives191/views/views.xml:75:5: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
+custom/arch_directives191/views/views.xml:80:17: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
+custom/arch_directives191/views/views.xml:81:28: OD311 no indexed module defines template 'arch_directives191_base.absent'
 custom/auto_scope_built/__manifest__.py:4:17: OD521 nothing of module 'auto_scope_left' is used, nor of what only it brings
 custom/auto_scope_main/demo/rules.xml:11:36: OD210 'next_stamp': field 'next_stamp' of auto.scope.thing comes from module auto_scope_next, which is not in depends
 custom/auto_scope_main/pages.xml:6:20: OD311 template 'auto_scope_wide.page' comes from module auto_scope_wide, which is not in depends
@@ -995,6 +1015,7 @@ custom/legacy15/security/second_writes.xml:3:36: OD407 res.partner.name has no i
 custom/legacy15/static/src/base_calls.js:9:45: OD604 model 'res.partner' has no method 'ids'
 custom/legacy15/static/src/base_calls.js:10:45: OD604 model 'res.partner' has no method 'get_property_definition'
 custom/legacy15/static/src/base_calls.js:12:45: OD607 method 'init' is private, so the server refuses to call it over RPC
+custom/legacy15/views/cards.xml:9:25: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
 custom/legacy154/data/calls.xml:4:41: OD314 res.partner has no method '_neutralized'
 custom/legacy154/models/res_company.py:14:24: OD211 no parent class of res.company defines '_neutralized', so this super() call fails
 custom/legacy154/models/upgrade.py:9:14: OD126 sudo(user) no longer works from saas~15.3; use with_user(user)
@@ -1019,6 +1040,9 @@ custom/legacy16/models/res_partner.py:51:70: OD222 'branch_country_id' has check
 custom/legacy16/models/res_partner.py:52:70: OD222 'office_country_id' has check_company=True, but res.country has no company_id field to check; remove check_company
 custom/legacy16/views/assets.xml:2:5: OD328 'web.assets_frontend' is no longer a template but an asset bundle; list the files under it in the manifest's assets
 custom/legacy16/views/assets.xml:14:5: OD506 Odoo no longer loads web.assets_qweb, so the templates this ir.asset record adds that no other bundle loads are missing; set its bundle to web.assets_backend
+custom/legacy16/views/views.xml:58:25: OD307 the web client logs t-raw as a Forbidden directive and renders it as t-out, which escapes plain text; write t-out in a kanban's templates, or a field elsewhere
+custom/legacy16/views/views.xml:69:17: OD307 the web client logs t-raw as a Forbidden directive and renders it as t-out, which escapes plain text; write t-out in a kanban's templates, or a field elsewhere
+custom/legacy16/views/views.xml:75:9: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
 custom/legacy17/data/res.partner-translated.csv:1:1: OD309 res.partner has no field 'name@fr'
 custom/legacy17/data/translated.xml:5:9: OD309 res.partner has no field 'name@fr'
 custom/legacy17/models/res_partner.py:7:68: OD222 'home_country_id' has check_company=True, but res.country has no company_id field to check; remove check_company
@@ -1259,10 +1283,12 @@ custom/modern20/static/src/base_calls.js:7:47: OD607 method 'get_all' is private
 custom/modern20/static/src/base_calls.js:8:45: OD604 model 'res.partner' has no method 'get_all'
 custom/modern20/static/src/base_calls.js:9:51: OD607 method 'is_transient' is a class method, a static method or a partial, so the server refuses to call it over RPC
 custom/modern20/views/pages.xml:5:13: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
-custom/modern20/views/pages.xml:6:13: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
+custom/modern20/views/pages.xml:6:13: OD307 the server no longer knows t-raw and renders nothing for it; write t-out and wrap trusted HTML in Markup
 custom/modern20/views/pages.xml:18:21: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
+custom/modern20/views/pages.xml:30:25: OD325 Odoo refuses t-esc in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
 custom/modern20/views/pages.xml:38:9: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
 custom/modern20/views/pages.xml:42:9: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
+custom/modern20/views/pages.xml:47:13: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
 custom/modern20/views/pages.xml:52:9: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
 custom/modern20/views/pages.xml:62:9: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
 custom/modern20/views/pages.xml:77:13: OD325 the server no longer knows t-esc and renders nothing for it; write t-out

@@ -168,7 +168,7 @@ scripts add to a registry.
 | [OD304](OD304.md) | `unknown-view-field` | A view references a field its model does not have. |
 | [OD305](OD305.md) | `attrs-states-removed` | attrs and states are removed; use invisible, readonly and required expressions. |
 | [OD306](OD306.md) | `tree-renamed-list` | The tree view type is renamed list. |
-| [OD307](OD307.md) | `t-raw-unsafe` | t-raw is deprecated and renders unescaped HTML; use t-out with Markup. |
+| [OD307](OD307.md) | `t-raw-unsafe` | The t-raw directive is deprecated and renders unescaped HTML; use t-out with Markup. |
 | [OD308](OD308.md) | `xmlid-used-before-definition` | An XML id is referenced before the file that defines it is loaded. |
 | [OD309](OD309.md) | `unknown-record-field` | A data record sets a field its model does not have. |
 | [OD310](OD310.md) | `unmatched-view-locator` | An inherited view locates an element its parent views do not have. |
@@ -186,7 +186,7 @@ scripts add to a registry.
 | [OD322](OD322.md) | `unknown-selection-value` | A data record gives a Selection field a value it does not list. |
 | [OD323](OD323.md) | `duplicate-xmlid-across-files` | A data file defines an XML id another file of the module already defines, with another model, or overwriting what it gives the record. |
 | [OD324](OD324.md) | `missing-required-field` | A data record is created without a required field that has no default. |
-| [OD325](OD325.md) | `t-esc-removed` | The server no longer renders t-esc in a QWeb view; use t-out. |
+| [OD325](OD325.md) | `t-esc-removed` | The server no longer renders t-esc in a QWeb view and refuses it in any other; use t-out. |
 | [OD326](OD326.md) | `kanban-box-renamed-card` | The kanban-box template of a kanban view is renamed card. |
 | [OD327](OD327.md) | `chatter-div-replaced` | A form's div with class oe_chatter no longer shows the chatter; use `<chatter/>`. |
 | [OD328](OD328.md) | `bundle-template-removed` | A data file inherits or references an asset bundle, which is no longer a template. |

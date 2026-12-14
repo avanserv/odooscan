@@ -385,9 +385,16 @@ fn tree_severity_is_an_error() {
 }
 
 #[test]
-fn raw_severity_is_an_error_from_saas_19_1() {
+fn raw_severity_follows_the_module_series_and_the_view_type() {
     let expected = [
+        ("arch_directives161", Severity::Error),
+        ("arch_directives161", Severity::Warning),
+        ("arch_directives161_outside", Severity::Warning),
+        ("arch_directives161_outside", Severity::Error),
+        ("arch_directives191", Severity::Error),
         ("bad_sale", Severity::Warning),
+        ("legacy15", Severity::Warning),
+        ("legacy16", Severity::Warning),
         ("modern19", Severity::Warning),
         ("modern20", Severity::Error),
         ("qweb_calls", Severity::Warning),
@@ -404,6 +411,7 @@ fn kanban_box_severity_follows_the_module_series() {
 #[test]
 fn chatter_div_is_reported_from_saas_17_2() {
     let expected = [
+        ("arch_directives191", Severity::Warning),
         ("bad_sale", Severity::Warning),
         ("web_keys", Severity::Warning),
         ("web_keys172", Severity::Warning),

@@ -2,6 +2,32 @@
 source: crates/odooscan/tests/cli.rs
 expression: diff
 ---
+--- a/custom/arch_directives191/views/views.xml
++++ b/custom/arch_directives191/views/views.xml
+@@ -41,7 +41,7 @@
+             <kanban>
+                 <templates>
+                     <t t-name="card">
+-                        <span t-esc="record.name.value"/>
++                        <span t-out="record.name.value"/>
+                         <field name="name"/>
+                     </t>
+                 </templates>
+@@ -72,12 +72,12 @@
+         </field>
+     </record>
+ 
+-    <template id="partner_note" t-esc="partner.name"/>
++    <template id="partner_note" t-out="partner.name"/>
+ 
+     <record id="arch_directives191_base.partner_home" model="ir.ui.view">
+         <field name="arch" type="xml">
+             <div class="oe_chatter">
+-                <p t-esc="partner.name"/>
++                <p t-out="partner.name"/>
+                 <t t-call="arch_directives191_base.absent"/>
+             </div>
+         </field>
 --- a/custom/bad_sale/models/models.py
 +++ b/custom/bad_sale/models/models.py
 @@ -6,7 +6,7 @@
@@ -127,6 +153,15 @@ expression: diff
  class ModernCursorHolder:
 --- a/custom/modern20/views/pages.xml
 +++ b/custom/modern20/views/pages.xml
+@@ -27,7 +27,7 @@
+             <kanban>
+                 <templates>
+                     <t t-name="card">
+-                        <span t-esc="record.name.value"/>
++                        <span t-out="record.name.value"/>
+                     </t>
+                 </templates>
+             </kanban>
 @@ -35,7 +35,7 @@
      </record>
  

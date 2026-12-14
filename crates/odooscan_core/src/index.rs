@@ -5462,6 +5462,30 @@ impl<'m> Index<'m> {
         top.iter().find_map(|n| n.fact.kind.as_deref())
     }
 
+    /// The type Odoo leaves the view at the root of `id`'s inheritance, as module `by` finds it:
+    /// the last a record of `by` or of a module it depends on writes, else that of the record
+    /// creating the view. Any other record only updates it, so the root tag of its arch, which
+    /// `view_kind` may read, tells nothing. None when neither is indexed.
+    pub fn tree_type(&self, id: String, by: usize) -> Option<&'m str> {
+        let (id, top) = self.view_top(id)?;
+        if top.iter().any(|n| n.fact.unread_parent) {
+            return None;
+        }
+        let written = top
+            .iter()
+            .filter(|n| n.module == by || self.loads_after(by, n.module))
+            .filter_map(|n| Some(((self.load_rank[n.module], n.order), n.fact.written_type.as_deref()?)))
+            .max_by_key(|&(rank, _)| rank);
+        if let Some((_, kind)) = written {
+            return Some(kind);
+        }
+        let owner = id.split_once('.').map(|(owner, _)| owner);
+        let own = top
+            .iter()
+            .filter(|n| Some(self.modules[n.module].name.as_str()) == owner);
+        own.min_by_key(|n| n.order)?.fact.kind.as_deref()
+    }
+
     /// The type `create` gives a view that writes none under the parent `id`: the type the nearest
     /// view up the chain writes, which Odoo keeps over that view's parent's, else the root's. None
     /// when a view on the way is not indexed or the root has no type, and `Some(None)` when one has

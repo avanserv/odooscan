@@ -16,4 +16,8 @@
     <template id="ledger_page">
         <div/>
     </template>
+
+    <template id="ledger_note">
+        <p t-raw="ledger.name"/>
+    </template>
 </odoo>

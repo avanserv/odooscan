@@ -1,0 +1,75 @@
+<odoo>
+    <record id="partner_cards" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <field name="name"/>
+                <templates>
+                    <t t-name="kanban-box">
+                        <div>
+                            <p class="o_motto" t-raw="record.name.value"/>
+                            <b class="o_label" t-out="record.name.value"/>
+                            <i class="o_code" t-esc="record.name.value"/>
+                        </div>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_sheet" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <p t-raw="record.data.name"/>
+                <field name="child_ids">
+                    <kanban>
+                        <field name="name"/>
+                        <templates>
+                            <t t-name="kanban-box">
+                                <div t-raw="record.name.value"/>
+                            </t>
+                        </templates>
+                    </kanban>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="partner_cards_ported" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_cards"/>
+        <field name="arch" type="xml">
+            <p t-raw="record.name.value" position="replace">
+                <p class="o_motto" t-out="record.name.value"/>
+            </p>
+            <xpath expr="//b[hasclass('o_label')]" position="attributes">
+                <attribute name="t-raw"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="partner_cards_extended" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_cards"/>
+        <field name="arch" type="xml">
+            <xpath expr="//b[hasclass('o_label')]" position="attributes">
+                <attribute name="t-raw">record.name.raw_value</attribute>
+            </xpath>
+            <xpath expr="//i[hasclass('o_code')]" position="after">
+                <u t-raw="record.name.value"/>
+            </xpath>
+        </field>
+    </record>
+
+    <template id="partner_note">
+        <p t-raw="partner.name"/>
+    </template>
+
+    <record id="partner_note_page" model="ir.ui.view">
+        <field name="type">qweb</field>
+        <field name="arch" type="xml">
+            <div>
+                <p t-raw="partner.name"/>
+            </div>
+        </field>
+    </record>
+</odoo>

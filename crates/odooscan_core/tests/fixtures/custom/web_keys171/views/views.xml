@@ -10,4 +10,23 @@
             </form>
         </field>
     </record>
+
+    <record id="partner_form_talk" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <div name="talk"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="partner_form_talk_followed" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_form_talk"/>
+        <field name="arch" type="xml">
+            <div name="talk" position="attributes">
+                <attribute name="class">oe_chatter</attribute>
+            </div>
+        </field>
+    </record>
 </odoo>

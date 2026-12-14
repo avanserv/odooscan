@@ -47,4 +47,31 @@
         <field name="res_model">legacy.halved</field>
         <field name="view_mode">tree,activity</field>
     </record>
+
+    <record id="view_partner_kanban_raw" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <field name="name"/>
+                <templates>
+                    <t t-name="kanban-box">
+                        <div t-raw="record.name.value"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="view_partner_form_raw" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <p t-raw="record.data.name"/>
+            </form>
+        </field>
+    </record>
+
+    <template id="partner_note">
+        <p t-raw="partner.name"/>
+    </template>
 </odoo>
