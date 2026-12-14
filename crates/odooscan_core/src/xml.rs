@@ -716,13 +716,11 @@ impl Walker<'_> {
     /// nothing.
     fn report_tag(&mut self, node: Node) {
         let set = |name: &str| attr_value(node, name, self.lines).filter(|a| !a.value.is_empty());
-        let file_name = set("print_report_name");
-        let refused = file_name.as_ref().and_then(|name| {
-            refused_expression(&name.value, self.series, |at| Pos {
-                col: name.pos.col + at as u32,
-                ..name.pos
-            })
-        });
+        let file_name = node
+            .attribute_node("print_report_name")
+            .filter(|a| !a.value().is_empty());
+        let refused =
+            file_name.and_then(|a| refused_expression(a.value(), self.series, |at| attr_pos(node, a, at, self.lines)));
         self.facts.reports.push(ReportFact {
             id: node.attribute("id").map(str::to_owned),
             tag: true,
@@ -1404,12 +1402,7 @@ fn direct_text<'a, 'i>(field: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
 
 /// What `direct_text` holds, at its first character.
 fn direct_value(field: Node, lines: &Lines) -> Option<Spanned<String>> {
-    let text = direct_text(field)?;
-    let raw = text.text()?;
-    Some(Spanned {
-        value: raw.to_owned(),
-        pos: code_pos(text, raw, raw.len() - raw.trim_start().len(), lines),
-    })
+    spec_raw(field, lines).filter(|_| !indirect_value(field))
 }
 
 /// A `report_name` no scan can look up holds no literal, as the target of a `t-call`.
@@ -2314,7 +2307,7 @@ fn spec_raw(node: Node, lines: &Lines) -> Option<Spanned<String>> {
     let raw = text.text()?;
     Some(Spanned {
         value: raw.to_owned(),
-        pos: lines.pos(text.range().start + (raw.len() - raw.trim_start().len())),
+        pos: code_pos(text, raw, raw.len() - raw.trim_start().len(), lines),
     })
 }
 
@@ -2337,11 +2330,22 @@ fn code_pos(text: Node, decoded: &str, at: usize, lines: &Lines) -> Pos {
     ))
 }
 
+/// Where the byte `at` of the value of `attr`, an attribute of `node`, sits in the source.
+fn attr_pos(node: Node, attr: Attribute, at: usize, lines: &Lines) -> Pos {
+    lines.pos(source_offset(
+        node.document().input_text(),
+        attr.range_value().start,
+        attr.value(),
+        at,
+    ))
+}
+
 /// The offset in `input` of the byte `at` of `decoded`, a text whose source opens at `start`. The
 /// parser keeps no offsets past that start, so this reads the source again. CDATA markers read
 /// nothing, but none is skipped at the end of `decoded`, so an error there stays on the closing one.
-/// A DOCTYPE entity has no known width, so the walk stops on its `&`. It compares no characters: a
-/// text opening with such an entity starts inside the DOCTYPE, and the result then means nothing.
+/// A DOCTYPE entity has no known width, so the walk stops on its `&`. It compares no characters: an
+/// element text opening with such an entity starts inside the DOCTYPE, and the result then means
+/// nothing.
 fn source_offset(input: &str, start: usize, decoded: &str, at: usize) -> usize {
     let (mut source, mut read, mut cdata) = (start, 0, false);
     loop {
@@ -5583,6 +5587,24 @@ mod tests {
     }
 
     #[test]
+    fn spec_text_sits_past_the_blanks_and_markers_that_open_it() {
+        let place = |text: &str| {
+            let spec = format!("<a>\n<attribute name=\"widget\">{text}</attribute></a>");
+            let doc = Document::parse(&spec).unwrap();
+            let node = doc.root_element().first_element_child().unwrap();
+            let pos = spec_raw(node, &Lines::new(&spec)).unwrap().pos;
+            (pos.line, pos.col)
+        };
+        assert_eq!(place(" a"), (2, 27));
+        assert_eq!(place("&#32;a"), (2, 31));
+        assert_eq!(place("<![CDATA[a]]>"), (2, 35));
+        assert_eq!(place("<![CDATA[\n\n  a]]>"), (4, 3));
+        assert_eq!(place("\r\n\r\n a"), (4, 2));
+        assert_eq!(place("&lt;a"), (2, 26));
+        assert_eq!(place(" a &lt; b"), (2, 27));
+    }
+
+    #[test]
     fn source_offset_stops_where_it_cannot_count() {
         assert_eq!(source_offset("&lt", 0, "<x", 1), 0);
         assert_eq!(source_offset("ab", 0, "abc", 3), 2);
@@ -5878,6 +5900,38 @@ mod tests {
         assert_eq!(at(literal_of(&fact.template)), ("a.b", 2, 43));
         assert_eq!(fact.renders_qweb(), Some(true));
         assert_eq!(fact.refused.unwrap().pos.col, 93);
+    }
+
+    /// The line and column of the refused file name of a `<report>` tag, whose value opens at 2:35.
+    fn refused_tag(value: &str) -> (u32, u32) {
+        let doc = format!(
+            "<!DOCTYPE odoo [<!ENTITY e \"a\">]><odoo>\n<report id=\"r\" print_report_name=\"{value}\"/></odoo>"
+        );
+        let pos = analyze(&doc).reports.remove(0).refused.unwrap().pos;
+        (pos.line, pos.col)
+    }
+
+    #[test]
+    fn a_refused_file_name_of_a_report_tag_sits_past_entities() {
+        assert_eq!(refused_tag("a b"), (2, 37));
+        assert_eq!(refused_tag("a &lt; b c"), (2, 44));
+        assert_eq!(refused_tag("'&#xE9;' b"), (2, 44));
+        assert_eq!(refused_tag("'\u{e9}' b"), (2, 40));
+        assert_eq!(refused_tag("(a,&#10;b) c"), (2, 46));
+    }
+
+    #[test]
+    fn a_refused_file_name_of_a_report_tag_sits_on_its_line() {
+        assert_eq!(refused_tag("a\n  b"), (3, 3));
+        assert_eq!(refused_tag("a\r\n  b"), (3, 3));
+        assert_eq!(refused_tag("a\n\tb"), (3, 2));
+        assert_eq!(refused_tag(" \n "), (3, 2));
+    }
+
+    #[test]
+    fn a_doctype_entity_ends_the_count_in_a_report_tag() {
+        assert_eq!(refused_tag("x + &e; b"), (2, 39));
+        assert_eq!(refused_tag("&e; b"), (2, 35));
     }
 
     #[test]

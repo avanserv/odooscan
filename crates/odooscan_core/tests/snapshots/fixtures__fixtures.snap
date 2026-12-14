@@ -1722,6 +1722,8 @@ custom/report_tag16/data/reports.xml:8:71: OD311 no indexed module defines templ
 custom/report_tag16/data/reports.xml:10:125: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
 custom/report_tag16/data/reports.xml:28:35: OD311 no indexed module defines template 'report_tag16.absent_record'
 custom/report_tag16/data/reports.xml:29:46: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
+custom/report_tag16/data/reports.xml:32:147: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
+custom/report_tag16/data/reports.xml:35:9: OD319 Odoo refuses this expression when it prints the report: Unexpected token at the end of an expression
 custom/report_tag16/data/updates.xml:2:5: OD323 XML id 'tag_replaces' is already defined in data/reports.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/report_tag161/__manifest__.py:1:64: OD521 nothing of module 'web' is used, nor of what only it brings
 custom/report_tag161/data/reports.xml:21:35: OD311 no indexed module defines template 'report_tag161.absent_replaced'
@@ -2298,6 +2300,7 @@ custom/web_keys/views/views.xml:19:17: OD327 a div with class oe_chatter renders
 custom/web_keys/views/views.xml:20:53: OD329 no indexed bundle registers field widget 'mail_followers'
 custom/web_keys/views/views.xml:40:42: OD329 no indexed bundle registers field widget 'web_keys_starz'
 custom/web_keys/views/views.xml:43:31: OD330 no indexed bundle registers view widget 'web_keys_shield'
+custom/web_keys/views/views.xml:84:51: OD329 no indexed bundle registers field widget 'web_keys_cdata'
 custom/web_keys17/views/views.xml:6:44: OD329 no indexed bundle registers field widget 'web_keys17_badge'
 custom/web_keys17/views/views.xml:7:31: OD330 no indexed bundle registers view widget 'web_keys17_banner'
 custom/web_keys171/views/views.xml:6:44: OD329 no indexed bundle registers field widget 'web_keys171_badge'
