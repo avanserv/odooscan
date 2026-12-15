@@ -43,4 +43,24 @@
     <record id="action_row_demo_cleared" model="ir.actions.act_window">
         <field name="view_ids" eval="[(5, 0, 0)]"/>
     </record>
+
+    <record id="action_demo_no_date" model="ir.actions.act_window">
+        <field name="res_model">window.plain</field>
+    </record>
+
+    <record id="action_demo_each_state" model="ir.actions.act_window">
+        <field name="res_model">window.plain</field>
+    </record>
+
+    <record id="action_demo_gives_model" model="ir.actions.act_window">
+        <field name="res_model">window.plain</field>
+    </record>
+
+    <record id="window_actions.action_from_csv" model="ir.actions.act_window">
+        <field name="res_model">window.plain</field>
+    </record>
+
+    <record id="action_from_row" model="ir.actions.act_window">
+        <field name="res_model">window.plain</field>
+    </record>
 </odoo>

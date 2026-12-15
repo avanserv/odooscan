@@ -178,7 +178,7 @@ class IrActionsServer(models.Model):
     _name = "ir.actions.server"
 
     name = fields.Char()
-    state = fields.Char()
+    state = fields.Selection([("object_write", "Set fields"), ("code", "Python"), ("multi", "Chain")])
     code = fields.Text()
     model_id = fields.Many2one("ir.model")
     parent_id = fields.Many2one("ir.actions.server")
@@ -190,7 +190,7 @@ class IrActionsReport(models.Model):
 
     name = fields.Char()
     model = fields.Char()
-    report_type = fields.Char()
+    report_type = fields.Selection([("qweb-html", "Page"), ("qweb-pdf", "Document"), ("qweb-text", "Plain")])
     report_name = fields.Char()
     report_file = fields.Char()
     print_report_name = fields.Char()

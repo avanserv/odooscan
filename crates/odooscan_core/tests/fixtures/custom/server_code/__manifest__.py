@@ -10,6 +10,7 @@
         "data/silent.xml",
         "data/first_writes.xml",
         "data/updates.xml",
+        "data/ir.actions.server-rows.csv",
         "data/demo_writes.xml",
     ],
     "demo": ["demo/rewrites.xml"],

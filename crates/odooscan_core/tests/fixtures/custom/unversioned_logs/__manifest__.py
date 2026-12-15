@@ -9,5 +9,6 @@
         "data/translated.xml",
         "data/res.partner-translated.csv",
     ],
+    "demo": ["demo/rewrites.xml"],
     "license": "LGPL-3",
 }

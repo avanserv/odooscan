@@ -36,4 +36,30 @@
         <field name="view_mode">gantt</field>
         <field name="view_id" ref="window_actions.view_shown_gantt"/>
     </record>
+
+    <record id="action_demo_no_date" model="ir.actions.act_window">
+        <field name="name">action_demo_no_date</field>
+        <field name="res_model">window.span</field>
+        <field name="view_mode">calendar</field>
+    </record>
+
+    <record id="action_demo_each_state" model="ir.actions.act_window">
+        <field name="name">action_demo_each_state</field>
+        <field name="res_model">window.span</field>
+        <field name="view_mode">gantt,calendar</field>
+    </record>
+
+    <!-- Odoo requires res_model, so the data file fails to load. -->
+    <record id="action_demo_gives_model" model="ir.actions.act_window">
+        <field name="name">action_demo_gives_model</field>
+        <field name="view_mode">gantt</field>
+    </record>
+
+    <record id="window_actions.action_from_csv" model="ir.actions.act_window">
+        <field name="view_mode">calendar</field>
+    </record>
+
+    <record id="action_from_row" model="ir.actions.act_window">
+        <field name="view_mode">calendar</field>
+    </record>
 </odoo>

@@ -127,7 +127,7 @@
         <field name="report_name">report_actions.absent_type_empty</field>
         <field name="report_type"/>
     </record>
-
+    <!-- Odoo refuses the spaces, which OD322 reports. No template renders. -->
     <record id="quiet_type_spaces" model="ir.actions.report">
         <field name="name">quiet_type_spaces</field>
         <field name="model">res.partner</field>

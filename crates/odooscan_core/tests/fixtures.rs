@@ -580,7 +580,7 @@ fn refused_server_code_needs_no_base() {
     };
     assert!(refused("custom/server_code") > 0);
     // Below 10.0 only the writes tell whether the code runs, and those need no base either.
-    assert_eq!(refused("custom/legacy9"), 2);
+    assert_eq!(refused("custom/legacy9"), 4);
 }
 
 #[test]
@@ -622,6 +622,32 @@ fn a_report_tag_waits_for_a_known_series() {
     assert_eq!(findings(None), [7, 8]);
     assert_eq!(findings(Series::parse("14.0")), [2, 2, 7, 8]);
     assert_eq!(findings(Series::parse("10.0")), [0; 0]);
+}
+
+#[test]
+fn a_stateless_action_waits_for_a_known_series() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let messages = |default_series| {
+        let report = scan(&ScanOptions {
+            paths: vec![root.join("custom/unversioned_logs")],
+            addons_paths: vec![root.join("core")],
+            default_series,
+            target_series: None,
+            ..Default::default()
+        });
+        let found = report.diagnostics.into_iter();
+        found
+            .filter(|d| d.code == "OD320" && d.message.ends_with("'_nope_demo_runs'"))
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+    };
+    let gap = "res.partner has no method '_nope_demo_runs'";
+    assert_eq!(messages(None), [""; 0]);
+    assert_eq!(messages(Series::parse("10.0")), [gap]);
+    let demo_gap = format!("with demo data, {gap}");
+    assert_eq!(messages(Series::parse("11.0")), [demo_gap.as_str()]);
+    assert_eq!(messages(Series::parse("saas~18.2")), [demo_gap.as_str()]);
+    assert_eq!(messages(Series::parse("saas~18.3")), [""; 0]);
 }
 
 #[test]

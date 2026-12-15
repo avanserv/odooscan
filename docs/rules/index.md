@@ -27,6 +27,16 @@ only logs a warning, and Odoo installs the module without its demo data, with tw
 - From saas~12.5 to 19.0 a write to an existing record that the database refuses stops the install,
   as [OD321](OD321.md) explains.
 
+## Demo data
+
+A database may hold the demo data of a module or not. [OD311](OD311.md), [OD318](OD318.md),
+[OD319](OD319.md) and [OD320](OD320.md) check what a `data` file writes to the field their page
+names in both states: on the data alone, then with the demo data of the module and its dependencies.
+A message that starts with `with demo data,` names what only the second state breaks. One without
+it, on a `data` file, holds on the data alone. A finding on a `demo` file never starts so, as that
+file loads in the second state only. The second check is skipped when Odoo cannot load the record,
+as each page describes.
+
 ## Field classes
 
 A call names its field class by name alone, so when two classes known under one name, as

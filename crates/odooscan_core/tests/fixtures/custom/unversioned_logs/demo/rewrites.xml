@@ -1,0 +1,5 @@
+<odoo>
+    <record id="demo_runs_code" model="ir.actions.server">
+        <field name="state">code</field>
+    </record>
+</odoo>

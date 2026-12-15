@@ -95,7 +95,7 @@ model._silent_after_comment()</field>
         <field name="state">object_write</field>
         <field name="code">model._silent_state_other()</field>
     </record>
-
+    <!-- Odoo refuses the spaces, which OD322 reports. No code runs. -->
     <record id="silent_state_spaced" model="ir.actions.server">
         <field name="name">silent_state_spaced</field>
         <field name="model_id" ref="model_server_job"/>

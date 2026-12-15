@@ -96,9 +96,6 @@ const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column", "calendar
 
 const CRON: &str = "ir.cron";
 
-/// What every `report_type` that renders a QWeb template starts with.
-const QWEB_REPORT: &str = "qweb-";
-
 /// What opens a CDATA section, which a text node's range starts on.
 const CDATA: &str = "<![CDATA[";
 /// What closes a CDATA section.
@@ -617,7 +614,7 @@ impl Walker<'_> {
             model,
             by_name,
             parent: server_parent(node, self.lines),
-            state: last("state").map(|f| !indirect_value(f) && f.text() == Some("code")),
+            state: last("state").map_or(ActionValue::Unset, |f| literal(direct_value(f, self.lines))),
             writes_code: code.is_some(),
             refused,
             calls,
@@ -648,7 +645,7 @@ impl Walker<'_> {
             id: node.attribute("id").map(str::to_owned),
             tag: false,
             template: name.map_or(ActionValue::Unset, |f| report_target(direct_value(f, self.lines))),
-            qweb: last("report_type").map(|f| !indirect_value(f) && f.text().is_some_and(qweb_report)),
+            report_type: last("report_type").map_or(ActionValue::Unset, |f| literal(direct_value(f, self.lines))),
             writes_file_name: file_name.is_some(),
             refused: file_name.and_then(|f| self.refused_file_name(f)),
         });
@@ -677,7 +674,7 @@ impl Walker<'_> {
             id: node.attribute("id").map(str::to_owned),
             tag: true,
             template: set("name").map_or(ActionValue::Unset, |name| report_target(Some(name))),
-            qweb: set("report_type").map(|t| qweb_report(&t.value)),
+            report_type: set("report_type").map_or(ActionValue::Unset, |t| literal(Some(t))),
             writes_file_name: file_name.is_some(),
             refused,
         });
@@ -1326,10 +1323,6 @@ fn report_target(name: Option<Spanned<String>>) -> ActionValue {
         ..n
     });
     literal(trimmed.filter(|n| literal_target(&n.value)))
-}
-
-fn qweb_report(report_type: &str) -> bool {
-    report_type.starts_with(QWEB_REPORT)
 }
 
 /// Why Odoo refuses `text` as an expression, which it strips first, where `at` places a byte of it.
@@ -5314,7 +5307,7 @@ mod tests {
 <field name="code">model.a()</field><field name="code">model.b()</field>"#,
         );
         assert_eq!(literal_of(&fact.model).value, "b");
-        assert_eq!(fact.state, Some(true));
+        assert_eq!(fact.runs_code(), Some(true));
         assert_eq!(fact.calls.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["b"]);
         let cleared = server(r#"<field name="code">model.a()</field><field name="code"/>"#);
         assert!(cleared.writes_code && cleared.calls.is_empty());
@@ -5350,7 +5343,7 @@ mod tests {
 
     #[test]
     fn tells_a_state_that_runs_code() {
-        let state = |fields: &str| server(fields).state;
+        let state = |fields: &str| server(fields).runs_code();
         assert_eq!(state(r#"<field name="name">a</field>"#), None);
         assert_eq!(state(r#"<field name="state">code</field>"#), Some(true));
         for field in [
@@ -5443,7 +5436,7 @@ mod tests {
         assert!(!fact.tag && fact.writes_file_name);
         assert_eq!(fact.id.as_deref(), Some("r"));
         assert_eq!(at(literal_of(&fact.template)), ("a.b", 3, 28));
-        assert_eq!(fact.qweb, Some(true));
+        assert_eq!(fact.renders_qweb(), Some(true));
         assert_eq!(fact.refused.unwrap().pos.line, 4);
     }
 
@@ -5455,7 +5448,7 @@ mod tests {
 <field name="print_report_name">(</field><field name="print_report_name">a</field>"#,
         );
         assert_eq!(literal_of(&fact.template).value, "c.d");
-        assert_eq!(fact.qweb, Some(false));
+        assert_eq!(fact.renders_qweb(), Some(false));
         assert!(fact.refused.is_none());
     }
 
@@ -5486,7 +5479,7 @@ mod tests {
 
     #[test]
     fn tells_a_report_type_that_renders_qweb() {
-        let qweb = |fields: &str| report_facts(fields).qweb;
+        let qweb = |fields: &str| report_facts(fields).renders_qweb();
         assert_eq!(qweb(r#"<field name="name">a</field>"#), None);
         for value in ["qweb-pdf", "qweb-html", "qweb-text"] {
             assert_eq!(
@@ -5560,7 +5553,7 @@ mod tests {
         let fact = report_tag(r#"string="A" model="m" name="a.b" report_type="qweb-html" print_report_name="x = 1""#);
         assert!(fact.tag && fact.writes_file_name);
         assert_eq!(at(literal_of(&fact.template)), ("a.b", 2, 43));
-        assert_eq!(fact.qweb, Some(true));
+        assert_eq!(fact.renders_qweb(), Some(true));
         assert_eq!(fact.refused.unwrap().pos.col, 93);
     }
 
@@ -5572,11 +5565,11 @@ mod tests {
     #[test]
     fn an_empty_optional_attribute_of_a_report_tag_writes_nothing() {
         let fact = report_tag(r#"report_type="" print_report_name="""#);
-        assert_eq!(fact.qweb, None);
+        assert_eq!(fact.renders_qweb(), None);
         assert!(!fact.writes_file_name);
         assert!(report_tag(r#"print_report_name="  ""#).refused.is_some());
         assert!(matches!(report_tag(r#"name="a/b.xml""#).template, ActionValue::Opaque));
-        assert_eq!(report_tag(r#"report_type="controller""#).qweb, Some(false));
+        assert_eq!(report_tag(r#"report_type="controller""#).renders_qweb(), Some(false));
         assert_eq!(literal_of(&report_tag(r#"name=" a.b ""#).template).value, "a.b");
     }
 

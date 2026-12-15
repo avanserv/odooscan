@@ -11,4 +11,11 @@
         <field name="model_id" ref="base.model_res_partner"/>
         <field name="code">if</field>
     </record>
+
+    <!-- From saas~18.3 Odoo requires state, so the data file fails to load there. -->
+    <record id="demo_runs_code" model="ir.actions.server">
+        <field name="name">demo_runs_code</field>
+        <field name="model_id" ref="base.model_res_partner"/>
+        <field name="code">model._nope_demo_runs()</field>
+    </record>
 </odoo>
