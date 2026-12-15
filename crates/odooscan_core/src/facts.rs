@@ -1172,21 +1172,26 @@ pub struct ArchModifier {
     /// The element an `add` joins this value to, unless the spec locates none or a `remove` may
     /// empty what it joins.
     pub joins: Option<ArchElement>,
+    /// The value is an `add`, which Odoo joins to the value it finds.
+    pub added: bool,
+    /// The separator an `add` is joined by below saas~17.3, when the join may run a name of the
+    /// value it finds into one of `value`: any but `and` or `or` with blanks on both sides.
+    pub glue: Option<String>,
     /// Where the spec of an inheriting arch that holds it starts, as `ArchSubview::spec`.
     pub spec: Option<Pos>,
     /// The ids the data loader rewrites in the arch field holding it, and so in its value.
     pub arch_ids: Vec<String>,
 }
 
-/// An element an arch adds, by each name that locates it, with the modifiers it gives a non-empty
-/// value.
+/// An element an arch adds, by each name that locates it, with each modifier it gives a non-empty
+/// value and that value.
 #[derive(Debug)]
 pub struct ArchValued {
     /// The tag's arch position: the x2many fields whose subviews enclose it, as in `ArchField`,
     /// without the tag's own name.
     pub path: Vec<String>,
     pub elements: Vec<ArchElement>,
-    pub attrs: Vec<&'static str>,
+    pub attrs: Vec<(&'static str, String)>,
 }
 
 /// A modifier an `<attribute>` spec may leave empty, on the element the spec names. A spec that names
@@ -1252,6 +1257,9 @@ pub struct ViewFact {
     pub domains: Vec<ArchDomain>,
     pub buttons: Vec<ArchButton>,
     pub modifiers: Vec<ArchModifier>,
+    /// OD315 on each `<attribute>` spec of a modifier whose `add` or `remove` Odoo refuses for its
+    /// separator, reported only where the view's modifiers are checked.
+    pub separators: Vec<RawDiag>,
     pub subviews: Vec<ArchSubview>,
     /// The fields each spec landing on a calendar makes it load and the attributes it overwrites,
     /// at the spec's path. They open no subview, so `subviews` leaves them out.

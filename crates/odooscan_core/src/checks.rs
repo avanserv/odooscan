@@ -1,5 +1,6 @@
 //! Rules that need facts from more than one file.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -5101,13 +5102,12 @@ impl<'m> Ctx<'_, 'm> {
             return;
         }
         let Some(kind) = self.arch_kind(view) else { return };
-        let read: Vec<&ArchModifier> = view
-            .modifiers
-            .iter()
-            .filter(|m| !self.lone_constant(m, view, trees))
-            .collect();
-        for m in read {
-            match modifier::names(&m.value.value, &m.arch_ids) {
+        out.diags.extend(view.separators.iter().map(|d| (path, d.clone())));
+        for m in &view.modifiers {
+            let Some(text) = self.parsed_text(m, view, trees) else {
+                continue;
+            };
+            match modifier::names(&text, &m.arch_ids) {
                 Ok(names) => {
                     for name in &names {
                         let Some(name) = self.modifier_name(model, view, kind, m, name) else {
@@ -5128,26 +5128,60 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// Whether an `add` of a constant may stand alone, which Odoo takes unparsed: it joins a value
-    /// only when every element the spec may locate holds one, as far as the tree shows. The order
-    /// of the tree's extensions is out of reach, so a spec that may empty the modifier on one of
-    /// those elements counts, whichever of the element's names it uses.
-    fn lone_constant(&self, m: &ArchModifier, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) -> bool {
-        let Some(joins) = m.joins.as_ref().filter(|_| modifier::constant(&m.value.value)) else {
-            return false;
+    /// The text Odoo parses for `m`, None when it takes the value unparsed or the tree cannot tell
+    /// what an `add` joins. A constant `add` stays one only alone, and a blank one fails only
+    /// alone: after a value it reads `( )`. A glued `add` reads with the value it joins.
+    fn parsed_text<'a>(
+        &self,
+        m: &'a ArchModifier,
+        view: &ViewFact,
+        trees: &mut FxHashMap<String, ViewTree<'m>>,
+    ) -> Option<Cow<'a, str>> {
+        let value = m.value.value.as_str();
+        if let Some(glue) = &m.glue {
+            let text = match self.joined(m, view, trees) {
+                Joined::Alone => Cow::Borrowed(value),
+                Joined::Valued(Some(held)) => Cow::Owned(modifier::join(&held, value, Some(glue))),
+                Joined::Valued(None) | Joined::Unknown => return None,
+            };
+            return (!modifier::constant(&text)).then_some(text);
+        }
+        let read = if modifier::constant(value) {
+            matches!(self.joined(m, view, trees), Joined::Valued(_))
+        } else if m.added && value.trim().is_empty() {
+            matches!(self.joined(m, view, trees), Joined::Alone)
+        } else {
+            true
         };
+        read.then_some(Cow::Borrowed(value))
+    }
+
+    /// What an `add` joins, as far as the tree shows. The order of the tree's extensions is out of
+    /// reach, so a spec that may empty the modifier on an element the `add` may locate leaves a
+    /// held value unknown, whichever of the element's names it uses.
+    fn joined(&self, m: &ArchModifier, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) -> Joined {
         let parent = view.inherit.as_deref().map(|p| full_id(&self.module.name, p));
-        let Some(tree) = parent.and_then(|p| self.view_tree(p, trees)) else {
-            return true;
+        let (Some(joins), Some(tree)) = (&m.joins, parent.and_then(|p| self.view_tree(p, trees))) else {
+            return Joined::Unknown;
         };
         let joins = located(joins, &self.module.name);
         let matches: Vec<_> = tree.valued.iter().filter(|v| v.elements.contains(&joins)).collect();
+        let held: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.attrs.iter().find(|(attr, _)| *attr == m.attr))
+            .map(|(_, value)| value.as_str())
+            .collect();
         let reaches = |target: &ArchElement| matches.iter().any(|v| v.elements.contains(target));
         let emptied = tree
             .emptied
             .iter()
             .any(|e| e.attr == m.attr && e.target.as_ref().is_none_or(reaches));
-        emptied || matches.is_empty() || !matches.iter().all(|v| v.attrs.contains(&m.attr))
+        match held.first() {
+            _ if matches.is_empty() => Joined::Unknown,
+            None => Joined::Alone,
+            Some(_) if emptied || held.len() < matches.len() => Joined::Unknown,
+            Some(first) => Joined::Valued(held.iter().all(|v| v == first).then(|| (*first).to_owned())),
+        }
     }
 
     /// Resolves a name to the field it reads, unless that field is out of the scan's reach. Each
@@ -5837,6 +5871,14 @@ fn takes_no_default(field: &Field) -> bool {
         && field.get("compute") == Merged::Unset
         && field.get("related") == Merged::Unset
         && has_certain_column(field)
+}
+
+/// What an `add` joins: every element its spec may locate lacks the modifier, or each holds it,
+/// with the value when they agree.
+enum Joined {
+    Alone,
+    Valued(Option<String>),
+    Unknown,
 }
 
 /// What the registry makes of an attribute of a field, as far as literals tell.
