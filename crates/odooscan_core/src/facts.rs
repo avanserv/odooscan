@@ -1174,6 +1174,8 @@ pub struct ArchModifier {
     pub joins: Option<ArchElement>,
     /// Where the spec of an inheriting arch that holds it starts, as `ArchSubview::spec`.
     pub spec: Option<Pos>,
+    /// The ids the data loader rewrites in the arch field holding it, and so in its value.
+    pub arch_ids: Vec<String>,
 }
 
 /// An element an arch adds, by each name that locates it, with the modifiers it gives a non-empty
