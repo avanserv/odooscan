@@ -82,17 +82,16 @@ pub const SUPERSEDED: &[(&str, &str)] = &[
 ];
 
 /// Severities that replace a rule's own from some series on, as (code, series range, severity).
-/// From saas~19.4 base loads `ir.access.csv` (20.0 `odoo/addons/base/__manifest__.py:81`) where
-/// saas~19.3, as 18.0 (`:75`), loads `ir.model.access.csv`. An `ir.access` row with no group
-/// restricts every user (20.0 `odoo/addons/base/models/ir_access.py:128-131`), so a model meant for
-/// the superuser alone has no row that grants. From saas~18.3, Odoo refuses a model whose
-/// `_inherits` field is not required with ondelete 'cascade' or 'restrict' instead of fixing it.
-/// From saas~16.4, a `check_company` field gets the domain its comodel's `_check_company_domain`
-/// gives, which by default names a `company_id` the comodel may lack. saas~19.1 drops `t-raw` from
-/// QWeb's directives (20.0 `odoo/addons/base/models/ir_qweb.py:1752`, 18.0 `:1304`), so the server
-/// logs it as unknown and renders nothing. From saas~18.1 a kanban arch without a `card` template
-/// fails in the browser (20.0 `addons/web/static/src/views/card/card_arch_parser.js:48-51`). From
-/// saas~15.3 Odoo serves an override that drops `@route()` as if it had kept it.
+/// From saas~19.4 base loads `ir.access.csv` (20.0 `odoo/addons/base/__manifest__.py:81`), where a
+/// row with no group restricts every user (20.0 `odoo/addons/base/models/ir_access.py:128-131`), so
+/// a model meant for the superuser alone has no row that grants. From saas~18.3, Odoo refuses a
+/// model whose `_inherits` field is not required with ondelete 'cascade' or 'restrict'. From
+/// saas~16.4, a `check_company` field gets the domain its comodel's `_check_company_domain` gives,
+/// which by default names a `company_id` the comodel may lack. saas~19.1 drops `t-raw` from QWeb's
+/// directives (20.0 `odoo/addons/base/models/ir_qweb.py:1752`), so the server renders nothing for
+/// it. From saas~18.1 a kanban arch without a `card` template fails in the browser (20.0
+/// `addons/web/static/src/views/card/card_arch_parser.js:48-51`). From saas~15.3 Odoo serves an
+/// override that drops `@route()` as if it had kept it.
 const SEVERITY_BY_SERIES: &[(&str, &str, Severity)] = &[
     ("OD401", ">=saas~19.4", Severity::Info),
     ("OD232", ">=saas~15.3", Severity::Info),
@@ -105,9 +104,12 @@ const SEVERITY_BY_SERIES: &[(&str, &str, Severity)] = &[
 /// Severities a single finding may carry over its rule's, as (code, series range, severity,
 /// condition), the condition worded as the rule's page words it. From saas~12.5 a `check_company`
 /// field with no domain, or a false one, gets one on its comodel's `company_id` (commit
-/// `504b5fe5a961`), which a comodel without that field cannot evaluate.
-const SEVERITY_BY_FINDING: &[(&str, &str, Severity, &str)] =
-    &[("OD222", ">=saas~12.5", Severity::Error, "with no domain or a false one")];
+/// `504b5fe5a961`), which a comodel without that field cannot evaluate. saas~16.1 refuses a view
+/// whose arch holds a `t-raw`, unless its type is QWeb (commit `7fd5cec72b3c`).
+const SEVERITY_BY_FINDING: &[(&str, &str, Severity, &str)] = &[
+    ("OD222", ">=saas~12.5", Severity::Error, "with no domain or a false one"),
+    ("OD307", ">=saas~16.1", Severity::Error, "in a view that is not QWeb"),
+];
 
 impl Rule {
     /// The severity of this rule's findings in a module of `module_series`, unless a finding
@@ -267,7 +269,7 @@ rules! {
     // `('tree', 'Tree')`. An x2many `<tree>` is not taken as a subview (`:1615`), so Odoo refuses a
     // field the parent lacks (`:1625`) or appends the comodel's default list (`:1324`).
     "OD306" "tree-renamed-list" Deprecation Error Some(">=18.0"), false, "The tree view type is renamed list.";
-    "OD307" "t-raw-unsafe" Security Warning Some(">=15.0"), false, "t-raw is deprecated and renders unescaped HTML; use t-out with Markup.";
+    "OD307" "t-raw-unsafe" Security Warning Some(">=15.0"), false, "The t-raw directive is deprecated and renders unescaped HTML; use t-out with Markup.";
     "OD308" "xmlid-used-before-definition" Correctness Error None, false, "An XML id is referenced before the file that defines it is loaded.";
     "OD309" "unknown-record-field" Correctness Error None, true, "A data record sets a field its model does not have.";
     "OD310" "unmatched-view-locator" Correctness Error None, true, "An inherited view locates an element its parent views do not have.";
@@ -289,9 +291,11 @@ rules! {
     "OD322" "unknown-selection-value" Correctness Error None, true, "A data record gives a Selection field a value it does not list.";
     "OD323" "duplicate-xmlid-across-files" Correctness Warning None, false, "A data file defines an XML id another file of the module already defines, with another model, or overwriting what it gives the record.";
     "OD324" "missing-required-field" Correctness Warning None, true, "A data record is created without a required field that has no default.";
-    // saas~19.1 drops `t-esc` from QWeb's directives (20.0 `odoo/addons/base/models/ir_qweb.py:1752`); 19.0
-    // still renders it as `t-out`, as 18.0 does (`:2106-2114`).
-    "OD325" "t-esc-removed" Deprecation Error Some(">=saas~19.1"), false, "The server no longer renders t-esc in a QWeb view; use t-out.";
+    // saas~19.1 drops `t-esc` from QWeb's directives (20.0
+    // `odoo/addons/base/models/ir_qweb.py:1752`) and from those an arch may hold (20.0
+    // `odoo/addons/base/models/ir_ui_view.py:2415-2439`). QWeb of 19.0 still renders it as `t-out`,
+    // as 18.0 does (`odoo/addons/base/models/ir_qweb.py:2106-2114`).
+    "OD325" "t-esc-removed" Deprecation Error Some(">=saas~19.1"), false, "The server no longer renders t-esc in a QWeb view and refuses it in any other; use t-out.";
     // 18.0 falls back to `kanban-box` with a warning
     // (`addons/web/static/src/views/kanban/kanban_arch_parser.js:150-154`), saas~18.1 throws without a
     // `card`, as 20.0 does (`addons/web/static/src/views/card/card_arch_parser.js:48-51`).
@@ -725,6 +729,7 @@ mod tests {
         assert!(rule("OD222").may_carry(Severity::Error));
         assert!(!rule("OD222").may_carry(Severity::Info));
         assert!(!rule("OD218").may_carry(Severity::Error));
+        assert!(rule("OD307").may_carry(Severity::Error));
     }
 
     #[test]

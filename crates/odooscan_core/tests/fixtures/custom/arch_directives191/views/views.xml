@@ -1,0 +1,85 @@
+<odoo>
+    <record id="partner_cards" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <templates>
+                    <t t-name="card">
+                        <p class="o_motto" t-raw="record.name.value"/>
+                        <b class="o_label" t-out="record.name.value"/>
+                        <field name="name"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_cards_ported" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_cards"/>
+        <field name="arch" type="xml">
+            <p t-raw="record.name.value" position="replace">
+                <p class="o_motto" t-out="record.name.value"/>
+            </p>
+        </field>
+    </record>
+
+    <record id="partner_cards_extended" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_cards"/>
+        <field name="arch" type="xml">
+            <xpath expr="//b[hasclass('o_label')]" position="attributes">
+                <attribute name="t-raw">record.name.value</attribute>
+            </xpath>
+            <xpath expr="//b[hasclass('o_label')]" position="attributes">
+                <attribute name="t-esc">record.name.value</attribute>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="partner_tiles" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <templates>
+                    <t t-name="card">
+                        <span t-esc="record.name.value"/>
+                        <field name="name"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_sheet" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <p t-esc="record.data.name"/>
+                <div name="talk"/>
+                <div name="notes"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="partner_sheet_followed" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_sheet"/>
+        <field name="arch" type="xml">
+            <div name="talk" position="attributes">
+                <attribute name="class">oe_chatter</attribute>
+            </div>
+            <div name="notes" position="attributes">
+                <attribute name="class">oe_chatter_notes</attribute>
+            </div>
+        </field>
+    </record>
+
+    <template id="partner_note" t-esc="partner.name"/>
+
+    <record id="arch_directives191_base.partner_home" model="ir.ui.view">
+        <field name="arch" type="xml">
+            <div class="oe_chatter">
+                <p t-esc="partner.name"/>
+                <t t-call="arch_directives191_base.absent"/>
+            </div>
+        </field>
+    </record>
+</odoo>

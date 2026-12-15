@@ -689,13 +689,18 @@ const FIXED: &[&str] = &[
     "the <tree> view is renamed",
     "view_mode 'tree' is renamed",
     "the server no longer knows t-esc",
+    "Odoo refuses t-esc",
 ];
 
-/// The findings of `FIXED` that a view of their tree keeps unfixed, by their path and position.
+/// The findings of `FIXED` that a view of their tree keeps unfixed, or that an `<attribute>` or an
+/// arch without templates holds, by their path and position.
 const GUARDED: &[&str] = &[
+    "custom/arch_directives191/views/views.xml:33:17: OD325",
+    "custom/arch_directives191/views/views.xml:56:17: OD325",
     "custom/modern20/views/pages.xml:5:13: OD325",
     "custom/modern20/views/pages.xml:18:21: OD325",
     "custom/modern20/views/pages.xml:42:9: OD325",
+    "custom/modern20/views/pages.xml:47:13: OD325",
     "custom/modern20/views/pages.xml:52:9: OD325",
     "custom/tree_paths/views/partner.xml:8:21: OD306",
     "custom/tree_paths/views/partner.xml:29:13: OD306",
@@ -716,7 +721,7 @@ fn a_diff_writes_nothing_and_a_second_fix_changes_nothing() {
 
     let (code, _, stderr) = run(check_in(&dir, &[&checked[..], &["--fix"]].concat()));
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("fixed 23 diagnostics in 11 files"), "{stderr}");
+    assert!(stderr.contains("fixed 27 diagnostics in 12 files"), "{stderr}");
     let fixed = contents(&dir);
     let (_, _, stderr) = run(check_in(&dir, &[&checked[..], &["--fix"]].concat()));
     assert!(stderr.contains("fixed 0 diagnostics in 0 files"), "{stderr}");

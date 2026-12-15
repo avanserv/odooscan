@@ -1256,6 +1256,16 @@ pub struct ArchWidget {
     pub in_chatter: bool,
 }
 
+/// OD325 on one `t-esc` of an arch.
+#[derive(Debug)]
+pub struct Escape {
+    /// Worded and fixed as a QWeb view needs it.
+    pub diag: RawDiag,
+    /// Whether the nearest view tag around it, a subview's or the root's, holds templates. None
+    /// when only the root's type tells, as under an xpath or in a gantt.
+    pub templated: Option<bool>,
+}
+
 #[derive(Debug, Default)]
 pub struct ViewFact {
     pub id: Option<String>,
@@ -1295,9 +1305,11 @@ pub struct ViewFact {
     pub widgets: Vec<ArchWidget>,
     /// Literal targets of `t-call`, in the arch or set by an `<attribute>` spec.
     pub calls: Vec<Spanned<String>>,
-    /// OD325 on each element the arch adds with `t-esc`, which a spec only locates, reported only
-    /// when the tree turns out to be QWeb.
-    pub escapes: Vec<RawDiag>,
+    /// Each `t-esc` the arch gives an element, which a spec only locates, reported only when the
+    /// tree turns out to be QWeb or of a type Odoo validates.
+    pub escapes: Vec<Escape>,
+    /// Each `t-raw` the arch gives an element, which OD307 words by the view's type and series.
+    pub raws: Vec<Pos>,
     /// A spec locates by `t-esc` or an xpath names it, so renaming the parent's would lose its
     /// target. Or an `<attribute>` sets `t-esc` or `t-field`, which the renamed `t-out` would hide,
     /// or sets `t-out` other than to plain text: an `add` would join the renamed value, and a
@@ -1738,7 +1750,10 @@ impl DataFacts {
     /// as in Latin-1 above 127, would land elsewhere in the file.
     pub fn drop_fixes(&mut self) {
         let views = self.views.iter_mut();
-        let held = views.flat_map(|v| v.escapes.iter_mut().chain(&mut v.renamed).chain(&mut v.dropped));
+        let held = views.flat_map(|v| {
+            let escapes = v.escapes.iter_mut().map(|e| &mut e.diag);
+            escapes.chain(&mut v.renamed).chain(&mut v.dropped)
+        });
         for diag in self.diags.iter_mut().chain(held) {
             diag.fix = None;
         }
