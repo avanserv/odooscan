@@ -1,0 +1,15 @@
+<odoo>
+    <record id="view_partner" model="ir.ui.view">
+        <field name="name">view_partner</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_label"/>
+            </form>
+        </field>
+    </record>
+    <record id="nested_dep.action_country" model="ir.actions.act_window">
+        <field name="view_mode">form,gantt</field>
+    </record>
+    <function model="ir.model.fields" name="write" eval="[[ref('nested_dep.field_label')], {'help': 'Read by the reader'}]"/>
+</odoo>

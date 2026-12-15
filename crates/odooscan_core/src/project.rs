@@ -478,9 +478,10 @@ pub fn load(
             ));
         }
     }
+    let newest = newest_checked(&modules, default_series);
     modules
         .par_iter_mut()
-        .for_each(|module| parse_module_files(module, default_series, taint));
+        .for_each(|module| parse_module_files(module, default_series, newest, taint));
     let known = module_field_classes(&modules, default_series);
     let routes = routing::Table::of_modules(&modules);
     modules
@@ -524,6 +525,13 @@ fn checked_series(modules: &[Module], default_series: Option<Series>) -> Vec<Opt
     series.sort_unstable();
     series.dedup();
     series
+}
+
+/// The newest series of the checked modules, none when one of them names none, as that one may run
+/// on any.
+fn newest_checked(modules: &[Module], default_series: Option<Series>) -> Option<Series> {
+    let series: Option<Vec<Series>> = checked_series(modules, default_series).into_iter().collect();
+    series?.pop()
 }
 
 /// The name of `r` and how the Odoo of each of `series` takes its manifest. Odooscan read it as
@@ -944,6 +952,10 @@ struct ModuleContext<'a> {
     ranks: FxHashMap<String, usize>,
     data_entries: usize,
     series: Option<Series>,
+    /// The series of the database: that of a checked module, and for an indexed one the newest a
+    /// checked module runs on. Odoo installs a module that names an older series than its own
+    /// through saas~16.2 (`653ec8cf60fd`).
+    database: Option<Series>,
     checked: bool,
     taint: &'a TaintTable,
 }
@@ -1047,7 +1059,7 @@ impl ModuleContext<'_> {
     fn data_facts(&self, source: &SourceFile<()>, text: &str, bytes: &[u8]) -> DataFacts {
         let path = &source.path;
         if path.extension().is_some_and(|e| e == "xml") {
-            let mut facts = xml::analyze(text, self.series);
+            let mut facts = xml::analyze_on(text, self.series, self.database);
             if text.as_bytes() != bytes {
                 facts.drop_fixes();
             }
@@ -1083,7 +1095,8 @@ fn decoded<'b>(path: &Path, bytes: &'b [u8], series: Option<Series>) -> Option<C
     }
 }
 
-fn parse_module_files(module: &mut Module, default_series: Option<Series>, taint: &TaintTable) {
+/// Reads the files of `module`, `newest` being the newest series of the checked modules.
+fn parse_module_files(module: &mut Module, default_series: Option<Series>, newest: Option<Series>, taint: &TaintTable) {
     let series = module.series.or(default_series);
     let checked = module.checked;
     let context = ModuleContext {
@@ -1092,6 +1105,7 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, taint
         ranks: ranks(&module.manifest, series),
         data_entries: module.manifest.data_entries(series),
         series,
+        database: if checked { series } else { newest },
         checked,
         taint,
     };

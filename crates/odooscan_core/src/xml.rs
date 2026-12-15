@@ -94,6 +94,10 @@ const MODIFIERS: [&str; 4] = ["column_invisible", "invisible", "readonly", "requ
 /// Tags a spec may locate in the main view or in the subview of any x2many field.
 const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column", "calendar"];
 
+/// The first series that loads a record nested in a one2many field (`2b80f3e5f1be`). Below it the
+/// schema refuses the file, so Odoo creates no such record.
+const NESTED_RECORDS: Series = Series { major: 15, minor: 1 };
+
 const CRON: &str = "ir.cron";
 
 /// What opens a CDATA section, which a text node's range starts on.
@@ -128,7 +132,15 @@ pub fn undecoded(pos: Pos) -> DataFacts {
     }
 }
 
+/// The facts of a data XML of a module of `series`, loaded by the Odoo of that series.
+#[cfg(test)]
 pub fn analyze(text: &str, series: Option<Series>) -> DataFacts {
+    analyze_on(text, series, series)
+}
+
+/// The facts of a data XML of a module of `series`, reading the records nested in a field as the
+/// Odoo of the series `database` loads them.
+pub fn analyze_on(text: &str, series: Option<Series>, database: Option<Series>) -> DataFacts {
     let lines = Lines::new(text);
     let mut facts = DataFacts::default();
     if text.trim().is_empty() {
@@ -161,6 +173,7 @@ pub fn analyze(text: &str, series: Option<Series>) -> DataFacts {
         Walker {
             lines: &lines,
             series,
+            database,
             facts: &mut facts,
             around: vec![],
             anchor: None,
@@ -180,6 +193,8 @@ fn defined_id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
 struct Walker<'a> {
     lines: &'a Lines,
     series: Option<Series>,
+    /// The series of the Odoo that loads the file, which a module may name an older one than.
+    database: Option<Series>,
     facts: &'a mut DataFacts,
     /// The subviews around the arch position being walked, as `ArchModifier::subviews` says.
     around: Vec<ArchSubview>,
@@ -224,17 +239,21 @@ impl Walker<'_> {
         }
     }
 
-    /// `ref()` calls inside eval attributes, anywhere under `node`.
+    /// `ref()` calls inside eval attributes, anywhere under `node`. When `node` is a field, those
+    /// in the fields of a record nested in it are left to `record`, which reads that record where
+    /// the database may load it.
     fn eval_refs(&mut self, node: Node) {
         for n in node.descendants().filter(Node::is_element) {
-            if let Some(eval) = n.attribute("eval") {
-                // `ref('module.' + name)` builds the id at runtime; the literal part is not an id.
-                for cap in EVAL_REF
-                    .captures_iter(eval)
-                    .filter(|c| !c[1].ends_with('.') && c.get(2).is_none())
-                {
-                    self.reference(&cap[1], n);
-                }
+            let Some(eval) = n.attribute("eval") else { continue };
+            if n.ancestors().any(|a| nested_field(a, node)) {
+                continue;
+            }
+            // `ref('module.' + name)` builds the id at runtime; the literal part is not an id.
+            for cap in EVAL_REF
+                .captures_iter(eval)
+                .filter(|c| !c[1].ends_with('.') && c.get(2).is_none())
+            {
+                self.reference(&cap[1], n);
             }
         }
     }
@@ -421,8 +440,7 @@ impl Walker<'_> {
             ..ViewFact::default()
         };
         for field in node.children().filter(|c| c.has_tag_name("field")) {
-            // Records nested in a one2many field are created with their own XML ids.
-            for nested in field.children().filter(|c| c.has_tag_name("record")) {
+            for nested in nested_records(field, self.database) {
                 self.record(nested);
             }
             let Some(name) = field.attribute("name") else { continue };
@@ -560,8 +578,12 @@ impl Walker<'_> {
             action.bare_kinds.clear();
             action.clears_rows = RowsClear::Maybe;
         }
-        for row in view_ids.iter().flat_map(|f| f.children()).filter(is_view_row) {
-            name_row_view(&mut action.nested_view_kinds, &mut action.nested_view_of_any_kind, row);
+        for row in view_ids
+            .into_iter()
+            .flat_map(|f| nested_records(f, self.database))
+            .filter(is_view_row)
+        {
+            name_row_view(&mut action.view_kinds, &mut action.view_of_any_kind, row);
         }
         self.facts.actions.push(action);
     }
@@ -1207,6 +1229,24 @@ fn record_ref(field: Node, lines: &Lines) -> Option<Spanned<String>> {
     (ids.len() == 1).then(|| ids.remove(0))
 }
 
+/// The records nested in `field`, when the series `database` may load them, as an unknown one may.
+/// Odoo gives them their own XML ids.
+fn nested_records<'a, 'i>(field: Node<'a, 'i>, database: Option<Series>) -> impl Iterator<Item = Node<'a, 'i>> {
+    let loaded = database.is_none_or(|s| s >= NESTED_RECORDS);
+    field.children().filter(move |c| loaded && c.has_tag_name("record"))
+}
+
+/// Whether `node` is a field `Walker::record` reads of a record nested in the field `outer`.
+fn nested_field(node: Node, outer: Node) -> bool {
+    let record = node
+        .parent_element()
+        .filter(|r| r.has_tag_name("record") && r.has_attribute("model"));
+    node.has_tag_name("field")
+        && node.has_attribute("name")
+        && outer.has_tag_name("field")
+        && record.and_then(|r| r.parent_element()) == Some(outer)
+}
+
 /// The `eval` of `field` that Odoo runs: it tests the attribute for truth, so an empty one leaves
 /// the text.
 fn eval_of<'a>(field: Node<'a, '_>) -> Option<&'a str> {
@@ -1538,8 +1578,8 @@ pub fn literal(text: Option<Spanned<String>>) -> ActionValue {
         .map_or(ActionValue::Opaque, ActionValue::Literal)
 }
 
-fn is_view_row(node: &Node) -> bool {
-    node.has_tag_name("record") && node.attribute("model") == Some("ir.actions.act_window.view")
+fn is_view_row(record: &Node) -> bool {
+    record.attribute("model") == Some("ir.actions.act_window.view")
 }
 
 /// Adds what a row of `view_ids` names. A row without a view names none, so Odoo still
@@ -4828,38 +4868,106 @@ mod tests {
 
     #[test]
     fn reads_a_row_nested_in_view_ids_for_the_enclosing_action() {
-        let nested = |row: &str| {
+        let nested = |row: &str, series: Option<Series>| {
             let record = format!(r#"<record model="ir.actions.act_window.view">{row}</record>"#);
-            action_facts(&action_record(&format!(r#"<field name="view_ids">{record}</field>"#)))
+            let action = action_record(&format!(r#"<field name="view_ids">{record}</field>"#));
+            let mut actions = super::analyze(&format!("<odoo>{action}</odoo>"), series).actions;
+            assert_eq!(actions.len(), 1, "{row}");
+            let action = actions.remove(0);
+            assert_eq!(action.id.as_deref(), Some("a"), "{row}");
+            (action.view_kinds, action.view_of_any_kind)
         };
-        let actions = nested(r#"<field name="view_mode">gantt</field><field name="view_id" ref="v"/>"#);
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].id.as_deref(), Some("a"));
-        assert_eq!(actions[0].nested_view_kinds, ["gantt"]);
-        assert!(!actions[0].nested_view_of_any_kind);
-        assert!(actions[0].view_kinds.is_empty());
-        assert!(actions[0].row_names_view("gantt", true));
-        assert!(!actions[0].row_names_view("gantt", false));
+        let of = |kind: &str| (vec![kind.to_owned()], false);
+        let none = (vec![], false);
+        for (row, read) in [
+            (
+                r#"<field name="view_mode">gantt</field><field name="view_id" ref="v"/>"#,
+                of("gantt"),
+            ),
+            (
+                r#"<field name="view_mode">gantt</field><field name="view_id" search="[]"/>"#,
+                of("gantt"),
+            ),
+            (
+                r#"<field name="view_mode" eval="'gantt'"/><field name="view_id" ref="v"/>"#,
+                (vec![], true),
+            ),
+            (r#"<field name="view_mode">gantt</field>"#, none.clone()),
+            (
+                r#"<field name="view_mode">gantt</field><field name="view_id" ref="v"/><field name="act_window_id" ref="b"/>"#,
+                of("gantt"),
+            ),
+        ] {
+            assert_eq!(nested(row, None), read, "{row}");
+            assert_eq!(nested(row, Series::parse("15.1")), read, "{row}");
+            assert_eq!(nested(row, Series::parse("15.0")), none, "{row}");
+        }
+    }
 
-        let searched = nested(r#"<field name="view_mode">gantt</field><field name="view_id" search="[]"/>"#);
-        assert_eq!(searched[0].nested_view_kinds, ["gantt"]);
+    #[test]
+    fn reads_a_nested_record_from_the_series_that_loads_it() {
+        for (model, fields) in [
+            ("ir.ui.view", r#"<field name="model">m</field>"#),
+            ("ir.rule", r#"<field name="domain_force">[]</field>"#),
+            ("ir.model.access", r#"<field name="model_id" ref="model_m"/>"#),
+            ("ir.model.fields", r#"<field name="name">x_n</field>"#),
+        ] {
+            let nested =
+                format!(r#"<record id="n" model="{model}">{fields}<field name="a" eval="ref('gone')"/></record>"#);
+            let text = format!(r#"<odoo><record id="o" model="m"><field name="rows">{nested}</field></record></odoo>"#);
+            let read = |series| {
+                let facts = super::analyze(&text, series);
+                let ids: Vec<String> = facts.defs.into_iter().map(|d| d.id).collect();
+                let writes: Vec<String> = facts.writes.into_iter().map(|w| w.model).collect();
+                let records = facts.records.len();
+                let rows = facts.views.len() + facts.rules.len() + facts.access.len();
+                let refs: Vec<String> = facts.refs.into_iter().map(|r| r.id).collect();
+                (ids, writes, records, rows, refs)
+            };
+            let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+            let old = (names(&["o"]), names(&["m"]), 1, 0, vec![]);
+            assert_eq!(read(Series::parse("15.0")), old, "{model}");
+            for series in [Series::parse("15.1"), None] {
+                let (ids, writes, records, rows, mut refs) = read(series);
+                refs.retain(|id| id == "gone");
+                assert_eq!(ids, ["o", "n"], "{model}");
+                assert_eq!(writes, ["m", model]);
+                assert_eq!(records, 2, "{model}");
+                assert_eq!(rows, usize::from(model != "ir.model.fields"), "{model}");
+                assert_eq!(refs, ["gone"], "{model}");
+            }
+        }
+    }
 
-        let hidden = nested(r#"<field name="view_mode" eval="'gantt'"/><field name="view_id" ref="v"/>"#);
-        assert!(hidden[0].nested_view_of_any_kind);
-        assert!(!hidden[0].view_of_any_kind);
-        assert!(hidden[0].row_names_view("gantt", true));
-        assert!(!hidden[0].row_names_view("gantt", false));
+    #[test]
+    fn reads_each_eval_of_nested_records_once() {
+        let refs = |source: &str| {
+            let facts = analyze(&format!("<odoo>{source}</odoo>"));
+            facts.refs.into_iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        let record = |fields: &str| format!(r#"<record model="m">{fields}</record>"#);
+        let deep = record(&format!(
+            r#"<field name="b" eval="ref('two')"/><field name="rows">{}</field>"#,
+            record(r#"<field name="c" eval="ref('three')"/>"#)
+        ));
+        let outer = record(&format!(
+            r#"<field name="a" eval="ref('one')"/><field name="rows">{deep}</field>"#
+        ));
+        assert_eq!(refs(&outer), ["one", "two", "three"]);
 
-        let no_view = nested(r#"<field name="view_mode">gantt</field>"#);
-        assert!(no_view[0].nested_view_kinds.is_empty());
-        assert!(!no_view[0].nested_view_of_any_kind);
-
-        let elsewhere = nested(
-            r#"<field name="view_mode">gantt</field><field name="view_id" ref="v"/><field name="act_window_id" ref="b"/>"#,
+        // `record` reads none of these, so the field around them does.
+        for source in [
+            r#"<field name="rows"><record><field name="b" eval="ref('one')"/></record></field>"#,
+            r#"<field name="rows"><record model="m"><field eval="ref('one')"/></record></field>"#,
+            r#"<field name="arch" type="xml"><form><record model="m"><field name="b" eval="ref('one')"/></record></form></field>"#,
+        ] {
+            assert_eq!(refs(&record(source)), ["one"], "{source}");
+        }
+        let call = format!(
+            r#"<function model="m" name="f">{}</function>"#,
+            record(r#"<field name="b" eval="ref('one')"/>"#)
         );
-        assert_eq!(elsewhere.len(), 1);
-        assert_eq!(elsewhere[0].id.as_deref(), Some("a"));
-        assert_eq!(elsewhere[0].nested_view_kinds, ["gantt"]);
+        assert_eq!(refs(&call), ["one"]);
     }
 
     fn rule_of(fields: &str) -> RuleFact {

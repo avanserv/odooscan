@@ -1491,10 +1491,6 @@ pub struct ActionFact {
     pub view_kinds: Vec<String>,
     /// A row of `view_ids` names a view without saying the type, or an `eval` may hide such a row.
     pub view_of_any_kind: bool,
-    /// As `view_kinds`, from a record nested in `view_ids`, which not every series loads.
-    pub nested_view_kinds: Vec<String>,
-    /// As `view_of_any_kind`, from a record nested in `view_ids`.
-    pub nested_view_of_any_kind: bool,
     /// The XML id of the `ir.actions.act_window.view` record of a row.
     pub row: Option<String>,
     /// The XML ids of the rows of other records its `view_ids` moves here or removes.
@@ -1522,12 +1518,9 @@ pub enum RowsClear {
 }
 
 impl ActionFact {
-    /// Whether a row names a view of `kind`, counting the records nested in `view_ids` when `nested`.
-    pub fn row_names_view(&self, kind: &str, nested: bool) -> bool {
-        let of_kind = |kinds: &[String]| kinds.iter().any(|k| k == kind);
-        self.view_of_any_kind
-            || of_kind(&self.view_kinds)
-            || (nested && (self.nested_view_of_any_kind || of_kind(&self.nested_view_kinds)))
+    /// Whether a row names a view of `kind`.
+    pub fn row_names_view(&self, kind: &str) -> bool {
+        self.view_of_any_kind || self.view_kinds.iter().any(|k| k == kind)
     }
 }
 

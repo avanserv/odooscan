@@ -10,4 +10,16 @@
             </record>
         </field>
     </record>
+    <record id="action_pair" model="ir.actions.act_window">
+        <field name="name">action_pair</field>
+        <field name="res_model">window.nested.new</field>
+        <field name="view_mode">form</field>
+        <field name="view_ids">
+            <record id="row_pair" model="ir.actions.act_window.view">
+                <field name="view_mode">form</field>
+                <field name="view_id" eval="ref('gone_row')"/>
+            </record>
+        </field>
+    </record>
+    <function model="ir.actions.act_window" name="write" eval="[[ref('action_pair')], {'view_ids': [(1, ref('row_pair'), {'sequence': 5})]}]"/>
 </odoo>
