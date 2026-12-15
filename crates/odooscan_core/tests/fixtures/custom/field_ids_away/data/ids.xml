@@ -8,4 +8,7 @@
     <record id="field_res_partner_shelf" model="ir.model.fields">
         <field name="name">shelf</field>
     </record>
+    <record id="field_field_ids_later_shelf" model="ir.model.fields">
+        <field name="name">shelf</field>
+    </record>
 </odoo>

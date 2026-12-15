@@ -1059,11 +1059,12 @@ fn field_id_prefixes(model: &str, classes: &[(usize, &ClassFact)], series: Optio
 }
 
 /// Whether `local` may be the id of a field of `class`, spelled from a table the index cannot tell:
-/// Odoo spells it by table in `series`, and none of `classes`, those of the model, sets a table the
-/// scan reads or introduces the model. Only a declared field counts, so a typo on the common
-/// extension of an outside model stays reported, and only after a table that is not `known_table`,
-/// so an id of an indexed model without its module does too. `any_field` is for a class that may
-/// hold fields the scan lacks: with no field to end on, `local` tells no table from a name.
+/// Odoo spells it by table in `series`, and none of `classes`, those of the model that count for the
+/// reader, sets a table the scan reads or introduces the model. Only a declared field counts, so a
+/// typo on the common extension of an outside model stays reported, and only after a table that is
+/// not `known_table`, so an id of a model the reader may use, written without its module, does too.
+/// `any_field` is for a class that may hold fields the scan lacks: with no field to end on, `local`
+/// tells no table from a name.
 fn unseen_table_id(
     classes: &[(usize, &ClassFact)],
     class: &ClassFact,
@@ -4586,11 +4587,18 @@ impl<'m> Index<'m> {
     }
 
     /// Whether `local` may be the id of a field of `class`, for a reader in `scope`, spelled from a
-    /// table outside the index.
+    /// table the scan cannot tell. An extension outside `scope` may not be installed, so its `_table`
+    /// does not count. A class outside it that introduces the model does: the dependency missing from
+    /// the scan most likely loads its module, and dropping it would hide a typo in the model's table.
     pub fn unseen_table_id(&self, class: &ClassFact, local: &str, series: Option<Series>, scope: &Scope) -> bool {
-        let known_table = |table: &str| !self.table_models(table).is_empty();
+        let gives = |model: &str, table: &str| {
+            self.introduced(model, scope) && self.read_table(model, scope).as_deref() == Some(table)
+        };
+        let known_table = |table: &str| self.table_models(table).iter().any(|model| gives(model, table));
+        let counts = |(mi, c): &(usize, &ClassFact)| c.new_model || scope.sees(*mi);
+        let classes: Vec<_> = self.classes(&class.model).iter().copied().filter(counts).collect();
         let any_field = self.unread_fields(class, scope);
-        unseen_table_id(self.classes(&class.model), class, local, series, known_table, any_field)
+        unseen_table_id(&classes, class, local, series, known_table, any_field)
     }
 
     /// The models a non-abstract class introduces with `_name` whose table may be `table`, in any
@@ -6421,6 +6429,62 @@ mod tests {
             let id = unseen_table_id(&classes, class, "field_shelf_stock", series, |_| false, false);
             assert_eq!(id, unseen, "{table}");
         }
+    }
+
+    #[test]
+    fn a_table_counts_only_from_the_closure_of_the_reader() {
+        let python_10 = |source: &str| SourceFile {
+            facts: python::analyze(source, Series::parse("10.0")),
+            ..python_18("")
+        };
+        let mut modules = [
+            module("owner", "{'version': '10.0.1.0', 'depends': ['near']}"),
+            module("near", "{'version': '10.0.1.0', 'depends': []}"),
+            module("far", "{'version': '10.0.1.0', 'depends': ['near']}"),
+        ];
+        modules[0].python.push(python_10(
+            "class Out(models.Model):\n    _inherit = 'out.side'\n    stock = fields.Integer()\n\n\
+             class Gone(models.Model):\n    _inherit = 'far.away'\n    stock = fields.Integer()\n\n\
+             class Set(models.Model):\n    _inherit = 'near.set'\n    stock = fields.Integer()\n",
+        ));
+        modules[1].python.push(python_10(
+            "class One(models.Model):\n    _name = 'near.one'\n\n\
+             class Two(models.Model):\n    _name = 'near.two'\n    _table = 'near_table'\n\n\
+             class Both(models.Model):\n    _name = 'both.sides'\n\n\
+             class Pair(models.Model):\n    _name = 'near.pair'\n    _table = 'pair_one'\n\n\
+             class PairSet(models.Model):\n    _inherit = 'near.pair'\n    _table = 'pair_two'\n\n\
+             class Set(models.Model):\n    _inherit = 'near.set'\n    _table = 'set_table'\n",
+        ));
+        modules[2].python.push(python_10(
+            "class Far(models.Model):\n    _name = 'far.away'\n\n\
+             class Two(models.Model):\n    _inherit = 'near.two'\n    _table = 'far_table'\n\n\
+             class Both(models.Model):\n    _name = 'both.sides'\n\n\
+             class Twin(models.Model):\n    _name = 'far.twin'\n    _table = 'near_one'\n\n\
+             class Same(models.Model):\n    _name = 'far.same'\n    _table = 'near_table'\n\n\
+             class Out(models.Model):\n    _inherit = 'out.side'\n    _table = 'out_table'\n",
+        ));
+        let index = Index::build(&modules, None);
+        let [out, gone, set] = &modules[0].python[0].facts.classes[..] else {
+            panic!("three classes");
+        };
+        let unseen = |class, table: &str, module, series: Option<&str>| {
+            let series = series.and_then(Series::parse);
+            let local = format!("field_{table}_stock");
+            index.unseen_table_id(class, &local, series, &index.scope(module))
+        };
+        let (owner, far, ten) = (0, 2, Some("10.0"));
+        for known in ["near_one", "near_table", "both_sides"] {
+            assert!(!unseen(out, known, owner, ten), "{known}");
+        }
+        // Two tables on one model leave neither known.
+        for unknown in ["far_away", "far_table", "out_side", "pair_one", "pair_two"] {
+            assert!(unseen(out, unknown, owner, ten), "{unknown}");
+            assert!(unseen(out, unknown, owner, None), "{unknown}");
+            assert!(!unseen(out, unknown, owner, Some("saas~11.2")), "{unknown}");
+        }
+        assert!(!unseen(out, "rack", far, ten));
+        assert!(!unseen(gone, "rack", owner, ten));
+        assert!(!unseen(set, "rack", owner, ten));
     }
 
     #[test]

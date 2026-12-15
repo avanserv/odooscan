@@ -2535,8 +2535,8 @@ fn types_differ(a: &str, b: &str) -> bool {
 
 /// The registry creates the `ir.model` and `ir.model.fields` ids of a module's models before any of
 /// its data files load, so a record with such an id only updates it. Pass `module`'s scope as
-/// `outside` when that scope is partial, since the id may then be spelled from a table outside the
-/// index, or `None` when the caller needs no such guard. `module` defines the id and Odoo creates
+/// `outside` when that scope is partial, since the id may then be spelled from a table the scan
+/// cannot tell, or `None` when the caller needs no such guard. `module` defines the id and Odoo creates
 /// registry ids under the module it loads, so `module`'s own scope is the one to ask.
 fn registry_id(index: &Index, module: &Module, series: Option<Series>, outside: Option<&Scope>, id: &str) -> bool {
     let local = id.split_once('.').map_or(id, |(_, l)| l);
@@ -5202,8 +5202,8 @@ impl<'m> Ctx<'_, 'm> {
 
     /// Whether `local` may name a field of an unread class of `owner`, a module in scope, or one that
     /// a class of `owner` gets from a parent the scan cannot read: the id may exist, but the scan has
-    /// no field to build it from. On a partial scope it may also be spelled from a table outside the
-    /// index, so that the scan has no prefix to match it with.
+    /// no field to build it from. On a partial scope it may also be spelled from a table the scan
+    /// cannot tell, which no prefix it knows matches.
     fn unread_field_id(&self, owner: &str, local: &str) -> bool {
         let Some(&mi) = self.index.by_name.get(owner).filter(|&&mi| self.scope.sees(mi)) else {
             return false;

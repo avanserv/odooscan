@@ -36,3 +36,9 @@ class StandAway(models.Model):
         _table = "stand_table"
 
     depth = fields.Integer()
+
+
+class BerthAway(models.Model):
+    _inherit = "ghost.berth"
+
+    length = fields.Integer()
