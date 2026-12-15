@@ -98,4 +98,13 @@
         <field name="name">Enterprise</field>
         <field name="res_model">ghost.enterprise</field>
     </record>
+
+    <template id="partial_calls">
+        <!-- ghost_enterprise may load encoded_lost, whose unread file may define it. -->
+        <t t-call="encoded_lost.no_such_page"/>
+        <!-- partial_sites_bridge auto-installs with this module where ghost_enterprise is. -->
+        <t t-call="partial_sites_bridge.block"/>
+        <!-- No dependency can load partial_sites_heir, which depends on this module. -->
+        <t t-call="partial_sites_heir.no_such_block"/>
+    </template>
 </odoo>

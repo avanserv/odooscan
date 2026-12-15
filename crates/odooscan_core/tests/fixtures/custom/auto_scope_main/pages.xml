@@ -19,4 +19,9 @@
         <field name="model">auto.scope.thing</field>
         <field name="report_name">auto_scope_wide.page</field>
     </record>
+
+    <template id="ghost_sheet">
+        <!-- Every dependency is indexed, so nothing brings ghost_enterprise to auto_scope_ghost. -->
+        <t t-call="auto_scope_ghost.page"/>
+    </template>
 </odoo>

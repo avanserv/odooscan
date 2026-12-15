@@ -3500,10 +3500,12 @@ impl<'m> Index<'m> {
     /// auto-installs, as `triggers` reads them, repeated until nothing is added. A module with
     /// `countries` stays out where the key counts, as whether it installs depends on the companies.
     /// `series` is that of `module`, and a manifest version without one takes it: both install on one Odoo.
-    pub fn install_scope(&self, module: usize, series: Option<Series>) -> Scope {
+    /// With `doubt`, a trigger or a dependency the index lacks counts as held, as a database may
+    /// hold it; the `countries` gate still applies.
+    pub fn install_scope(&self, module: usize, series: Option<Series>, doubt: bool) -> Scope {
         let gated = |m: &Module| m.manifest.countries && m.series.or(series).is_none_or(|s| s >= COUNTRY_GATE);
         let seeds = self.scope(module).visible;
-        let visible = install_closure(self.modules, &self.by_name, seeds, series, false, |m| !gated(m));
+        let visible = install_closure(self.modules, &self.by_name, seeds, series, doubt, |m| !gated(m));
         Scope {
             records: visible.clone(),
             visible,
@@ -7475,7 +7477,29 @@ mod tests {
         );
         assert_eq!(sees(&index.guard_scope(1, [], series)), ["base", "main"]);
         assert_eq!(sees(&index.guard_scope(1, [3], series)), ["base", "main", "far"]);
-        assert_eq!(sees(&index.install_scope(1, series)), ["base", "main", "own"]);
+        assert_eq!(sees(&index.install_scope(1, series, false)), ["base", "main", "own"]);
+    }
+
+    #[test]
+    fn a_doubted_install_scope_takes_an_heir_waiting_on_an_unindexed_module() {
+        let manifest = |depends: &str, extra: &str| format!("{{'version': '18.0.1.0', 'depends': [{depends}]{extra}}}");
+        let modules = [
+            module("base", &manifest("", "")),
+            module("main", &manifest("'base'", "")),
+            module("ghostly", &manifest("'main', 'ghost'", ", 'auto_install': True")),
+            module(
+                "ghost_local",
+                &manifest("'main', 'ghost'", ", 'auto_install': True, 'countries': ['be']"),
+            ),
+        ];
+        let index = Index::build(&modules, None);
+        let sees = |scope: &Scope| -> Vec<&str> {
+            let seen = modules.iter().enumerate().filter(|(mi, _)| scope.sees(*mi));
+            seen.map(|(_, m)| m.name.as_str()).collect()
+        };
+        let series = Series::parse("18.0");
+        assert_eq!(sees(&index.install_scope(1, series, true)), ["base", "main", "ghostly"]);
+        assert_eq!(sees(&index.install_scope(1, series, false)), ["base", "main"]);
     }
 
     #[test]
