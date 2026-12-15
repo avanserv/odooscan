@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Outside the depends of the module that owns the form, this extension may still be
+         installed with it, and the scan cannot tell whether it shows depth. -->
+    <record id="pool_unread" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" ref="modifiers17_unread.pool_form"/>
+        <field name="arch_base" type="xml">
+            <field name="name" position="after">
+                <field name="depth"/>
+            </field>
+        </field>
+    </record>
+</odoo>

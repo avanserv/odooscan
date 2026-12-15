@@ -3486,8 +3486,9 @@ impl<'m> Index<'m> {
         self.modules[module].series.or(self.default_series)
     }
 
-    /// A scope that sees every indexed module, as on a database that installs them all.
-    fn every_module(&self) -> Scope {
+    /// A scope that sees every indexed module whatever their `depends`, as on a database that
+    /// installs them all: for what may be installed, never for what one module sees.
+    pub fn every_module(&self) -> Scope {
         let all = vec![true; self.modules.len()];
         Scope {
             records: all.clone(),

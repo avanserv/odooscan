@@ -1,0 +1,3 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_modifier_brook,modifier.brook,model_modifier_brook,base.group_user,1,1,1,0
+access_modifier_fen,modifier.fen,model_modifier_fen,base.group_user,1,1,1,0

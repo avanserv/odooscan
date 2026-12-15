@@ -1372,6 +1372,9 @@ custom/modifiers17/views/jobs.xml:1451:50: OD316 invisible names 'true': modifie
 custom/modifiers17/views/jobs.xml:1454:50: OD316 invisible names 'true': modifier.job has no field 'true'
 custom/modifiers17/views/unlisted.xml:1:1: OD502 'views/unlisted.xml' is not in the manifest's data or demo, so Odoo never loads it
 custom/modifiers173/views/tasks.xml:8:47: OD316 invisible names 'active_id': modifier.task has no field 'active_id'
+custom/modifiers17_unread/views/brooks.xml:41:47: OD317 invisible reads field 'note', which the view does not show
+custom/modifiers17_unread/views/brooks.xml:61:47: OD317 readonly reads field 'note', which the view does not show
+custom/modifiers17_unread/views/brooks.xml:83:64: OD317 readonly reads field 'note', which the view does not show
 custom/modifiers17_use/views/uses.xml:34:47: OD317 invisible reads field 'start', which the view does not show
 custom/modifiers17_use/views/uses.xml:89:50: OD316 invisible names 'true': modifier.job has no field 'true'
 custom/nameless_models/models/desk_lamp.py:10:7: OD401 model 'DeskShade' has no ir.model.access rule, so only the superuser can use it
