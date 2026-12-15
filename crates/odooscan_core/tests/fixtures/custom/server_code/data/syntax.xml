@@ -138,6 +138,64 @@ a = 1 &lt; 2
         <field name="code">a = 1&#10;b = (</field>
     </record>
 
+    <record id="syntax_await_in_a_nested_def" model="ir.cron">
+        <field name="name">syntax_await_in_a_nested_def</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="code">
+async def run():
+    def close():
+        await model
+        </field>
+    </record>
+
+    <record id="syntax_await_in_a_lambda" model="ir.cron">
+        <field name="name">syntax_await_in_a_lambda</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="code">
+async def run():
+    return lambda: await model
+        </field>
+    </record>
+
+    <record id="syntax_await_in_a_comprehension" model="ir.cron">
+        <field name="name">syntax_await_in_a_comprehension</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="code">
+def run():
+    return [await record for record in records]
+        </field>
+    </record>
+
+    <record id="syntax_await_in_a_local_annotation_is_fine" model="ir.cron">
+        <field name="name">syntax_await_in_a_local_annotation_is_fine</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="code">
+def run():
+    count: await model = 1
+    return count
+        </field>
+    </record>
+
+    <!-- Odoo refuses the opcodes of the `await` in the next two records, which no rule checks. -->
+    <record id="syntax_await_in_a_default_is_fine" model="ir.cron">
+        <field name="name">syntax_await_in_a_default_is_fine</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="code">
+async def run():
+    def close(job=await model):
+        return job
+        </field>
+    </record>
+
+    <record id="syntax_await_in_a_generator_is_fine" model="ir.cron">
+        <field name="name">syntax_await_in_a_generator_is_fine</field>
+        <field name="model_id" ref="model_server_job"/>
+        <field name="code">
+def run():
+    return (await record for record in records)
+        </field>
+    </record>
+
     <!-- Not valid on 18.0: `syntax_nested` sits in `child_ids`, a many2many below saas~18.2, so
          Odoo refuses the file and no rule reads the record. -->
 </odoo>

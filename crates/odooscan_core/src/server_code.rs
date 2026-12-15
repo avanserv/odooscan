@@ -79,6 +79,9 @@ struct Call<'a> {
 struct Place {
     in_function: bool,
     in_loop: bool,
+    /// Whether an `await` compiles: in the body of an `async def`, or in a generator expression of
+    /// any function.
+    awaits: bool,
 }
 
 /// What the parser leaves to `compile()`, and the names the code binds. Python binds a name for its
@@ -114,15 +117,17 @@ impl<'a> Walk<'a> {
     }
 
     fn check_suspension(&mut self, expr: &Expr) {
+        let Place {
+            in_function, awaits, ..
+        } = self.place;
         let message = match expr {
-            Expr::Yield(_) => "'yield' outside function",
-            Expr::YieldFrom(_) => "'yield from' outside function",
-            Expr::Await(_) => "'await' outside function",
+            Expr::Yield(_) if !in_function => "'yield' outside function",
+            Expr::YieldFrom(_) if !in_function => "'yield from' outside function",
+            Expr::Await(_) if !in_function => "'await' outside function",
+            Expr::Await(_) if !awaits => "'await' outside async function",
             _ => return,
         };
-        if !self.place.in_function {
-            self.refuse(message, expr.range());
-        }
+        self.refuse(message, expr.range());
     }
 
     fn bind_statement(&mut self, stmt: &'a Stmt) {
@@ -151,6 +156,7 @@ impl<'a> Walk<'a> {
         let place = Place {
             in_function: true,
             in_loop: false,
+            awaits: def.is_async,
         };
         self.body_in(place, &def.body);
     }
@@ -193,11 +199,44 @@ impl<'a> Walk<'a> {
         }
         let place = Place {
             in_function: true,
+            awaits: false,
             ..self.place
         };
         let outer = replace(&mut self.place, place);
         self.visit_expr(&lambda.body);
         self.place = outer;
+    }
+
+    /// The first iterable runs in the enclosing scope. The rest runs in a generator of its own,
+    /// which an `await` makes asynchronous even in a plain function.
+    fn generator(&mut self, generator: &'a ast::ExprGenerator) {
+        let [first, rest @ ..] = &generator.generators[..] else {
+            return;
+        };
+        self.visit_expr(&first.iter);
+        let place = Place {
+            awaits: self.place.in_function,
+            ..self.place
+        };
+        let outer = replace(&mut self.place, place);
+        self.visit_expr(&first.target);
+        first.ifs.iter().for_each(|test| self.visit_expr(test));
+        rest.iter()
+            .for_each(|comprehension| self.visit_comprehension(comprehension));
+        self.visit_expr(&generator.elt);
+        self.place = outer;
+    }
+
+    /// Python below 3.14 never compiles the annotation of a local variable, so what it holds may
+    /// not stop the code.
+    fn local_annotation(&mut self, assign: &'a ast::StmtAnnAssign) {
+        if let Some(value) = &assign.value {
+            self.visit_expr(value);
+        }
+        let error = self.error;
+        self.visit_annotation(&assign.annotation);
+        self.error = error;
+        self.visit_expr(&assign.target);
     }
 
     fn call(&mut self, call: &'a ast::ExprCall) {
@@ -235,6 +274,7 @@ impl<'a> Visitor<'a> for Walk<'a> {
                 self.visit_body(&s.orelse);
             }
             Stmt::Try(s) => self.try_statement(s),
+            Stmt::AnnAssign(s) if self.place.in_function => self.local_annotation(s),
             _ => visitor::walk_stmt(self, stmt),
         }
     }
@@ -247,6 +287,7 @@ impl<'a> Visitor<'a> for Walk<'a> {
             }
             Expr::Call(call) => self.call(call),
             Expr::Lambda(lambda) => return self.lambda(lambda),
+            Expr::Generator(generator) => return self.generator(generator),
             _ => {}
         }
         visitor::walk_expr(self, expr);
@@ -439,6 +480,74 @@ mod tests {
     }
 
     #[test]
+    fn refuses_an_await_whose_innermost_function_is_not_async() {
+        for code in [
+            "def f():\n    await a",
+            "lambda: await a",
+            "async def f():\n    def g():\n        await a",
+            "async def f():\n    lambda: await a",
+            "async def f():\n    async def g():\n        pass\n    def h():\n        await a",
+            "def f():\n    [await b for b in c]",
+            "def f():\n    {await b for b in c}",
+            "def f():\n    {1: await b for b in c}",
+            "def f():\n    (b for b in await c)",
+            "def f():\n    (lambda: await b for b in c)",
+            "def f():\n    def g(b=await a):\n        pass",
+            "def f():\n    b: int = await a",
+            "def f():\n    b[await a]: int = 1",
+        ] {
+            let at = code.find("await").unwrap();
+            assert_eq!(error(code), ("'await' outside async function".to_owned(), at), "{code}");
+        }
+        for code in [
+            "async def f():\n    class A:\n        await a",
+            "def f():\n    class A:\n        b: await a = 1",
+            "b: await a = 1",
+            "(await b for b in c)",
+        ] {
+            assert_eq!(error(code).0, "'await' outside function", "{code}");
+        }
+    }
+
+    #[test]
+    fn accepts_an_await_compile_accepts() {
+        for code in [
+            "async def f():\n    async def g():\n        pass\n    await a",
+            "async def f():\n    def g(b=await a):\n        pass",
+            "async def f():\n    @b(await a)\n    def g():\n        pass",
+            "async def f():\n    class A(await a):\n        pass",
+            "async def f():\n    lambda b=await a: b",
+            "async def f():\n    [await b for b in await c]",
+            "async def f():\n    (b for b in await c)",
+            "def f():\n    (await b for b in c)",
+            "def f():\n    (b for b in c if await b)",
+            "def f():\n    (d for b in c for d in await b)",
+            "def f():\n    ((b for b in await c) for d in e)",
+            "lambda: (await b for b in c)",
+        ] {
+            assert_eq!(read(code, RESERVED), ServerCode::default(), "{code}");
+            // Below 15.0 `await` takes no operand outside an `async def`.
+            let below = read(code, NAMES).error.is_none();
+            assert_eq!(below, code.starts_with("async def"), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_local_annotation_holds_no_error_but_still_binds_and_calls() {
+        for code in [
+            "def f():\n    b: await a = 1",
+            "def f():\n    b.c: await a",
+            "def f():\n    b: (lambda: await a) = 1",
+        ] {
+            assert_eq!(read(code, RESERVED).error, None, "{code}");
+        }
+        assert_eq!(methods("def f():\n    model: int = 1\nmodel.a()"), [""; 0]);
+        assert_eq!(methods("def f():\n    b: int = model.a()"), ["a"]);
+        let code = "def f():\n    b: int = await a\n    c: await d = 1";
+        assert_eq!(error(code).1, 22);
+    }
+
+    #[test]
     fn accepts_what_compile_accepts() {
         for code in [
             "",
@@ -533,6 +642,25 @@ mod tests {
             let message = read(code, NAMES).error.map(|(message, _)| message);
             assert!(message.is_some_and(|m| m != STRAY_TOKEN), "{code}");
         }
+    }
+
+    #[test]
+    fn an_f_string_field_reads_both_words_as_names_below_the_reserving_series() {
+        let calls = "x = f'{model.async(await=1)}'";
+        let nested = "async def f():\n    def g():\n        return f'{await (a)}'";
+        for series in [NAMES, None] {
+            assert_eq!(read(calls, series).calls, [("async".to_owned(), 13)]);
+            assert_eq!(read(nested, series).error, None);
+            for code in [
+                "async def f():\n    def g():\n        await a",
+                "async def f():\n    def g():\n        return f'{await a}'",
+            ] {
+                let message = read(code, series).error.map(|(message, _)| message);
+                assert_eq!(message.as_deref(), Some("'await' outside async function"), "{code}");
+            }
+        }
+        assert!(read(calls, RESERVED).error.is_some());
+        assert!(read(nested, RESERVED).error.is_some());
     }
 
     #[test]

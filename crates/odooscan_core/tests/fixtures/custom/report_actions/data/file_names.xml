@@ -82,4 +82,11 @@
         <field name="report_name">report_actions.sheet</field>
         <field name="print_report_name">async + '.pdf'</field>
     </record>
+
+    <record id="file_await_in_a_lambda" model="ir.actions.report">
+        <field name="name">file_await_in_a_lambda</field>
+        <field name="model">res.partner</field>
+        <field name="report_name">report_actions.sheet</field>
+        <field name="print_report_name">(lambda: await object)()</field>
+    </record>
 </odoo>

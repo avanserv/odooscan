@@ -8,7 +8,7 @@ use ruff_python_ast::token::{Token, TokenKind, Tokens};
 use ruff_python_ast::visitor::transformer::{self, Transformer};
 use ruff_python_ast::{self as ast, ExceptHandler, Expr, ModModule, Stmt};
 use ruff_python_parser::{Mode, ParseError, parse_module, parse_unchecked};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::series::Series;
 
@@ -46,21 +46,86 @@ pub(crate) fn names_async(code: &str, series: Option<Series>) -> Cow<'_, str> {
     if reserved || !(code.contains("async") || code.contains("await")) {
         return Cow::Borrowed(code);
     }
-    let parsed = parse_unchecked(code, Mode::Module.into());
-    let tokens = parsed.tokens();
-    let mut named = code.to_owned();
-    let mut scope = AsyncScope::default();
-    for (i, token) in tokens.iter().enumerate() {
-        let inside = scope.step(token.kind(), tokens.get(i + 1).map(Token::kind));
-        if !inside && matches!(token.kind(), TokenKind::Async | TokenKind::Await) {
-            named[token.range()].make_ascii_uppercase();
-        }
-    }
-    Cow::Owned(named)
+    // Python 3.7 reads a field inside an `async def` as it reads the code around it. Below 15.0 a
+    // module may run on it, so code that only this reading parses takes it. When neither parses,
+    // the one that gets further shows an error that is not about the fields.
+    let alone = renamed(code, true);
+    let Some(refused) = alone.refused.filter(|_| alone.field_in_async) else {
+        return Cow::Owned(alone.code);
+    };
+    let around = renamed(code, false);
+    let further = around.refused.is_none_or(|at| at > refused);
+    Cow::Owned(if further { around.code } else { alone.code })
 }
 
-/// Where Python before 3.7 reserves both words: from `async def` through its block, which a nested
-/// `async def` does not extend.
+/// `code` with its names renamed, under one reading of the fields of its f-strings.
+struct Renamed {
+    code: String,
+    /// Where the parser meets its first error.
+    refused: Option<TextSize>,
+    /// Whether a field inside an `async def` holds either word, where the two readings differ.
+    field_in_async: bool,
+}
+
+/// Python 3.6 compiles each f-string field on its own, which `fields_alone` follows: both words are
+/// names there even inside an `async def`. The parser takes the rest of a field for text once it
+/// meets a word it refuses, so each pass may uncover the next word of a field. A pass renames at
+/// least one, or is the last.
+fn renamed(code: &str, fields_alone: bool) -> Renamed {
+    let mut code = code.to_owned();
+    let mut field_in_async = false;
+    loop {
+        let parsed = parse_unchecked(&code, Mode::Module.into());
+        let mut names = vec![];
+        for word in words(parsed.tokens()) {
+            field_in_async |= word.in_field && word.in_async;
+            if !word.in_async || (fields_alone && word.in_field) {
+                names.push(word.range);
+            }
+        }
+        if names.is_empty() {
+            let refused = parsed.errors().iter().map(|e| e.location.start()).min();
+            return Renamed {
+                code,
+                refused,
+                field_in_async,
+            };
+        }
+        for range in names {
+            code[range].make_ascii_uppercase();
+        }
+    }
+}
+
+/// An `async` or `await` the parser reads as a keyword.
+struct Word {
+    range: TextRange,
+    in_async: bool,
+    in_field: bool,
+}
+
+fn words(tokens: &Tokens) -> Vec<Word> {
+    let mut words = vec![];
+    let mut scope = AsyncScope::default();
+    let mut strings = 0_usize;
+    for (i, token) in tokens.iter().enumerate() {
+        let in_async = scope.step(token.kind(), tokens.get(i + 1).map(Token::kind));
+        match token.kind() {
+            TokenKind::FStringStart => strings += 1,
+            TokenKind::FStringEnd => strings = strings.saturating_sub(1),
+            TokenKind::Async | TokenKind::Await => words.push(Word {
+                range: token.range(),
+                in_async,
+                in_field: strings > 0,
+            }),
+            _ => {}
+        }
+    }
+    words
+}
+
+/// Where Python before 3.7 reserves both words, f-string fields aside: from `async def` through its
+/// block, which a nested `async def` does not extend.
 #[derive(Default)]
 struct AsyncScope {
     indent: usize,
@@ -305,6 +370,75 @@ mod tests {
             assert_eq!(names_async(code, NAMES), code);
             parse(code, NAMES).unwrap();
         }
+    }
+
+    #[test]
+    fn every_word_of_a_field_is_a_name_even_in_an_async_def() {
+        for code in [
+            "f'{g(async=1, await=2)}'",
+            "f'{async} {await}'",
+            "f'{async + await + async:{await}}'",
+            "f'{a:{async}.{await}}'",
+            "f'{async!r:>{await}}'",
+            "f\"\"\"{\nasync\n} {await}\"\"\"",
+            "f'{f\"{async} {await}\"} {async}'",
+            "f'{async}' f'{await}'",
+            "f'{await (async)}'",
+            "rf'{async}\\d{await}'",
+        ] {
+            for code in [code.to_owned(), format!("async def f():\n    {code}\n    await a")] {
+                for series in [NAMES, None] {
+                    let tree = tree(&code, series);
+                    assert!(!tree.contains("ASYNC") && !tree.contains("AWAIT"), "{code}: {tree}");
+                }
+                assert!(parse(&code, Some(ASYNC_RESERVED)).is_err(), "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_only_python_3_7_parses_in_an_async_def_keeps_its_await() {
+        let code = "async def f():\n    f'{await a} {await b}'";
+        assert_eq!(names_async(code, NAMES), code);
+        let after = "x = f'{g(async=1, await=2)}'\nasync def f():\n    f'{await a}'";
+        assert_eq!(
+            names_async(after, NAMES),
+            "x = f'{g(ASYNC=1, AWAIT=2)}'\nasync def f():\n    f'{await a}'"
+        );
+    }
+
+    #[test]
+    fn an_error_elsewhere_leaves_the_fields_to_the_reading_that_reaches_it() {
+        let names = "async def f():\n    f'{g(async=1)}'\nprint 'a'";
+        assert_eq!(
+            names_async(names, NAMES),
+            "async def f():\n    f'{g(ASYNC=1)}'\nprint 'a'"
+        );
+        let reserved = "async def f():\n    f'{await a}'\nprint 'a'";
+        assert_eq!(names_async(reserved, NAMES), reserved);
+    }
+
+    #[test]
+    fn a_field_no_python_parses_is_refused() {
+        for code in [
+            "async def f():\n    f'{await a} {async}'",
+            "f'{await a}'",
+            "f'{async async}'",
+            "x = f'{async'\nawait = 1",
+        ] {
+            assert!(parse(code, NAMES).is_err(), "{code}");
+        }
+    }
+
+    #[test]
+    fn an_async_def_after_a_field_stays_async() {
+        let code = "x = f'{g(async=1, await=2)}'\nasync def f():\n    await a\n";
+        let module = parse(code, NAMES).unwrap().module;
+        let Stmt::FunctionDef(def) = &module.body[1] else {
+            panic!("{module:?}");
+        };
+        assert!(def.is_async);
+        assert!(matches!(&def.body[0], Stmt::Expr(s) if s.value.is_await_expr()));
     }
 
     #[test]
