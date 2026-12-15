@@ -27,6 +27,7 @@ class ModifierStep(models.Model):
     finish = fields.Date()
     job_id = fields.Many2one("modifier.job")
     peer_ids = fields.Many2many("modifier.job")
+    lead_id = fields.Many2one("modifier.job")
 
 
 class ModifierBoard(BoardLayout, models.Model):
