@@ -6022,23 +6022,32 @@ impl<'m> Ctx<'_, 'm> {
     /// Before saas~17.3 Odoo refuses a modifier on a field the view lacks. Any element of the tree
     /// counts, in a module outside the scope too, since the check cannot tell what is installed. A
     /// replace or `<attribute>` spec that takes a field away counts only from a module in scope.
+    /// Nor is a name reported that `Index::extra_elements` says may come from a view below the root
+    /// whose arch the scan does not read, or from a stray with the views below it.
     fn absent_field(&self, n: &ModifierName, trees: &mut FxHashMap<String, ViewTree<'m>>) -> Option<String> {
         if !rule("OD317").applies_to(self.series) || !VIEW_FIELD_KINDS.contains(&n.kind) {
             return None;
         }
-        let start = n.view.inherit.as_deref().or(n.view.id.as_deref())?;
-        let tree = self.view_tree(full_id(&self.module.name, start), trees)?;
-        let shown = ["field", "groupby"].into_iter().any(|tag| {
-            let element = ArchElement {
-                tag: tag.to_owned(),
-                attr: "name".to_owned(),
-                value: n.field.to_owned(),
-            };
-            tree.visible.contains(&element) || tree.hidden.contains_key(&element)
+        let start = full_id(&self.module.name, n.view.inherit.as_deref().or(n.view.id.as_deref())?);
+        let tree = self.view_tree(start.clone(), trees)?;
+        let elements = ["field", "groupby"].map(|tag| ArchElement {
+            tag: tag.to_owned(),
+            attr: "name".to_owned(),
+            value: n.field.to_owned(),
         });
+        let shown = elements
+            .iter()
+            .any(|e| tree.visible.contains(e) || tree.hidden.contains_key(e));
         let order = self.order(n.view);
-        let attribute = takes_attribute_field(tree, n, &order) || self.landing_calendar_loads(tree, n, &order);
-        (!shown && !attribute).then(|| format!("{} reads field '{}', which the view does not show", n.attr, n.field))
+        if shown || takes_attribute_field(tree, n, &order) || self.landing_calendar_loads(tree, n, &order) {
+            return None;
+        }
+        // Walking every stray of the index costs, so only a name otherwise reported pays for it.
+        let extra = self
+            .index
+            .extra_elements(n.view, start, &tree.root, &self.index.every_module())?;
+        let added = elements.iter().any(|e| extra.contains(e));
+        (!added).then(|| format!("{} reads field '{}', which the view does not show", n.attr, n.field))
     }
 
     /// Whether a calendar the located field may sit in, under the steps before the locator rather

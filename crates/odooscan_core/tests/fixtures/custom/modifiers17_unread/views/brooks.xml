@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- An extension below the root writes its arch where the scan does not read it, so any name
+         may be shown: neither modifier of the tree is reported. -->
+    <record id="rill_form" model="ir.ui.view">
+        <field name="name">modifier.brook.rill</field>
+        <field name="model">modifier.brook</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="note"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="rill_unread" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" ref="rill_form"/>
+        <field name="arch_base" type="xml">
+            <field name="name" position="after">
+                <field name="note"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="rill_more" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" ref="rill_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="level" readonly="note"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The same tree with every extension read shows no note: both modifiers are reported. -->
+    <record id="brook_form" model="ir.ui.view">
+        <field name="name">modifier.brook.brook</field>
+        <field name="model">modifier.brook</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="note"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="brook_read" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" ref="brook_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="depth"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="brook_more" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" ref="brook_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="level" readonly="note"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- A stray of the model may join any of its trees, so the level it adds counts, and so does
+         the shore_id a view below it groups by; the note no stray of the model adds does not. -->
+    <record id="eddy_stray" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" search="[('name', '=', 'modifier.brook.eddy')]"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <field name="level"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="eddy_form" model="ir.ui.view">
+        <field name="name">modifier.brook.eddy</field>
+        <field name="model">modifier.brook</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="level" readonly="note"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- modifiers17_unread_side, outside depends, extends this form in arch_base. -->
+    <record id="pool_form" model="ir.ui.view">
+        <field name="name">modifier.brook.pool</field>
+        <field name="model">modifier.brook</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="depth"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="eddy_low" model="ir.ui.view">
+        <field name="model">modifier.brook</field>
+        <field name="inherit_id" ref="eddy_stray"/>
+        <field name="arch" type="xml">
+            <field name="level" position="after">
+                <groupby name="shore_id"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="cove_form" model="ir.ui.view">
+        <field name="name">modifier.brook.cove</field>
+        <field name="model">modifier.brook</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="shore_id"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- A stray of another model joins no modifier.brook tree, so its note shows in none. -->
+    <record id="fen_stray" model="ir.ui.view">
+        <field name="model">modifier.fen</field>
+        <field name="inherit_id" search="[('name', '=', 'modifier.fen.form')]"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <field name="note"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>
