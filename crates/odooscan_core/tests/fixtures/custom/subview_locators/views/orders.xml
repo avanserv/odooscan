@@ -1,0 +1,538 @@
+<odoo>
+    <record id="two_step_form" model="ir.ui.view">
+        <field name="name">sl.order.two.step</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="sub_ids">
+                            <list>
+                                <field name="name"/>
+                            </list>
+                        </field>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="two_step_form_depth" model="ir.ui.view">
+        <field name="name">sl.order.two.step.depth</field>
+        <field name="inherit_id" ref="two_step_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='line_ids']//field[@name='sub_ids']/list" position="inside">
+                <field name="depth" invisible="not depth"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="bare_list_form" model="ir.ui.view">
+        <field name="name">sl.order.bare.list</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="sub_ids">
+                            <list>
+                                <field name="name"/>
+                            </list>
+                        </field>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="bare_list_form_depth" model="ir.ui.view">
+        <field name="name">sl.order.bare.list.depth</field>
+        <field name="inherit_id" ref="bare_list_form"/>
+        <field name="arch" type="xml">
+            <list>
+                <field name="depth" invisible="not depth"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="deeper_tag_form" model="ir.ui.view">
+        <field name="name">sl.order.deeper.tag</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="sub_ids">
+                            <form>
+                                <field name="tag_ids"/>
+                            </form>
+                        </field>
+                        <field name="tag_ids"/>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="deeper_tag_form_shade" model="ir.ui.view">
+        <field name="name">sl.order.deeper.tag.shade</field>
+        <field name="inherit_id" ref="deeper_tag_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='line_ids']//field[@name='tag_ids']" position="inside">
+                <list>
+                    <field name="shade" invisible="not shade"/>
+                </list>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="inner_form" model="ir.ui.view">
+        <field name="name">sl.order.inner</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="plain_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="inner_form_weight" model="ir.ui.view">
+        <field name="name">sl.order.inner.weight</field>
+        <field name="inherit_id" ref="inner_form"/>
+        <field name="arch" type="xml">
+            <field name="plain_ids" position="replace" mode="inner">
+                <list>
+                    <field name="weight" invisible="not weight"/>
+                </list>
+            </field>
+        </field>
+    </record>
+
+    <record id="ambiguous_form" model="ir.ui.view">
+        <field name="name">sl.order.ambiguous</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <list>
+                        <field name="tag_ids"/>
+                    </list>
+                </field>
+                <field name="name"/>
+                <field name="tag_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ambiguous_form_tags" model="ir.ui.view">
+        <field name="name">sl.order.ambiguous.tags</field>
+        <field name="inherit_id" ref="ambiguous_form"/>
+        <field name="arch" type="xml">
+            <field name="tag_ids" position="inside">
+                <list>
+                    <field name="name"/>
+                </list>
+            </field>
+        </field>
+    </record>
+
+    <record id="ambiguous_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.ambiguous.hue</field>
+        <field name="inherit_id" ref="ambiguous_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="attributes">
+                <attribute name="invisible">not hue</attribute>
+            </field>
+        </field>
+    </record>
+
+    <record id="beside_name_form" model="ir.ui.view">
+        <field name="name">sl.order.beside.name</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <list>
+                        <field name="name"/>
+                    </list>
+                </field>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="beside_name_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.beside.name.hue</field>
+        <field name="inherit_id" ref="beside_name_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="tag_ids">
+                    <list>
+                        <field name="name" invisible="not hue"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+
+    <record id="two_step_typo_form" model="ir.ui.view">
+        <field name="name">sl.order.two.step.typo</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="sub_ids">
+                            <list>
+                                <field name="name"/>
+                            </list>
+                        </field>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="two_step_typo_form_deptt" model="ir.ui.view">
+        <field name="name">sl.order.two.step.typo.deptt</field>
+        <field name="inherit_id" ref="two_step_typo_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='line_ids']//field[@name='sub_ids']/list" position="inside">
+                <field name="deptt" invisible="not deptt"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="descendant_form" model="ir.ui.view">
+        <field name="name">sl.order.descendant</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="side_ids">
+                    <form>
+                        <field name="sub_ids">
+                            <list>
+                                <field name="tag_ids"/>
+                            </list>
+                        </field>
+                    </form>
+                </field>
+                <field name="line_ids">
+                    <form>
+                        <field name="tag_ids"/>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="descendant_form_shade" model="ir.ui.view">
+        <field name="name">sl.order.descendant.shade</field>
+        <field name="inherit_id" ref="descendant_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='line_ids']//field[@name='tag_ids']" position="inside">
+                <list>
+                    <field name="shade" invisible="not shade"/>
+                </list>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="inner_typo_form" model="ir.ui.view">
+        <field name="name">sl.order.inner.typo</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="plain_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="inner_typo_form_weigth" model="ir.ui.view">
+        <field name="name">sl.order.inner.typo.weigth</field>
+        <field name="inherit_id" ref="inner_typo_form"/>
+        <field name="arch" type="xml">
+            <field name="plain_ids" position="replace" mode="inner">
+                <list>
+                    <field name="weigth" invisible="not weigth"/>
+                </list>
+            </field>
+        </field>
+    </record>
+
+    <record id="unambiguous_form" model="ir.ui.view">
+        <field name="name">sl.order.unambiguous</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="tag_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="unambiguous_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.unambiguous.hue</field>
+        <field name="inherit_id" ref="unambiguous_form"/>
+        <field name="arch" type="xml">
+            <field name="tag_ids" position="inside">
+                <list>
+                    <field name="hue" invisible="not hue"/>
+                </list>
+            </field>
+        </field>
+    </record>
+
+    <record id="beside_state_form" model="ir.ui.view">
+        <field name="name">sl.order.beside.state</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="state"/>
+                <field name="line_ids">
+                    <list>
+                        <field name="name"/>
+                    </list>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="beside_state_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.beside.state.hue</field>
+        <field name="inherit_id" ref="beside_state_form"/>
+        <field name="arch" type="xml">
+            <field name="state" position="after">
+                <field name="tag_ids">
+                    <list>
+                        <field name="name" invisible="not hue"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+
+    <record id="list_inside_form" model="ir.ui.view">
+        <field name="name">sl.order.list.inside</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="sub_ids">
+                            <list>
+                                <field name="name"/>
+                            </list>
+                        </field>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="list_inside_form_depth" model="ir.ui.view">
+        <field name="name">sl.order.list.inside.depth</field>
+        <field name="inherit_id" ref="list_inside_form"/>
+        <field name="arch" type="xml">
+            <list position="inside">
+                <field name="depth" invisible="not depth"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="children_form" model="ir.ui.view">
+        <field name="name">sl.order.children</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="child_ids"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="children_form_naem" model="ir.ui.view">
+        <field name="name">sl.order.children.naem</field>
+        <field name="inherit_id" ref="children_form"/>
+        <field name="arch" type="xml">
+            <field name="child_ids" position="inside">
+                <list>
+                    <field name="naem" invisible="not naem"/>
+                </list>
+            </field>
+        </field>
+    </record>
+
+    <record id="children_form_titel" model="ir.ui.view">
+        <field name="name">sl.order.children.titel</field>
+        <field name="inherit_id" ref="children_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="attributes">
+                <attribute name="invisible">not titel</attribute>
+            </field>
+        </field>
+    </record>
+
+    <!-- beside_name_form stays silent only by its line_ids subview, which this twin lacks. -->
+    <record id="beside_bare_form" model="ir.ui.view">
+        <field name="name">sl.order.beside.bare</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids"/>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="beside_bare_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.beside.bare.hue</field>
+        <field name="inherit_id" ref="beside_bare_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="tag_ids">
+                    <list>
+                        <field name="name" invisible="not hue"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+
+    <record id="beside_own_form" model="ir.ui.view">
+        <field name="name">sl.order.beside.own</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="beside_own_form_naem" model="ir.ui.view">
+        <field name="name">sl.order.beside.own.naem</field>
+        <field name="inherit_id" ref="beside_own_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="child_ids">
+                    <list>
+                        <field name="parent_id" invisible="not naem"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+
+    <record id="located_sub_form" model="ir.ui.view">
+        <field name="name">sl.order.located.sub</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="name"/>
+                        <field name="tag_ids"/>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <record id="located_sub_form_subs" model="ir.ui.view">
+        <field name="name">sl.order.located.sub.subs</field>
+        <field name="inherit_id" ref="located_sub_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='tag_ids']" position="before">
+                <field name="sub_ids">
+                    <list>
+                        <field name="tag_ids"/>
+                    </list>
+                </field>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The first tag_ids under line_ids is the one in sub_ids' list, on sl.sub. -->
+    <record id="located_sub_form_shade" model="ir.ui.view">
+        <field name="name">sl.order.located.sub.shade</field>
+        <field name="inherit_id" ref="located_sub_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='line_ids']//field[@name='tag_ids']" position="inside">
+                <list>
+                    <field name="shade" invisible="not shade"/>
+                </list>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="sibling_spec_form" model="ir.ui.view">
+        <field name="name">sl.order.sibling.spec</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <!-- The first spec puts a name in line_ids first, so the second places tag_ids on sl.line. -->
+    <record id="sibling_spec_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.sibling.spec.hue</field>
+        <field name="inherit_id" ref="sibling_spec_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="before">
+                <field name="line_ids">
+                    <list>
+                        <field name="name"/>
+                    </list>
+                </field>
+            </field>
+            <field name="name" position="after">
+                <field name="tag_ids">
+                    <list>
+                        <field name="name" invisible="not hue"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+
+    <record id="other_view_form" model="ir.ui.view">
+        <field name="name">sl.order.other.view</field>
+        <field name="model">sl.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="other_view_form_lines" model="ir.ui.view">
+        <field name="name">sl.order.other.view.lines</field>
+        <field name="inherit_id" ref="other_view_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="before">
+                <field name="line_ids">
+                    <list>
+                        <field name="name"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+
+    <!-- Applied after other_view_form_lines, the name it locates is the one in line_ids. -->
+    <record id="other_view_form_hue" model="ir.ui.view">
+        <field name="name">sl.order.other.view.hue</field>
+        <field name="inherit_id" ref="other_view_form"/>
+        <field name="arch" type="xml">
+            <field name="name" position="after">
+                <field name="tag_ids">
+                    <list>
+                        <field name="name" invisible="not hue"/>
+                    </list>
+                </field>
+            </field>
+        </field>
+    </record>
+</odoo>
