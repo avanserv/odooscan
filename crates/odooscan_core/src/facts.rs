@@ -329,9 +329,9 @@ pub struct ClassFact {
     /// Methods of the class that call the method they override through `super()`.
     pub extended: Vec<String>,
     /// The base classes that are plain Python classes, whose methods only Python knows: any base
-    /// but `Model`, `TransientModel`, `AbstractModel`, `CachedModel` and the `osv` aliases of the
-    /// first three. Each is its bare name, or empty for a base a class of the file cannot be, such
-    /// as `Layout()` or `mixins.Layout`.
+    /// but `Model`, `TransientModel`, `AbstractModel`, `CachedModel`, the `osv` aliases of the
+    /// first three and the `BaseModel` the file imports from the ORM. Each is its bare name, or
+    /// empty for a base a class of the file cannot be, such as `Layout()` or `mixins.Layout`.
     pub plain_bases: Vec<String>,
     /// Where the name each of `plain_bases` starts from is bound, in its order.
     pub plain_sources: Vec<BaseSource>,
@@ -347,6 +347,9 @@ pub struct ClassFact {
     pub base_methods: Vec<String>,
     /// The value of `_table`, when the class sets it.
     pub table: Option<OptionValue>,
+    /// The last binding of `_table` is one the scan does not read, in a block, unpacked, or by `+=`
+    /// or `del`, so only a run tells whether `table` still holds.
+    pub table_hidden: bool,
     /// Each top-level assignment of `_parent_store`, `_parent_name`, `_auto`, `_log_access`,
     /// `_register`, `_date_name` and `_defaults`, in body order.
     pub attrs: Vec<(String, Spanned<OptionValue>)>,
@@ -444,6 +447,7 @@ impl ClassFact {
             model_super_calls: vec![],
             extended: vec![],
             table: None,
+            table_hidden: false,
             attrs: vec![],
             unassigned_computes: vec![],
             views: vec![],

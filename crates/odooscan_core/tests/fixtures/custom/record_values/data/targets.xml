@@ -16,4 +16,9 @@
     <function model="ir.model.data" name="_update_xmlids">
         <value eval="[{'xml_id': 'record_values.assigned_too', 'record': obj().browse(1)}]"/>
     </function>
+    <record id="report_1" model="rv.report"><field name="name">Report</field></record>
+    <record id="branched_1" model="rv.branched"><field name="name">Table set under an if</field></record>
+    <record id="tried_1" model="rv.tried"><field name="name">Table set under a try</field></record>
+    <record id="unpacked_1" model="rv.unpacked"><field name="name">Table unpacked</field></record>
+    <record id="settled_1" model="rv.settled"><field name="name">Table set plainly after an if</field></record>
 </odoo>

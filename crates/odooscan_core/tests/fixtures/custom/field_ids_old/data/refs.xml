@@ -35,4 +35,8 @@
         <field name="code">i</field>
         <field name="field_id" ref="base.field_res_partner__name"/>
     </record>
+    <record id="old_rebound_table" model="field.ids.old">
+        <field name="code">j</field>
+        <field name="field_id" ref="field_field_ids_crate_name"/>
+    </record>
 </odoo>

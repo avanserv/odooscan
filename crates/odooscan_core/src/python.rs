@@ -1915,6 +1915,15 @@ fn orm_kind(name: &str) -> Option<ModelKind> {
     }
 }
 
+/// The kind a base gives a class.
+#[derive(Clone, Copy)]
+struct BaseKind {
+    kind: ModelKind,
+    /// The kind is that of `BaseModel`, which every ORM base derives from, so Python reads it
+    /// after those of all the other bases, however deep a helper class takes it.
+    root: bool,
+}
+
 /// Whether a base of `class` is `CachedModel`, by its last name as `orm_kind` reads it.
 fn on_cached_model(class: &ast::StmtClassDef) -> bool {
     class
@@ -2290,8 +2299,8 @@ fn setup_methods<'ast>(
     found
 }
 
-/// The table of the model a class defines or extends, unless `_table` is set to something other
-/// than a literal.
+/// The table of the model a class defines or extends, unless the `_table` read is no literal. One
+/// that `ClassFact::table_hidden` leaves in doubt still counts.
 fn model_table(fact: &ClassFact) -> Option<String> {
     match &fact.table {
         Some(OptionValue::Str(table)) => Some(table.clone()),
@@ -2378,7 +2387,7 @@ struct UnreadClass {
 
 /// What the header of a class of a file that does not parse says, as `class_fact` reads it.
 struct UnreadHeader {
-    kind: Option<ModelKind>,
+    kind: Option<BaseKind>,
     /// `PyVisitor::orm_base` holds.
     proven: bool,
     cached: bool,
@@ -2466,7 +2475,7 @@ impl UnreadFile<'_, '_, '_> {
         let at = self.classes.len();
         self.classes.push(UnreadClass {
             fact: ClassFact {
-                kind: header.kind.unwrap_or(ModelKind::Model),
+                kind: header.kind.map_or(ModelKind::Model, |k| k.kind),
                 on_model_base: header.kind.is_some(),
                 cached: header.cached,
                 ..ClassFact::new(self.visitor.loc.pos(name.start()), class_name)
@@ -2514,7 +2523,7 @@ impl UnreadFile<'_, '_, '_> {
             kind,
             proven: self.visitor.orm_base(class),
             cached: on_cached_model(class),
-            own_body_names: self.visitor.own_body_names(class, kind),
+            own_body_names: self.visitor.own_body_names(class, kind.is_some()),
             file_model_base: self.visitor.file_model_base(class),
             may_reach_orm: may_reach_orm(class),
         }
@@ -2583,7 +2592,7 @@ impl UnreadFile<'_, '_, '_> {
 
     /// Reads a statement of the innermost class whose block holds it, unless one of its methods
     /// does. Odoo reads only what the class body binds at its end, so a naming binding that a
-    /// deeper block makes hides the name.
+    /// deeper block makes hides the name, or the table when it binds `_table`.
     fn attribute(&mut self, tokens: &[Token]) {
         let Some(at) = self
             .open
@@ -2606,8 +2615,9 @@ impl UnreadFile<'_, '_, '_> {
     }
 
     /// Reads a statement the body of the class at `at` holds directly. A naming binding the chain
-    /// reader does not take hides the name: by the header of a compound statement or the body it
-    /// holds, by `del`, or by an augmented assignment, which `augmented` reads.
+    /// reader does not take hides the name, or the table when it binds `_table`: by the header of a
+    /// compound statement or the body it holds, by `del`, or by an augmented assignment, which
+    /// `augmented` reads.
     fn member(&mut self, at: usize, tokens: &[Token]) {
         let read = !starts_compound(tokens[0].kind()) && self.chain(at, tokens);
         let hidden = if read {
@@ -2654,9 +2664,9 @@ impl UnreadFile<'_, '_, '_> {
     }
 
     /// Reads an assignment, `a = b = value` or `a: T = value`, of the class at `at`, as the parsed
-    /// path reads its targets: a `NAMING_ATTRS` name alone, or annotated as the only target, takes the
-    /// value, and a target of another form hides the name when it binds a `NAMING_BINDINGS` name
-    /// whole. Whether the statement assigns at all.
+    /// path reads its targets: a `NAMING_ATTRS` name alone, or annotated as the only target, takes
+    /// the value, and a target of another form that binds a `NAMING_BINDINGS` name whole hides the
+    /// name, or the table for `_table`. Whether the statement assigns at all.
     fn chain(&mut self, at: usize, tokens: &[Token]) -> bool {
         let line: Vec<&Token> = tokens
             .iter()
@@ -3228,9 +3238,9 @@ fn term_fields<'f>(fact: &'f mut ClassFact, name: &str) -> &'f mut Vec<Spanned<S
     }
 }
 
-/// The attributes a statement of a class body binds that name the class or keep it out of the
-/// registry where `class_attrs` does not read them: in a tuple, list or starred target, in the
-/// block or the header of a compound statement, or by `+=` or `del`.
+/// The attributes a statement of a class body binds that name the class or its table, or keep it
+/// out of the registry, where `class_attrs` does not read them: in a tuple, list or starred target,
+/// in the block or the header of a compound statement, or by `+=` or `del`.
 fn hides_naming(stmt: &Stmt) -> HiddenNaming {
     match assigned(stmt) {
         Some((targets, _)) => targets.iter().filter(|t| !t.is_name_expr()).map(binds_naming).collect(),
@@ -3261,31 +3271,35 @@ fn handler_binds_naming(stmt: &Stmt) -> HiddenNaming {
         .collect()
 }
 
-/// The class attributes a binding of which `class_attrs` does not read hides what names the class.
-const NAMING_BINDINGS: [&str; 3] = ["_name", "_inherit", "_register"];
+/// The class attributes a binding of which `class_attrs` does not read hides what names the class
+/// or its table.
+const NAMING_BINDINGS: [&str; 4] = ["_name", "_inherit", "_register", "_table"];
 
-/// Which of `NAMING_BINDINGS` a class body binds where neither reader takes the value. Each hides
-/// the name differently, as `PyVisitor::model_name` tells.
+/// Which of `NAMING_BINDINGS` a class body binds where neither reader takes the value. `table`
+/// hides the table, as `ClassFact::table_hidden` tells, and each other hides the name differently,
+/// as `PyVisitor::model_name` tells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct HiddenNaming {
     name: bool,
     inherit: bool,
     register: bool,
+    table: bool,
 }
 
 impl HiddenNaming {
     /// The attribute a binding of `binding` hides, none when it is not one of `NAMING_BINDINGS`.
     fn of(binding: &str) -> Self {
-        let [name, inherit, register] = NAMING_BINDINGS.map(|n| n == binding);
+        let [name, inherit, register, table] = NAMING_BINDINGS.map(|n| n == binding);
         Self {
             name,
             inherit,
             register,
+            table,
         }
     }
 
     fn any(self) -> bool {
-        self.name || self.inherit || self.register
+        self.name || self.inherit || self.register || self.table
     }
 
     /// Clears what a binding of `binding` hides, as a later plain `=` replaces it in the namespace
@@ -3295,6 +3309,7 @@ impl HiddenNaming {
         self.name &= !read.name;
         self.inherit &= !read.inherit;
         self.register &= !read.register;
+        self.table &= !read.table;
     }
 }
 
@@ -3306,6 +3321,7 @@ impl std::ops::BitOr for HiddenNaming {
             name: self.name || other.name,
             inherit: self.inherit || other.inherit,
             register: self.register || other.register,
+            table: self.table || other.table,
         }
     }
 }
@@ -3331,6 +3347,13 @@ fn binds_naming(target: &Expr) -> HiddenNaming {
         _ => HiddenNaming::default(),
     }
 }
+
+/// The first series where `AbstractModel` is `BaseModel` itself, with `_auto = False` (18.0
+/// `odoo/models.py:550` and `:7468`, 20.0 `odoo/orm/models.py:406` and `:6571`; commit
+/// b56cdc9e1780, first in 9.saas~10). Before it `BaseModel` has `_auto = True`, as `Model` does, so
+/// the scan reads a class on it as regular, though an `AbstractModel` it takes by `_inherit` gives
+/// its model `_auto = False`.
+const ABSTRACT_BASE_MODEL: Series = Series { major: 9, minor: 10 };
 
 /// The first series that names a class without `_name` after the class, dotted, whenever
 /// `_inherit` is not one string (`saas~18.1`).
@@ -3384,7 +3407,8 @@ struct Naming {
     own_body_names: bool,
     /// What the body binds of `_name`, `_inherit` or `_register` where the scan does not read it,
     /// with `_register` set to a value only a run tells, which may name the class otherwise or keep
-    /// it out of the registry. A later plain `=` to any of them reads that one again.
+    /// it out of the registry, and of `_table`. A later plain `=` to any of them reads that one
+    /// again.
     hidden: HiddenNaming,
     inherit: InheritShape,
     /// The last `_columns` hides a key. Waits here for the name: `_inherit` assigns `inherit_unknown`,
@@ -4012,10 +4036,10 @@ struct PyVisitor<'a, 'ast> {
     scope: Scope<'a>,
     facts: PyFacts,
     /// Model classes of the file by Python class name.
-    kinds: FxHashMap<String, ModelKind>,
+    kinds: FxHashMap<String, BaseKind>,
     /// The kind of each model class of the parsed file by where the class starts, which a binding
     /// of `top_bindings` finds it by.
-    class_kinds: FxHashMap<TextSize, ModelKind>,
+    class_kinds: FxHashMap<TextSize, BaseKind>,
     /// What `fieldless_classes` reads of the file.
     fieldless: FxHashMap<&'ast str, Fieldless<'ast>>,
     /// What `top_bindings` reads of the file.
@@ -4185,7 +4209,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             return None;
         }
         let mut naming = Naming {
-            own_body_names: self.own_body_names(class, kind),
+            own_body_names: self.own_body_names(class, kind.is_some()),
             file_model_base: self.file_model_base(class),
             ..Naming::default()
         };
@@ -4193,7 +4217,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
         let (plain_bases, plain_sources) = self.plain_bases(class);
         let (opaque_bases, base_methods) = self.read_bases(class, &plain_bases, &plain_sources);
         let mut fact = ClassFact {
-            kind: kind.unwrap_or(ModelKind::Model),
+            kind: kind.map_or(ModelKind::Model, |k| k.kind),
             on_model_base: kind.is_some(),
             cached: on_cached_model(class),
             plain_bases,
@@ -4221,13 +4245,13 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
         self.named_model(fact, naming, may_reach_orm(class))
     }
 
-    /// Whether `class`, of `kind`, is on a proven Odoo base and named from its own body: from
+    /// Whether `class`, when a `model`, is on a proven Odoo base and named from its own body: from
     /// saas~14.4 always, before it or in an unknown series only when `file_model_base` does not hold
     /// for it. Before saas~14.4 Odoo reads the name of a class for which it holds through that base,
     /// while the scan gives such a class no name.
-    fn own_body_names(&self, class: &ast::StmtClassDef, kind: Option<ModelKind>) -> bool {
+    fn own_body_names(&self, class: &ast::StmtClassDef, model: bool) -> bool {
         let own_body = self.series.is_some_and(|s| s >= OWN_BODY_NAMING) || !self.file_model_base(class);
-        kind.is_some() && self.orm_base(class) && own_body
+        model && self.orm_base(class) && own_body
     }
 
     /// Whether `class` is on a proven Odoo base and a base of it is a class of its file whose
@@ -4239,12 +4263,14 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
     }
 
     /// Whether a base of `class` is an Odoo model class: one the file imports from
-    /// `ORM_PACKAGES` under a name `orm_kind` knows, or a model class of the file this proves. A
-    /// class of another library may share the name, and only `MetaModel` names a class.
+    /// `ORM_PACKAGES` under a name `orm_kind` knows or as `BaseModel`, or a model class of the file
+    /// this proves. A class of another library may share the name, and only `MetaModel` names a
+    /// class.
     fn orm_base(&self, class: &ast::StmtClassDef) -> bool {
         class.bases().iter().any(|base| {
             let imported = module_state::imported_path(base, &self.orm_names);
             tail_name(base).is_some_and(|b| self.proven_models.contains(b))
+                || self.is_base_model(base)
                 || imported.is_some_and(|path| path.rsplit('.').next().and_then(orm_kind).is_some())
         })
     }
@@ -4265,7 +4291,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
     /// Records the class `name` among the model classes of the file when its header gives it a
     /// `kind`, by `start` too when it is a class of the parsed file, and among the proven ones when
     /// `proven`.
-    fn record_kind(&mut self, start: Option<TextSize>, name: &str, kind: Option<ModelKind>, proven: bool) {
+    fn record_kind(&mut self, start: Option<TextSize>, name: &str, kind: Option<BaseKind>, proven: bool) {
         let Some(kind) = kind else {
             return;
         };
@@ -4280,12 +4306,40 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
 
     /// The kind of the ORM base class of `class`, or of a model class of the file a base names.
     /// Odoo builds a model's class on the class that defines it, so the kind is what Python
-    /// inherits through the bases.
-    fn model_kind(&self, class: &ast::StmtClassDef) -> Option<ModelKind> {
-        class.bases().iter().find_map(|base| {
+    /// inherits through the bases: that of the first one, but a `root` kind only when none gives
+    /// another.
+    fn model_kind(&self, class: &ast::StmtClassDef) -> Option<BaseKind> {
+        let kinds = class.bases().iter().filter_map(|base| {
             let name = tail_name(base)?;
-            orm_kind(name).or_else(|| self.file_kind(class, base, name))
-        })
+            self.base_kind(base).or_else(|| self.file_kind(class, base, name))
+        });
+        kinds.min_by_key(|k| k.root)
+    }
+
+    /// The kind of the ORM model base class `base` names, if it names one.
+    fn base_kind(&self, base: &Expr) -> Option<BaseKind> {
+        let abstract_root = self.series.is_none_or(|s| s >= ABSTRACT_BASE_MODEL);
+        if self.is_base_model(base) {
+            let kind = if abstract_root {
+                ModelKind::Abstract
+            } else {
+                ModelKind::Model
+            };
+            return Some(BaseKind { kind, root: true });
+        }
+        let kind = orm_kind(tail_name(base)?)?;
+        let root = abstract_root && kind == ModelKind::Abstract;
+        Some(BaseKind { kind, root })
+    }
+
+    /// Whether `base` is the ORM's `BaseModel`, under any name the file imports it by: from
+    /// `models`, from `osv.orm` up to 12.0, or from `orm.models` from saas~18.1. Its last name
+    /// alone proves nothing, as pydantic and some addons have a `BaseModel` of their own.
+    fn is_base_model(&self, base: &Expr) -> bool {
+        let path = module_state::imported_path(base, &self.orm_names);
+        path.as_deref()
+            .and_then(|p| p.split_once('.'))
+            .is_some_and(|(_, p)| matches!(p, "models.BaseModel" | "osv.orm.BaseModel" | "orm.models.BaseModel"))
     }
 
     /// The kind of the model class of the file that `base`, whose last name is `name`, names at
@@ -4293,7 +4347,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
     /// value an assignment or an import does not give, and the last model class named `name` above
     /// it stands for a class in a block or nested in the bound one. A class below the module body,
     /// or of a file that does not parse, whose bindings are not read, takes that class too.
-    fn file_kind(&self, class: &ast::StmtClassDef, base: &Expr, name: &str) -> Option<ModelKind> {
+    fn file_kind(&self, class: &ast::StmtClassDef, base: &Expr, name: &str) -> Option<BaseKind> {
         let by_name = || self.kinds.get(name).copied();
         if !self.at_top(class) {
             return by_name();
@@ -4319,10 +4373,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
 
     /// The `plain_bases` of `class`, and the `plain_sources` beside them.
     fn plain_bases(&self, class: &ast::StmtClassDef) -> (Vec<String>, Vec<BaseSource>) {
-        let plain = class
-            .bases()
-            .iter()
-            .filter(|b| tail_name(b).and_then(orm_kind).is_none());
+        let plain = class.bases().iter().filter(|b| self.base_kind(b).is_none());
         plain
             .map(|b| {
                 let name = b.as_name_expr().map_or("", |n| n.id.as_str()).to_owned();
@@ -4403,6 +4454,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             .attr("_register")
             .is_some_and(|r| matches!(r.value, OptionValue::Other));
         naming.registers = fact.registered() && may_reach_orm;
+        fact.table_hidden = naming.hidden.table;
         if naming.registers {
             self.facts.built_model_starts.extend(naming.built_start.take());
         }
@@ -8516,6 +8568,183 @@ class U(HttpCase):
             let class = &facts.classes[0];
             assert_eq!(class.kind, kind, "{base}");
             assert!(class.plain_bases.is_empty(), "{base}");
+        }
+    }
+
+    #[test]
+    fn reads_an_imported_base_model_by_its_series() {
+        let read = |import: &str, base: &str, series: Option<&str>| {
+            let src = format!("{import}\nclass X({base}):\n    _name = 'x'\n");
+            let facts = analyze(&src, series.and_then(Series::parse));
+            let class = facts.classes.into_iter().next().unwrap();
+            (class.kind, class.on_model_base, class.plain_bases.len())
+        };
+        for (import, base) in [
+            ("from odoo import models", "models.BaseModel"),
+            ("from openerp import models", "models.BaseModel"),
+            ("from odoo.models import BaseModel", "BaseModel"),
+            ("from odoo.models import BaseModel as Root", "Root"),
+            ("from odoo.orm import models", "models.BaseModel"),
+            ("import odoo.orm.models", "odoo.orm.models.BaseModel"),
+            ("from openerp.osv import orm", "orm.BaseModel"),
+            ("from openerp.osv.orm import BaseModel", "BaseModel"),
+        ] {
+            for (series, kind) in [
+                (Some("9.0"), ModelKind::Model),
+                (Some("9.saas~9"), ModelKind::Model),
+                (Some("9.saas~10"), ModelKind::Abstract),
+                (Some("10.0"), ModelKind::Abstract),
+                (Some("20.0"), ModelKind::Abstract),
+                (None, ModelKind::Abstract),
+            ] {
+                assert_eq!(
+                    read(import, base, series),
+                    (kind, true, 0),
+                    "{import}: {base} {series:?}"
+                );
+            }
+        }
+        for (import, base) in [
+            ("from pydantic import BaseModel", "BaseModel"),
+            ("from odoo.addons.kit.models.common import BaseModel", "BaseModel"),
+            ("from odoo.addons.kit import models", "models.BaseModel"),
+            ("from .common import BaseModel", "BaseModel"),
+            ("class BaseModel:\n    pass", "BaseModel"),
+            ("", "BaseModel"),
+            ("", "models.BaseModel"),
+        ] {
+            for series in [Some("9.0"), Some("18.0"), None] {
+                assert_eq!(
+                    read(import, base, series),
+                    (ModelKind::Model, false, 1),
+                    "{import}: {base} {series:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn base_model_gives_the_kind_only_when_no_other_base_does() {
+        let helpers = |root: &str| {
+            format!(
+                "class Help({root}):\n    _register = False\n\nclass Deep(Help):\n    _register = False\n\n\
+                 class Deeper(Deep):\n    _register = False\n\n"
+            )
+        };
+        let direct = format!("from odoo import models\n{}", helpers("models.BaseModel"));
+        let checked = format!(
+            "from odoo import models\nif TYPE_CHECKING:\n    from odoo.models import BaseModel\nelse:\n    \
+             BaseModel = object\n\n{}",
+            helpers("BaseModel")
+        );
+        for head in [direct, checked] {
+            for (series, alone) in [
+                (Some("9.0"), ModelKind::Model),
+                (Some("18.0"), ModelKind::Abstract),
+                (None, ModelKind::Abstract),
+            ] {
+                let kind = |bases: &str| {
+                    let src = format!("{head}class X({bases}):\n    _name = 'x'\n\nclass Y(X):\n    _name = 'y'\n");
+                    let read = |src: &str| {
+                        let facts = analyze(src, series.and_then(Series::parse));
+                        let of = |model: &str| facts.classes.iter().find(|c| c.model == model).unwrap().kind;
+                        assert_eq!(of("x"), of("y"), "{bases} {series:?}");
+                        of("x")
+                    };
+                    let kind = read(&src);
+                    assert_eq!(read(&format!("{src}\nprint 'x'\n")), kind, "{bases} {series:?}");
+                    kind
+                };
+                for helper in ["Help", "Deep", "Deeper"] {
+                    assert_eq!(kind(helper), alone, "{helper} {series:?}");
+                    assert_eq!(kind(&format!("Layout, {helper}")), alone, "{helper} {series:?}");
+                    for (base, own) in [
+                        ("models.Model", ModelKind::Model),
+                        ("models.TransientModel", ModelKind::Transient),
+                        ("models.AbstractModel", ModelKind::Abstract),
+                    ] {
+                        assert_eq!(kind(&format!("{helper}, {base}")), own, "{helper}, {base} {series:?}");
+                        assert_eq!(kind(&format!("{base}, {helper}")), own, "{base}, {helper} {series:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_abstract_helper_gives_the_kind_first_only_before_9_saas_10() {
+        let kind = |series: Option<&str>| {
+            let src = "class Help(models.AbstractModel):\n    _register = False\n\n\
+                       class X(Help, models.Model):\n    _name = 'x'\n";
+            let facts = analyze(src, series.and_then(Series::parse));
+            facts.classes.last().unwrap().kind
+        };
+        assert_eq!(kind(Some("9.0")), ModelKind::Abstract);
+        assert_eq!(kind(Some("9.saas~9")), ModelKind::Abstract);
+        for series in [Some("9.saas~10"), Some("18.0"), None] {
+            assert_eq!(kind(series), ModelKind::Model, "{series:?}");
+        }
+    }
+
+    #[test]
+    fn names_a_nameless_class_on_base_model() {
+        let models = |import: &str| {
+            let src = format!("{import}\nclass X(BaseModel):\n    _description = 'X'\n");
+            let facts = analyze(&src, Series::parse("20.0"));
+            facts.classes.into_iter().map(|c| c.model).collect::<Vec<_>>()
+        };
+        assert_eq!(models("from odoo.models import BaseModel"), ["x"]);
+        assert!(models("from pydantic import BaseModel").is_empty());
+    }
+
+    #[test]
+    fn a_table_bound_where_the_scan_does_not_read_it_is_hidden() {
+        let read = |body: &str| {
+            let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+            let source = format!("{ORM_IMPORTS}class X(models.Model):\n    _name = 'x'\n{body}");
+            let parsed = analyze(&source, Series::parse("10.0")).classes.remove(0);
+            let unread = analyze(&format!("{source}\nprint 'x'\n"), Series::parse("10.0"))
+                .classes
+                .remove(0);
+            assert!(unread.unread);
+            assert_eq!(
+                (&unread.table, unread.table_hidden),
+                (&parsed.table, parsed.table_hidden),
+                "{body}"
+            );
+            let table = match parsed.table {
+                Some(OptionValue::Str(table)) => Some(table),
+                table => {
+                    assert_eq!(table, None);
+                    None
+                }
+            };
+            (table, parsed.table_hidden)
+        };
+        let set = |table: &str| Some(table.to_owned());
+        for hidden in [
+            "if NEW:\n    _table = 'b'",
+            "if NEW:\n    pass\nelse:\n    _table = 'b'",
+            "try:\n    _table = 'b'\nexcept NameError:\n    pass",
+            "for _table in TABLES:\n    pass",
+            "while NEW:\n    _table = 'b'",
+            "with OPEN as _table:\n    pass",
+            "_table, _order = 'b', 'id'",
+            "_table += '_b'",
+            "del _table",
+        ] {
+            assert_eq!(read(hidden), (None, true), "{hidden}");
+            assert_eq!(read(&format!("_table = 'a'\n{hidden}")), (set("a"), true), "{hidden}");
+            assert_eq!(read(&format!("{hidden}\n_table = 'c'")), (set("c"), false), "{hidden}");
+        }
+        for shown in [
+            "",
+            "if NEW:\n    table = 'b'",
+            "_table: str",
+            "X._table = 'b'",
+            "def f(self):\n    _table = 'b'",
+        ] {
+            assert_eq!(read(shown), (None, false), "{shown}");
         }
     }
 

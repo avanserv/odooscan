@@ -122,4 +122,9 @@
         <field name="computed_agent_id" ref="base.main_company"/>
         <field name="computed_grade">zz</field>
     </record>
+
+    <record id="table_bound_unread" model="rv.thing">
+        <field name="other_ids" eval="[(4, ref('branched_1')), (4, ref('tried_1')), (4, ref('unpacked_1'))]"/>
+        <field name="branched_id" ref="other_1"/>
+    </record>
 </odoo>

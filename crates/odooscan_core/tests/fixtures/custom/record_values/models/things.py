@@ -1,4 +1,4 @@
-from odoo import _, fields, models
+from odoo import _, fields, models, release, tools
 from odoo.addons.base.models.image_mixin import ImageMixin
 
 KW = {"readonly": True}
@@ -177,3 +177,67 @@ class RvChained(RvStamped):
     _name = "rv.chained"
     _inherit = ["rv.stamped"]
     _description = "Python base that _inherit reads too"
+
+
+# BaseModel is AbstractModel from 9.saas~10, so Odoo asks no access rule of it. PostgreSQL writes a
+# record of so plain a view to its table.
+class RvReport(models.BaseModel):
+    _name = "rv.report"
+    _description = "Report"
+    _auto = False
+
+    id = fields.Id()
+    name = fields.Char()
+
+    def init(self):
+        tools.drop_view_if_exists(self.env.cr, "rv_report")
+        self.env.cr.execute("CREATE VIEW rv_report AS (SELECT id, name FROM rv_other)")
+
+
+class RvBranched(models.Model):
+    _name = "rv.branched"
+    _description = "Table set under an if"
+
+    if release.version_info >= (18, 0):
+        _table = "rv_other"
+
+    name = fields.Char()
+
+
+class RvTried(models.Model):
+    _name = "rv.tried"
+    _description = "Table set under a try"
+
+    try:
+        _table = tools.config["rv_table"]
+    except KeyError:
+        _table = "rv_other"
+
+    name = fields.Char()
+
+
+class RvUnpacked(models.Model):
+    _name = "rv.unpacked"
+    _description = "Table unpacked"
+    _table, _order = "rv_other", "name"
+
+    name = fields.Char()
+
+
+class RvSettled(models.Model):
+    _name = "rv.settled"
+    _description = "Table set plainly after an if"
+
+    if release.version_info >= (18, 0):
+        _table = "rv_other"
+    _table = "rv_settled"
+
+    name = fields.Char()
+
+
+class RvThingByTable(models.Model):
+    _inherit = "rv.thing"
+
+    report_id = fields.Many2one("rv.report")
+    branched_id = fields.Many2one("rv.branched")
+    settled_id = fields.Many2one("rv.settled")

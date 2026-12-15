@@ -8243,7 +8243,7 @@ impl<'m> Ctx<'_, 'm> {
 
     fn parent_table(&self, parent: &str) -> String {
         self.index
-            .table(parent, self.scope)
+            .read_table(parent, self.scope)
             .unwrap_or_else(|| parent.replace('.', "_"))
     }
 
