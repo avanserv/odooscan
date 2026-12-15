@@ -1138,6 +1138,10 @@ pub struct GuardedRef {
 pub struct ArchField {
     pub path: Vec<String>,
     pub pos: Pos,
+    /// Whether the arch around the field lets Odoo take it as editable, which with an editable
+    /// Python field makes Odoo check its string domain. An enclosing field of a subview is not
+    /// read. None when a spec places it, as only the tree tells.
+    pub edits: Option<bool>,
 }
 
 /// Fields a literal domain or `group_by` in an arch names, on the model of the arch position `path`

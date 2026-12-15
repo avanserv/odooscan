@@ -3194,10 +3194,11 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     fn python(&self, out: &mut Out<'m>) {
+        let edited = OnceCell::new();
         for file in &self.module.python {
             let path = file.path.as_path();
             for class in file.facts.classes.iter().filter(|c| !c.unread) {
-                self.class(out, path, &file.rel, class);
+                self.class(out, path, &file.rel, class, &edited);
             }
             if !UPGRADE_DIRS.contains(&file.rel.split('/').next().unwrap_or_default()) {
                 self.sql_columns(out, path, &file.facts.sql_columns);
@@ -3695,12 +3696,12 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    fn class(&self, out: &mut Out<'m>, path: &'m Path, rel: &str, class: &ClassFact) {
+    fn class(&self, out: &mut Out<'m>, path: &'m Path, rel: &str, class: &'m ClassFact, edited: &Edited<'m>) {
         for parent in &class.inherit {
             self.model_ref(out, path, parent, Some(class));
         }
         for field in &class.fields {
-            self.field(out, path, class, field);
+            self.field(out, path, class, field, edited);
         }
         let paths = class
             .paths
@@ -3973,7 +3974,7 @@ impl<'m> Ctx<'_, 'm> {
         self.index.in_one_file(me, first, then) && first.pos < then.pos
     }
 
-    fn field(&self, out: &mut Out<'m>, path: &'m Path, class: &ClassFact, field: &FieldFact) {
+    fn field(&self, out: &mut Out<'m>, path: &'m Path, class: &'m ClassFact, field: &FieldFact, edited: &Edited<'m>) {
         let index = self.index;
         if let Some(comodel) = &field.comodel {
             self.model_ref(out, path, comodel, None);
@@ -3992,8 +3993,9 @@ impl<'m> Ctx<'_, 'm> {
             self.inverse(out, path, comodel, inverse);
         }
         if let Some(comodel) = &field.comodel {
-            // A view validates a string, and leaves a list to the client.
-            let reach = if field.domain_string {
+            // A view validates a string where it lets a user edit the field, and leaves a list to
+            // the client.
+            let reach = if field.domain_string && self.edited_here(class, field, edited) {
                 self.checked_reach(VIEW_DOMAIN_VALIDATED)
             } else {
                 self.installed()
@@ -4014,6 +4016,44 @@ impl<'m> Ctx<'_, 'm> {
                 ),
             );
         }
+    }
+
+    /// Whether a view of the module lets a user edit `field`, so that Odoo checks its string domain
+    /// as the view loads, on what has loaded by then. Before `VIEW_DOMAIN_VALIDATED` no view checks
+    /// it, so the views stay unread.
+    fn edited_here(&self, class: &'m ClassFact, field: &FieldFact, edited: &Edited<'m>) -> bool {
+        if field.domain.is_empty() || self.series.is_some_and(|s| s < VIEW_DOMAIN_VALIDATED) {
+            return false;
+        }
+        let edited = edited.get_or_init(|| self.edited_fields());
+        edited.contains(&(class.model.as_str(), field.name.clone()))
+            && self.merged(&class.model, &field.name).is_some_and(|f| may_edit(&f))
+    }
+
+    /// The fields, by model, that a view of the module's data lets a user edit outside a subview,
+    /// where Odoo checks their string domain as the module loads (18.0
+    /// `odoo/addons/base/models/ir_ui_view.py:1586-1600`, 20.0 `:1979-1987`). A field a spec
+    /// places counts in a form only, as a list may not be editable. A subview counts as unchecked,
+    /// as does a demo file, which a database without demo data never loads.
+    fn edited_fields(&self) -> FxHashSet<(&'m str, String)> {
+        let mut edited = FxHashSet::default();
+        let files = self.module.data.iter().filter(|f| f.rank.is_some() && !f.demo);
+        for view in files.flat_map(|f| &f.facts.views) {
+            let Some(kind) = validated_kind(self.index, self.mi, self.module, view) else {
+                continue;
+            };
+            let Some(model) = self.arch_view_model(view, |m| self.data_gap(&m.value)) else {
+                continue;
+            };
+            // A step past the field's own name opens a subview, unknown steps included: unchecked.
+            let shown =
+                |f: &&crate::facts::ArchField| subview_steps(&f.path).count() == 1 && f.edits.unwrap_or(kind == "form");
+            for field in view.fields.iter().filter(shown) {
+                let joined = self.arch_path(model, &field.path, view.inherit.is_some());
+                edited.extend(joined.map(|j| (model, j)));
+            }
+        }
+        edited
     }
 
     /// Odoo replaces the compute and inverse of a related field with its own, and a dependency
@@ -5331,15 +5371,21 @@ impl<'m> Ctx<'_, 'm> {
         if unvalidated_view(self.index, self.mi, self.module, view) {
             return None;
         }
-        match (&view.model, &view.inherit) {
-            (Some(m), _) if self.data_model_ref(out, path, m) => None,
-            (Some(m), _) => Some(m.value.as_str()),
-            (None, Some(parent)) => {
-                let (owner, listed, model) = self.index.view_model_owner(full_id(&self.module.name, parent))?;
-                (!self.view_model_gap(owner, listed, model)).then_some(model)
-            }
-            (None, None) => None,
+        self.arch_view_model(view, |m| self.data_model_ref(out, path, m))
+    }
+
+    /// The model of `checked_view_model`, without its `unvalidated_view` guard and with `gap`,
+    /// which tells whether the view's own model fails, in place of its OD201 report.
+    fn arch_view_model<'v>(&self, view: &'v ViewFact, gap: impl FnOnce(&Spanned<String>) -> bool) -> Option<&'v str>
+    where
+        'm: 'v,
+    {
+        if let Some(m) = &view.model {
+            return (!gap(m)).then_some(m.value.as_str());
         }
+        let parent = view.inherit.as_deref()?;
+        let (owner, listed, model) = self.index.view_model_owner(full_id(&self.module.name, parent))?;
+        (!self.view_model_gap(owner, listed, model)).then_some(model)
     }
 
     fn view(&self, out: &mut Out<'m>, path: &'m Path, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) {
@@ -6570,6 +6616,9 @@ enum Joined {
     Unknown,
 }
 
+/// `Ctx::edited_fields`, read once a field needs it.
+type Edited<'m> = OnceCell<FxHashSet<(&'m str, String)>>;
+
 /// What the registry makes of an attribute of a field, as far as literals tell.
 #[derive(Clone, Copy, PartialEq)]
 enum Merged<'m> {
@@ -6968,6 +7017,22 @@ fn set_null_values<'m>(own: &'m FieldFact, added: &'m [String], known: &FxHashSe
     let explicit = ondelete.iter().filter(|(_, p)| p.as_deref() == Some("set null"));
     values.extend(explicit.map(|(k, _)| k.as_str()));
     Some(values)
+}
+
+/// Whether a user may edit `field` where a view shows it: its `readonly` is false, or unset on a
+/// field neither related nor computed without an `inverse`, which Odoo makes read-only (18.0
+/// `odoo/fields.py:438-453`, 20.0 `odoo/orm/fields.py:478-493`). An unknown one counts as
+/// read-only.
+fn may_edit(field: &Field) -> bool {
+    match field.get("readonly") {
+        Merged::Unset => {
+            let related = truth(field.get("related")) != Some(false);
+            let computed = truth(field.get("compute")) != Some(false);
+            let inverse = truth(field.get("inverse")) == Some(true);
+            !related && (!computed || inverse)
+        }
+        readonly => truth(readonly) == Some(false),
+    }
 }
 
 /// Whether Odoo raises on a record that `method` leaves without a value of the field: it does for
@@ -11605,6 +11670,120 @@ class Menu(models.Model):
         assert_eq!(findings(true, false, false), []);
         assert_eq!(findings(false, true, false), []);
         assert_eq!(findings(false, false, true), [("OD201", 3)]);
+    }
+
+    /// The lines of the OD210 findings of `main`, whose model `t.a` holds `fields`, each a Many2one
+    /// with a string domain naming `late_stamp` for `DOMAIN`, which `late` adds as it installs and
+    /// loads after `main`. Each file is a data file of `main`, by its path and its records: one
+    /// under `demo/` loads as demo data, and one under `unloaded/` does not load.
+    fn edited_domain_lines(series: &str, fields: &[&str], files: &[(&str, &str)]) -> Vec<u32> {
+        let python = |source: String| crate::project::SourceFile {
+            path: std::path::PathBuf::new(),
+            rel: "models/main.py".to_owned(),
+            rank: None,
+            demo: false,
+            facts: analyze(&source, Series::parse(series)),
+            suppressions: Default::default(),
+            mentions: Default::default(),
+        };
+        let mut modules = vec![
+            crate::project::module("base", "{}"),
+            crate::project::module("main", "{'depends': ['base']}"),
+            crate::project::module("late", "{'depends': ['main'], 'auto_install': True}"),
+        ];
+        let domain = r#"'t.a', domain="[('late_stamp', '=', 1)]""#;
+        let lines: String = fields
+            .iter()
+            .map(|f| format!("    {}\n", f.replace("DOMAIN", domain)))
+            .collect();
+        let main = format!("class A(models.Model):\n    _name = 't.a'\n{lines}");
+        modules[1].python.push(python(main));
+        for (rel, source) in files {
+            modules[1].data.push(crate::project::SourceFile {
+                path: std::path::PathBuf::new(),
+                rel: (*rel).to_owned(),
+                rank: (!rel.starts_with("unloaded/")).then_some(0),
+                demo: rel.starts_with("demo/"),
+                facts: crate::xml::analyze(&format!("<odoo>{source}</odoo>"), Series::parse(series)),
+                suppressions: Default::default(),
+                mentions: Default::default(),
+            });
+        }
+        let late = "class A(models.Model):\n    _inherit = 't.a'\n    late_stamp = fields.Char()\n";
+        modules[2].python.push(python(late.to_owned()));
+        let index = Index::build(&modules, Series::parse(series));
+        let diags = check_module(&index, 1, Series::parse(series));
+        let found = diags.iter().filter(|(_, d)| d.code == "OD210");
+        found.map(|(_, d)| d.pos.line).collect()
+    }
+
+    /// A view record `id` of `t.a`, with `inherit` when it extends another of `main`.
+    fn t_view(id: &str, inherit: Option<&str>, arch: &str) -> String {
+        let parent = inherit.map(|p| format!(r#"<field name="inherit_id" ref="{p}"/>"#));
+        let parent = parent.unwrap_or_default();
+        format!(
+            r#"<record id="{id}" model="ir.ui.view"><field name="model">t.a</field>{parent}<field name="arch" type="xml">{arch}</field></record>"#
+        )
+    }
+
+    #[test]
+    fn a_string_domain_loads_with_the_module_where_a_view_edits_the_field() {
+        let fields = [
+            "plain_id = fields.Many2one(DOMAIN)",
+            "locked_id = fields.Many2one(DOMAIN, readonly=True)",
+            "related_id = fields.Many2one(DOMAIN, related='plain_id')",
+            "unlocked_id = fields.Many2one(DOMAIN, related='plain_id', readonly=False)",
+            "computed_id = fields.Many2one(DOMAIN, compute='_c')",
+            "inverse_id = fields.Many2one(DOMAIN, compute='_c', inverse='_i')",
+            "unknown_id = fields.Many2one(DOMAIN, readonly=LOCKED)",
+        ];
+        let names = [
+            "plain_id",
+            "locked_id",
+            "related_id",
+            "unlocked_id",
+            "computed_id",
+            "inverse_id",
+            "unknown_id",
+        ];
+        let all: String = names.iter().map(|n| format!(r#"<field name="{n}"/>"#)).collect();
+        let form = t_view("form", None, &format!("<form>{all}</form>"));
+        let views = [("views.xml", form.as_str())];
+        assert_eq!(edited_domain_lines("18.0", &fields, &views), [3, 6, 8]);
+        assert_eq!(edited_domain_lines("saas~13.1", &fields, &views), [3, 6, 8]);
+        assert!(edited_domain_lines("13.0", &fields, &views).is_empty());
+    }
+
+    #[test]
+    fn a_string_domain_waits_for_the_install_where_no_view_of_the_data_edits_the_field() {
+        let fields = ["plain_id = fields.Many2one(DOMAIN)", "peer = fields.Char()"];
+        let found = |rel: &str, records: &str| edited_domain_lines("18.0", &fields, &[(rel, records)]);
+        let shown = |arch: &str| t_view("v", None, arch);
+        let form = shown(r#"<form><field name="plain_id"/></form>"#);
+        assert_eq!(found("views.xml", &form), [3]);
+        assert!(found("demo/views.xml", &form).is_empty());
+        let typed = |kind: &str| form.replace("</record>", &format!(r#"<field name="type">{kind}</field></record>"#));
+        assert!(found("unloaded/views.xml", &typed("form")).is_empty());
+        assert!(found("views.xml", &typed("qweb")).is_empty());
+        let editable = shown(r#"<list editable="bottom"><field name="plain_id"/></list>"#);
+        assert_eq!(found("views.xml", &editable), [3]);
+        for arch in [
+            r#"<list><field name="plain_id"/></list>"#,
+            r#"<kanban><field name="plain_id"/></kanban>"#,
+            r#"<form><field name="plain_id" readonly="1"/></form>"#,
+            r#"<form><field name="peer"><list editable="bottom"><field name="plain_id"/></list></field></form>"#,
+        ] {
+            assert!(found("views.xml", &shown(arch)).is_empty(), "{arch}");
+        }
+        // A spec places the field in a form, but a list it extends may not be editable.
+        let after = r#"<field name="peer" position="after"><field name="plain_id"/></field>"#;
+        let in_form = t_view("form", None, r#"<form><field name="peer"/></form>"#);
+        assert_eq!(
+            found("views.xml", &(in_form + &t_view("ext", Some("form"), after))),
+            [3]
+        );
+        let in_list = t_view("list", None, r#"<list editable="top"><field name="peer"/></list>"#);
+        assert!(found("views.xml", &(in_list + &t_view("ext", Some("list"), after))).is_empty());
     }
 
     #[test]
