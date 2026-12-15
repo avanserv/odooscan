@@ -6,10 +6,10 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{
-    ActionFact, Annotation, ArchElement, ArchEmptied, ArchSubview, ArchValued, BaseSource, ClassFact, ComponentItem,
-    DataFacts, DeleteFact, FieldFact, FlowSummary, Heritage, JsClass, JsFacts, JsName, ModelKind, OptionValue,
-    OwlTemplate, Pos, PropItem, PyFacts, Receiver, RecordWrite, ReportFact, RouteKey, Rows, RuleFact, ServerFact,
-    Signature, Static, StaticWrite, UNREAD_TYPE, ViewFact, WrittenValue, mangled, private_name,
+    ActionFact, Annotation, ArchElement, ArchEmptied, ArchGivenName, ArchSubview, ArchValued, BaseSource, ClassFact,
+    ComponentItem, DataFacts, DeleteFact, FieldFact, FlowSummary, Heritage, JsClass, JsFacts, JsName, ModelKind,
+    OptionValue, OwlTemplate, Pos, PropItem, PyFacts, Receiver, RecordWrite, ReportFact, RouteKey, Rows, RuleFact,
+    ServerFact, Signature, Static, StaticWrite, UNREAD_TYPE, ViewFact, WrittenValue, mangled, private_name,
 };
 use crate::js::{self, OWL_MODULE};
 use crate::manifest::{AutoInstall, DEPENDS_BASE};
@@ -828,6 +828,25 @@ pub struct ViewTree<'m> {
     pub valued: Vec<ArchValued>,
     /// What the specs of the tree may leave empty, in scope or not.
     pub emptied: Vec<ArchEmptied>,
+    /// The names a spec of the tree may give an element it does not show, as the fold of the same name
+    /// collects them.
+    pub unsure_names: Vec<(String, String)>,
+}
+
+impl ViewTree<'_> {
+    /// Whether a spec locating by `name` may find an element the tree does not show.
+    pub fn unsure(&self, name: &ArchElement) -> bool {
+        is_unsure(&self.unsure_names, name)
+    }
+
+    /// Whether a spec of the tree may empty `attr` on one of `matches`, by a name one holds, or as
+    /// a spec locating by no name or by an unsure one may reach any element.
+    pub fn may_empty(&self, attr: &str, matches: &[&ArchValued]) -> bool {
+        let reaches = |target: &ArchElement| self.unsure(target) || matches.iter().any(|v| v.elements.contains(target));
+        self.emptied
+            .iter()
+            .any(|e| e.attr == attr && e.target.as_ref().is_none_or(reaches))
+    }
 }
 
 /// A subview or a spec on one, with its view's module and where the view's record loads in it.
@@ -847,6 +866,54 @@ pub fn located(e: &ArchElement, module: &str) -> ArchElement {
         tag: e.tag.clone(),
         attr: e.attr.clone(),
         value,
+    }
+}
+
+/// The names, as attribute and value, that a spec of `given` may give an element the tree does not
+/// show. `locate_node` finds the first element matching a spec (18.0 and 20.0
+/// `odoo/tools/template_inheritance.py:71-106`), so a spec locating by no name, a tagless last step
+/// included, may name such an element, and so may a spec locating by one of these names. The tag
+/// is left out, as a tagless step may give the name to an element of any tag.
+fn unsure_names(given: &[ArchGivenName]) -> Vec<(String, String)> {
+    let mut unsure: Vec<(String, String)> = vec![];
+    loop {
+        let before = unsure.len();
+        for g in given {
+            if !is_unsure(&unsure, &g.name) && g.target.as_ref().is_none_or(|t| is_unsure(&unsure, t)) {
+                unsure.push((g.name.attr.clone(), g.name.value.clone()));
+            }
+        }
+        if unsure.len() == before {
+            return unsure;
+        }
+    }
+}
+
+fn is_unsure(unsure: &[(String, String)], name: &ArchElement) -> bool {
+    unsure
+        .iter()
+        .any(|(attr, value)| *attr == name.attr && *value == name.value)
+}
+
+/// Gives `valued` each name a spec of `given` surely locating it sets on it, through the names
+/// they give it as well, since `apply_inheritance_specs` locates each spec in the arch the
+/// earlier ones left and sets its attributes in place (18.0 and 20.0
+/// `odoo/tools/template_inheritance.py:109` on, `locate_node` at 18.0 `:156`, 20.0 `:157`; 18.0
+/// `:225-299`, 20.0 `:235-311`). The order of the extensions is out of reach, so every such name
+/// counts and the old names stay. A spec locating by a name of `unsure` gives none, as the
+/// element it finds may be another one.
+fn give_names(valued: &mut ArchValued, given: &[ArchGivenName], unsure: &[(String, String)]) {
+    loop {
+        let before = valued.elements.len();
+        for g in given {
+            let sure = g.target.as_ref().filter(|t| !is_unsure(unsure, t));
+            if sure.is_some_and(|t| valued.elements.contains(t)) && !valued.elements.contains(&g.name) {
+                valued.elements.push(g.name.clone());
+            }
+        }
+        if valued.elements.len() == before {
+            return;
+        }
     }
 }
 
@@ -5206,6 +5273,7 @@ impl<'m> Inheritance<'m> {
         let mut tree = ViewTree::default();
         let applied = self.walk(&root, |parent, id| self.extends(parent, id, modules));
         let applied: FxHashSet<*const ViewNode> = applied.into_iter().map(std::ptr::from_ref).collect();
+        let mut given = vec![];
         for node in self.under(&root) {
             let module = modules[node.module].name.as_str();
             let elements = node.fact.elements.iter().map(|e| located(e, module));
@@ -5225,6 +5293,10 @@ impl<'m> Inheritance<'m> {
                 attr: e.attr,
                 target: e.target.as_ref().map(|t| located(t, module)),
             }));
+            given.extend(node.fact.given_names.iter().map(|g| ArchGivenName {
+                target: g.target.as_ref().map(|t| located(t, module)),
+                name: located(&g.name, module),
+            }));
             if !sees(node.module) {
                 for e in elements {
                     tree.hidden.entry(e).or_insert(module);
@@ -5237,6 +5309,10 @@ impl<'m> Inheritance<'m> {
                 tree.overwrites.extend(overwrites.map(at));
                 tree.replaced.extend(node.fact.replaced.iter().map(at));
             }
+        }
+        tree.unsure_names = unsure_names(&given);
+        for valued in &mut tree.valued {
+            give_names(valued, &given, &tree.unsure_names);
         }
         tree.root = root;
         tree
@@ -7863,6 +7939,67 @@ mod tests {
             r#"{spec}<record id="view_root" model="ir.ui.view"><field name="arch_base" type="xml"><form/></field></record>"#
         );
         assert_eq!(paths(&unread_root, ("field", "qty"), true, 0), None);
+    }
+
+    #[test]
+    fn an_element_takes_every_name_a_spec_of_the_tree_gives_it() {
+        let manifest = "{'version': '18.0.1.0', 'depends': []}";
+        let root = r#"<record id="view_root" model="ir.ui.view">
+            <field name="model">res.partner</field>
+            <field name="arch" type="xml"><form><div name="a" invisible="x"/><field name="f"/></form></field>
+        </record>"#;
+        // The names of each valued element in the tree of the root and an extension of `specs`,
+        // then after `|` the tree's unsure names.
+        let names = |specs: &str| {
+            let records = format!(
+                r#"<record id="view_ext" model="ir.ui.view">
+                    <field name="inherit_id" ref="view_root"/>
+                    <field name="arch" type="xml"><data>{specs}</data></field>
+                </record>"#
+            );
+            let mut modules = [module("m", manifest)];
+            let facts = xml::analyze(&format!("<odoo>{root}{records}</odoo>"), Series::parse("18.0"));
+            modules[0].data.push(data_file("views/views.xml", facts));
+            let index = Index::build(&modules, None);
+            let tree = index.views.tree("m.view_root".to_owned(), &modules, |_| true);
+            let shown = |e: &crate::facts::ArchElement| format!("{}[{}={}]", e.tag, e.attr, e.value);
+            let entry = |v: &crate::facts::ArchValued| v.elements.iter().map(shown).collect::<Vec<_>>().join(" ");
+            let entries = tree.valued.iter().map(entry).collect::<Vec<_>>().join(", ");
+            let unsure = tree.unsure_names.iter().map(|(attr, value)| format!("{attr}={value}"));
+            format!("{entries} | {}", unsure.collect::<Vec<_>>().join(" "))
+        };
+        let rename = |locator: &str, tag: &str, attr: &str, value: &str| {
+            format!(r#"<{locator} position="attributes"><attribute name="{attr}">{value}</attribute></{tag}>"#)
+        };
+        let to_b = rename(r#"div name="a""#, "div", "id", "b");
+        assert_eq!(names(&to_b), "div[name=a] div[id=b], field[name=f] | ");
+        // The second hop locates by the name the first gives, and comes before it.
+        let to_c = rename(r#"xpath expr="//div[@id='b']""#, "xpath", "name", "c");
+        assert_eq!(
+            names(&format!("{to_c}{to_b}")),
+            "div[name=a] div[id=b] div[name=c], field[name=f] | "
+        );
+        // A spec locating by no name, a tagless step included, may name an element the tree does
+        // not show, and so may a spec that locates by the name it gives, in either order.
+        let every_div = rename(r#"xpath expr="//form/div""#, "xpath", "id", "d");
+        assert_eq!(names(&every_div), "div[name=a], field[name=f] | id=d");
+        let by_class = rename(r#"div class="o_box""#, "div", "id", "d");
+        let to_e = rename(r#"xpath expr="//div[@id='d']""#, "xpath", "name", "e");
+        for specs in [format!("{by_class}{to_e}"), format!("{to_e}{by_class}")] {
+            assert_eq!(names(&specs), "div[name=a], field[name=f] | id=d name=e");
+        }
+        let parent = rename(r#"xpath expr="//field[@name='f']/..""#, "xpath", "id", "d");
+        assert_eq!(names(&parent), "div[name=a], field[name=f] | id=d");
+        // A name an unsure spec gives makes unsure a spec locating by it, though the root holds it.
+        let first_a = rename(r#"xpath expr="//form/div""#, "xpath", "name", "a");
+        for specs in [format!("{first_a}{to_b}"), format!("{to_b}{first_a}")] {
+            assert_eq!(names(&specs), "div[name=a], field[name=f] | name=a id=b");
+        }
+        // A name both a sure and an unsure spec give stays on the element the sure one locates.
+        let to_d = rename(r#"div name="a""#, "div", "id", "d");
+        for specs in [format!("{to_d}{by_class}"), format!("{by_class}{to_d}")] {
+            assert_eq!(names(&specs), "div[name=a] div[id=d], field[name=f] | id=d");
+        }
     }
 
     #[test]

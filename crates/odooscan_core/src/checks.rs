@@ -5158,24 +5158,25 @@ impl<'m> Ctx<'_, 'm> {
 
     /// What an `add` joins, as far as the tree shows. The order of the tree's extensions is out of
     /// reach, so a spec that may empty the modifier on an element the `add` may locate leaves a
-    /// held value unknown, whichever of the element's names it uses.
+    /// held value unknown, whichever of the element's names it uses. A name of `unsure_names` may
+    /// locate an element the tree does not show, so an `add` by one is unknown and a spec by one
+    /// may reach any element.
     fn joined(&self, m: &ArchModifier, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) -> Joined {
         let parent = view.inherit.as_deref().map(|p| full_id(&self.module.name, p));
         let (Some(joins), Some(tree)) = (&m.joins, parent.and_then(|p| self.view_tree(p, trees))) else {
             return Joined::Unknown;
         };
         let joins = located(joins, &self.module.name);
+        if tree.unsure(&joins) {
+            return Joined::Unknown;
+        }
         let matches: Vec<_> = tree.valued.iter().filter(|v| v.elements.contains(&joins)).collect();
         let held: Vec<&str> = matches
             .iter()
             .filter_map(|v| v.attrs.iter().find(|(attr, _)| *attr == m.attr))
             .map(|(_, value)| value.as_str())
             .collect();
-        let reaches = |target: &ArchElement| matches.iter().any(|v| v.elements.contains(target));
-        let emptied = tree
-            .emptied
-            .iter()
-            .any(|e| e.attr == m.attr && e.target.as_ref().is_none_or(reaches));
+        let emptied = tree.may_empty(m.attr, &matches);
         match held.first() {
             _ if matches.is_empty() => Joined::Unknown,
             None => Joined::Alone,

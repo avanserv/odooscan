@@ -7,9 +7,9 @@ use roxmltree::{Attribute, Document, ExpandedName, Node, ParsingOptions};
 use crate::domain;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied,
-    ArchField, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DeleteFact, DomainFact, FieldWrite, Flag,
-    FunctionCall, Lines, Perms, Pos, RawDiag, RecordFact, RecordWrite, ReportFact, RowsClear, RuleFact, RuleGroups,
-    ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    ArchField, ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DeleteFact, DomainFact,
+    FieldWrite, Flag, FunctionCall, Lines, Perms, Pos, RawDiag, RecordFact, RecordWrite, ReportFact, RowsClear,
+    RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
 use crate::fix::{Edit, Fix};
 use crate::index::normal_parts;
@@ -1699,7 +1699,13 @@ fn arch_element(node: Node, pos: Pos, path: &[String], view: &mut ViewFact) {
             .extend(xpath_locators(node.attribute("expr").unwrap_or_default(), pos)),
         // An attribute spec can rename the element it locates; any other attribute it sets is no element.
         "attribute" => {
-            view.elements.extend(renamed(node));
+            if let Some(name) = renamed(node) {
+                view.elements.push(name.clone());
+                view.given_names.push(ArchGivenName {
+                    target: spec_target(node),
+                    name,
+                });
+            }
             view.emptied.extend(emptied_modifier(node));
         }
         _ if locates(node) => view
@@ -3835,6 +3841,29 @@ mod tests {
         assert_eq!(target(&parent), None);
         let form = format!(r#"<form position="attributes">{clear}</form>"#);
         assert_eq!(target(&form), None);
+    }
+
+    #[test]
+    fn a_spec_giving_a_name_records_the_element_it_locates_and_the_name() {
+        let shown = |e: ArchElement| format!("{}[{}={}]", e.tag, e.attr, e.value);
+        let given = |spec: &str| {
+            let given_names = extension(spec).given_names;
+            let read = |g: ArchGivenName| (g.target.map(shown), shown(g.name));
+            given_names.into_iter().map(read).collect::<Vec<_>>()
+        };
+        let rename = r#"<attribute name="id">b</attribute><attribute name="string">c</attribute>"#;
+        let field = format!(r#"<field name="a" position="attributes">{rename}</field>"#);
+        assert_eq!(
+            given(&field),
+            [(Some("field[name=a]".to_owned()), "field[id=b]".to_owned())]
+        );
+        let xpath = format!(r#"<xpath expr="//div[@name='a']" position="attributes">{rename}</xpath>"#);
+        assert_eq!(
+            given(&xpath),
+            [(Some("div[name=a]".to_owned()), "div[id=b]".to_owned())]
+        );
+        let parent = format!(r#"<xpath expr="//field[@name='a']/.." position="attributes">{rename}</xpath>"#);
+        assert_eq!(given(&parent), [(None, "..[id=b]".to_owned())]);
     }
 
     #[test]

@@ -691,4 +691,264 @@
             </field>
         </field>
     </record>
+
+    <!-- A spec may locate an element by a name an earlier one gives it. The add on summary is
+         silent, as the clear through summary_box may run first; the one through notes_box joins
+         true to the name value of notes, where it reads as a field. -->
+    <record id="ticket_renamed" model="ir.ui.view">
+        <field name="name">modifier.ticket.renamed</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="summary" invisible="state"/>
+                <div name="notes" invisible="name"/>
+                <field name="name"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_renamed_ids" model="ir.ui.view">
+        <field name="name">modifier.ticket.renamed.ids</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_renamed"/>
+        <field name="arch" type="xml">
+            <div name="summary" position="attributes">
+                <attribute name="id">summary_box</attribute>
+            </div>
+            <div name="notes" position="attributes">
+                <attribute name="id">notes_box</attribute>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_renamed_cleared" model="ir.ui.view">
+        <field name="name">modifier.ticket.renamed.cleared</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_renamed"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@id='summary_box']" position="attributes">
+                <attribute name="invisible"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="ticket_renamed_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.renamed.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_renamed"/>
+        <field name="arch" type="xml">
+            <div name="summary" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+            <xpath expr="//div[@id='notes_box']" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- A spec locating by no name gives its name to the first element it matches, which may hold
+         no name the tree knows, so an add through box or shelf may find no value and stand alone,
+         even where a spec gives shelf to shelved as well. -->
+    <record id="ticket_boxed" model="ir.ui.view">
+        <field name="name">modifier.ticket.boxed</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div class="o_box"/>
+                <div name="boxed" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_boxed_id" model="ir.ui.view">
+        <field name="name">modifier.ticket.boxed.id</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_boxed"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form/div" position="attributes">
+                <attribute name="id">box</attribute>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="ticket_boxed_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.boxed.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_boxed"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@id='box']" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="ticket_shelved" model="ir.ui.view">
+        <field name="name">modifier.ticket.shelved</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div class="o_shelf"/>
+                <div name="shelved" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_shelved_ids" model="ir.ui.view">
+        <field name="name">modifier.ticket.shelved.ids</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_shelved"/>
+        <field name="arch" type="xml">
+            <div class="o_shelf" position="attributes">
+                <attribute name="id">shelf</attribute>
+            </div>
+            <div name="shelved" position="attributes">
+                <attribute name="id">shelf</attribute>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_shelved_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.shelved.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_shelved"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@id='shelf']" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- A clear through a name a spec locating by no name gives may reach unboxed, so the add on it
+         may stand alone. -->
+    <record id="ticket_unboxed" model="ir.ui.view">
+        <field name="name">modifier.ticket.unboxed</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="unboxed" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_unboxed_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.unboxed.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_unboxed"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form/div" position="attributes">
+                <attribute name="id">unbox</attribute>
+            </xpath>
+            <xpath expr="//div[@id='unbox']" position="attributes">
+                <attribute name="invisible"/>
+            </xpath>
+            <div name="unboxed" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+        </field>
+    </record>
+
+    <!-- Whatever the order of the specs, an add through a name a spec locating by no name also
+         gives may find the first div holding it, here o_stow, and stand alone. -->
+    <record id="ticket_stowed" model="ir.ui.view">
+        <field name="name">modifier.ticket.stowed</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div class="o_stow"/>
+                <div name="stowed" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_stowed_ids" model="ir.ui.view">
+        <field name="name">modifier.ticket.stowed.ids</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_stowed"/>
+        <field name="arch" type="xml">
+            <div name="stowed" position="attributes">
+                <attribute name="id">stow</attribute>
+            </div>
+            <div class="o_stow" position="attributes">
+                <attribute name="id">stow</attribute>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_stowed_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.stowed.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_stowed"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@id='stow']" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The first spec names the o_letter div letter, so the second finds it rather than the div
+         the root names letter, and the add through envelope stands alone. -->
+    <record id="ticket_lettered" model="ir.ui.view">
+        <field name="name">modifier.ticket.lettered</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div class="o_letter"/>
+                <div name="letter" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_lettered_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.lettered.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_lettered"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form/div" position="attributes">
+                <attribute name="name">letter</attribute>
+            </xpath>
+            <div name="letter" position="attributes">
+                <attribute name="id">envelope</attribute>
+            </div>
+            <xpath expr="//div[@id='envelope']" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The same through a tagless last step, which names the div around state wrapped. -->
+    <record id="ticket_wrapped" model="ir.ui.view">
+        <field name="name">modifier.ticket.wrapped</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div>
+                    <field name="state"/>
+                </div>
+                <div name="wrapped" invisible="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_wrapped_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.wrapped.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_wrapped"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='state']/.." position="attributes">
+                <attribute name="name">wrapped</attribute>
+            </xpath>
+            <div name="wrapped" position="attributes">
+                <attribute name="id">wrapper</attribute>
+            </div>
+            <xpath expr="//div[@id='wrapper']" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </xpath>
+        </field>
+    </record>
 </odoo>
