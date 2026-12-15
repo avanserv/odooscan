@@ -423,6 +423,7 @@ custom/data_fields_dep/models/ticket.py:11:45: OD207 'dep_wrong_type' is a Integ
 custom/data_fields_dep/models/ticket.py:16:36: OD203 'x_demo_text': data.ticket has no field 'x_demo_text'
 custom/data_fields_dep/models/ticket.py:23:18: OD221 'x_parent_id.dep_depth' makes 'dep_depth' depend on itself on other records, so Odoo logs a warning; declare 'dep_depth' with recursive=True
 custom/data_fields_dep/models/ticket.py:37:47: OD203 'x_owner_id.kind': data.ticket.line has no field 'kind'
+custom/data_fields_dep/models/ticket.py:65:30: OD210 'x_child_text.name': data.ticket.mid.x_child_text is not a relational field, so the path cannot continue
 custom/data_fields_dep/views/partner_views.xml:8:17: OD304 'x_demo': res.partner has no field 'x_demo'
 custom/data_fields_dep/views/partner_views.xml:29:17: OD304 'x_late_base': res.partner has no field 'x_late_base'
 custom/data_fields_dep/views/partner_views.xml:38:17: OD210 'x_demo_typed.name': res.partner.x_demo_typed is not a relational field, so the path cannot continue

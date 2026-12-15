@@ -224,4 +224,50 @@
         <field name="ttype">char</field>
         <field name="state">base</field>
     </record>
+
+    <!-- Only a run tells the model of the first record of each name, not data.ticket here. -->
+    <record id="field_x_ref_other" model="ir.model.fields">
+        <field name="name">x_ref</field>
+        <field name="model_id" model="ir.model" eval="obj()._get_id('res.partner')"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_x_ref_other" model="ir.model.fields">
+        <field name="state">base</field>
+    </record>
+    <record id="field_x_ref" model="ir.model.fields">
+        <field name="name">x_ref</field>
+        <field name="model_id" ref="model_data_ticket"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">res.partner</field>
+    </record>
+    <record id="field_x_ref_run_other" model="ir.model.fields">
+        <field name="name">x_ref_run</field>
+        <field name="model_id" model="ir.model" eval="obj()._get_id('res.partner')"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_x_ref_run" model="ir.model.fields">
+        <field name="name">x_ref_run</field>
+        <field name="model_id" ref="model_data_ticket"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">res.partner</field>
+    </record>
+
+    <!-- data_fields_dep later gives data.ticket.base a field of each name, of another type. -->
+    <record id="field_x_child_ref" model="ir.model.fields">
+        <field name="name">x_child_ref</field>
+        <field name="model_id" ref="model_data_ticket_mid"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">res.partner</field>
+    </record>
+    <record id="field_x_child_text" model="ir.model.fields">
+        <field name="name">x_child_text</field>
+        <field name="model_id" ref="model_data_ticket_mid"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_x_deep_ref" model="ir.model.fields">
+        <field name="name">x_deep_ref</field>
+        <field name="model_id" ref="model_data_ticket_leaf"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">res.partner</field>
+    </record>
 </odoo>

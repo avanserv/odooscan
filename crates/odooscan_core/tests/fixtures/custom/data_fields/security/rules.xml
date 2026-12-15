@@ -47,4 +47,18 @@
         <field name="operation">r</field>
         <field name="domain">[('x_late_state.name', '=', 'a')]</field>
     </record>
+    <record id="access_through_own_record" model="ir.access">
+        <field name="name">through its own record, past one only a run places</field>
+        <field name="model_id" ref="model_data_ticket"/>
+        <field name="group_id" ref="base.group_user"/>
+        <field name="operation">r</field>
+        <field name="domain">[('x_ref.name', '=', 'a')]</field>
+    </record>
+    <record id="access_through_own_record_run" model="ir.access">
+        <field name="name">through its own record, past one of no later state</field>
+        <field name="model_id" ref="model_data_ticket"/>
+        <field name="group_id" ref="base.group_user"/>
+        <field name="operation">r</field>
+        <field name="domain">[('x_ref_run.name', '=', 'a')]</field>
+    </record>
 </odoo>
