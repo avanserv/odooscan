@@ -22,6 +22,7 @@ custom/arch_directives161_outside/__manifest__.py:4:25: OD503 module 'ghost_ente
 custom/arch_directives161_outside/views/views.xml:6:17: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
 custom/arch_directives161_outside/views/views.xml:14:17: OD307 t-raw renders unescaped HTML; use t-out and wrap trusted HTML in Markup
 custom/arch_directives161_outside/views/views.xml:24:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
+custom/arch_directives191/views/stray.xml:1:1: OD502 'views/stray.xml' is not in the manifest's init_xml, data or demo, so Odoo never loads it
 custom/arch_directives191/views/views.xml:8:25: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
 custom/arch_directives191/views/views.xml:30:17: OD307 Odoo refuses t-raw in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
 custom/arch_directives191/views/views.xml:33:17: OD325 Odoo refuses t-esc in a view's arch (Forbidden owl directive), so the file fails to load; write t-out in the templates of a kanban, activity, gantt or hierarchy, or a field elsewhere
@@ -31,6 +32,10 @@ custom/arch_directives191/views/views.xml:67:17: OD327 a div with class oe_chatt
 custom/arch_directives191/views/views.xml:75:5: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
 custom/arch_directives191/views/views.xml:80:17: OD325 the server no longer knows t-esc and renders nothing for it; write t-out
 custom/arch_directives191/views/views.xml:81:28: OD311 no indexed module defines template 'arch_directives191_base.absent'
+custom/arch_markup181/views/stray.xml:1:1: OD502 'views/stray.xml' is not in the manifest's data or demo, so Odoo never loads it
+custom/arch_markup181/views/views.xml:43:17: OD326 the kanban-box template is renamed card
+custom/arch_markup181/views/views.xml:63:17: OD326 the kanban-box template is renamed card
+custom/arch_markup181/views/views.xml:77:25: OD327 a div with class oe_chatter renders as a plain div, without the chatter; write <chatter/>
 custom/auto_scope_built/__manifest__.py:4:17: OD521 nothing of module 'auto_scope_left' is used, nor of what only it brings
 custom/auto_scope_main/demo/rules.xml:11:36: OD210 'next_stamp': field 'next_stamp' of auto.scope.thing comes from module auto_scope_next, which is not in depends
 custom/auto_scope_main/pages.xml:6:20: OD311 template 'auto_scope_wide.page' comes from module auto_scope_wide, which is not in depends

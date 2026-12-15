@@ -8,4 +8,10 @@
         <field name="inherit_id" ref="views_ring.ring_a"/>
         <field name="arch" type="xml"><xpath expr="/*" position="inside"/></field>
     </record>
+    <record id="ring_box" model="ir.ui.view">
+        <field name="inherit_id" ref="views_ring.ring_b"/>
+        <field name="arch" type="xml">
+            <xpath expr="//templates" position="inside"><t t-name="kanban-box"/></xpath>
+        </field>
+    </record>
 </odoo>

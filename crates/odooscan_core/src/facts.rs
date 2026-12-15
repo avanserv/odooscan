@@ -1266,6 +1266,31 @@ pub struct Escape {
     pub templated: Option<bool>,
 }
 
+/// A `kanban-box` template of an arch, which OD326 reports where the kanban has no `card`.
+#[derive(Debug)]
+pub struct KanbanBox {
+    pub pos: Pos,
+    pub place: BoxPlace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxPlace {
+    /// In a `<kanban>` the arch opens, which has no `card`.
+    Own,
+    /// In a spec that replaces the parent's `card`, or what holds it.
+    ForCard,
+    /// Elsewhere in a kanban of the parent, which may have a `card`.
+    Joins,
+}
+
+/// A `div.oe_chatter` of an arch, which OD327 reports in a form.
+#[derive(Debug)]
+pub struct Chatter {
+    pub pos: Pos,
+    /// The tag of the view the arch puts it in. None when only the type of the tree tells.
+    pub drawn_in: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct ViewFact {
     pub id: Option<String>,
@@ -1323,9 +1348,13 @@ pub struct ViewFact {
     pub tree_specs: bool,
     /// The arch adds a `<tree>`, rather than locating one.
     pub tree_elements: bool,
-    /// Markup the arch adds that the web client stops reading, reported only when the tree turns
-    /// out not to be QWeb, which the server renders as it is.
-    pub dropped: Vec<RawDiag>,
+    /// Each `kanban-box` template the arch adds, but those whose own `<kanban>` has a `card`.
+    pub boxes: Vec<KanbanBox>,
+    /// Whether the arch gives a template the name `card`. False when it only replaces the parent's
+    /// `card`, or what holds it, by something else. None when it does neither.
+    pub card: Option<bool>,
+    /// Each `div` the arch adds with the class `oe_chatter`, or gives that class.
+    pub chatters: Vec<Chatter>,
     /// The view's type, as its `type` field or the root of its arch says. A root that Odoo does not
     /// take as a type, such as an inherited view's `<xpath>`, says nothing.
     pub kind: Option<String>,
@@ -1752,7 +1781,7 @@ impl DataFacts {
         let views = self.views.iter_mut();
         let held = views.flat_map(|v| {
             let escapes = v.escapes.iter_mut().map(|e| &mut e.diag);
-            escapes.chain(&mut v.renamed).chain(&mut v.dropped)
+            escapes.chain(&mut v.renamed)
         });
         for diag in self.diags.iter_mut().chain(held) {
             diag.fix = None;

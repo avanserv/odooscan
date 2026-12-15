@@ -198,6 +198,9 @@ fn a_long_related_chain_keeps_its_comodel() {
 #[test]
 fn a_ring_of_inherited_views_ends() {
     assert!(cycle_paths("views_ring").is_empty());
+    let out = check_in(&fixtures(), &["cycles/views_ring", "--addons-path", "core"]).output();
+    let found = String::from_utf8(out.unwrap().stdout).unwrap();
+    assert!(!found.contains("OD326"), "{found}");
 }
 
 #[test]

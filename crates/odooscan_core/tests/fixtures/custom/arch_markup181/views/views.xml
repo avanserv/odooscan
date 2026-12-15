@@ -1,0 +1,126 @@
+<odoo>
+    <record id="partner_tiles" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <templates>
+                    <t t-name="card">
+                        <field name="name"/>
+                        <div name="talk"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_tiles_old_series" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_tiles"/>
+        <field name="arch" type="xml">
+            <xpath expr="//templates" position="inside">
+                <t t-name="kanban-box">
+                    <field name="name"/>
+                </t>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="partner_tiles_old_series_again" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_tiles_old_series"/>
+        <field name="arch" type="xml">
+            <templates position="inside">
+                <t t-name="kanban-box">
+                    <field name="display_name"/>
+                </t>
+            </templates>
+        </field>
+    </record>
+
+    <record id="partner_tiles_boxed" model="ir.ui.view">
+        <field name="mode">primary</field>
+        <field name="inherit_id" ref="partner_tiles"/>
+        <field name="arch" type="xml">
+            <t t-name="card" position="replace">
+                <t t-name="kanban-box">
+                    <field name="name"/>
+                </t>
+            </t>
+        </field>
+    </record>
+
+    <record id="partner_blank_tiles" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <templates/>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_blank_tiles_boxed" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_blank_tiles"/>
+        <field name="arch" type="xml">
+            <xpath expr="//templates" position="inside">
+                <t t-name="kanban-box">
+                    <field name="name"/>
+                </t>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="partner_tiles_talk" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <field name="child_ids">
+                    <form>
+                        <field name="name"/>
+                        <div class="oe_chatter"/>
+                    </form>
+                </field>
+                <templates>
+                    <t t-name="card">
+                        <field name="name"/>
+                        <div class="oe_chatter"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="partner_tiles_talk_added" model="ir.ui.view">
+        <field name="inherit_id" ref="partner_tiles"/>
+        <field name="arch" type="xml">
+            <div name="talk" position="attributes">
+                <attribute name="class">oe_chatter</attribute>
+            </div>
+        </field>
+    </record>
+
+    <record id="partner_lookup" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <div class="oe_chatter"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="partner_sheet" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="child_ids">
+                    <kanban>
+                        <templates>
+                            <t t-name="card">
+                                <field name="name"/>
+                                <div class="oe_chatter"/>
+                            </t>
+                        </templates>
+                    </kanban>
+                </field>
+            </form>
+        </field>
+    </record>
+</odoo>

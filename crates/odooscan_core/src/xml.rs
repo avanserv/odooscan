@@ -8,10 +8,10 @@ use crate::checks::CHILD_ACTION_MODEL;
 use crate::domain;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied, ArchField,
-    ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, DataFacts, DefaultFact, DeleteFact, DomainFact,
-    Enclosing, Escape, FieldWrite, Flag, FunctionCall, Lines, Many2oneValue, Perms, Pos, RawDiag, RecordFact,
-    RecordWrite, ReportFact, RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact, WrittenValue, XmlDef,
-    XmlRef,
+    ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, BoxPlace, Chatter, DataFacts, DefaultFact,
+    DeleteFact, DomainFact, Enclosing, Escape, FieldWrite, Flag, FunctionCall, KanbanBox, Lines, Many2oneValue, Perms,
+    Pos, RawDiag, RecordFact, RecordWrite, ReportFact, RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact,
+    WrittenValue, XmlDef, XmlRef,
 };
 use crate::fix::{Edit, Fix};
 use crate::index::normal_parts;
@@ -44,6 +44,12 @@ static XPATH_LAST_SUBVIEW: LazyLock<Regex> =
 /// A step on a view tag other than through a field may land in the main view or in any subview.
 static XPATH_AMBIGUOUS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(^|/)(list|tree|kanban|column|calendar)\b").unwrap());
+/// An xpath ending on the `card` template of a kanban.
+static XPATH_CARD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(^|/)[\w*-]+\[\s*@t-name\s*=\s*['"]card['"]\s*\](\[[^\]]*\])*$"#).unwrap());
+/// An xpath ending on what holds the templates of a kanban.
+static XPATH_TEMPLATES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(^|/)(templates|kanban)(\[[^\]]*\])*$").unwrap());
 /// An xpath ending on a calendar step.
 static XPATH_CALENDAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|/)calendar(\[[^\]]*\])*$").unwrap());
 /// An xpath ending on a child step of a calendar step, beside which a spec adds children of the
@@ -1079,7 +1085,7 @@ impl Walker<'_> {
         self.arch_attrs(node, pos);
         self.groups(node);
         self.arch_tag(node, tag, pos, view);
-        Self::arch_markup(node, tag, pos, view);
+        self.arch_markup(node, tag, pos, view);
         if tag == "field"
             && let Some(name) = node.attribute("name").filter(|n| !n.contains('.'))
         {
@@ -1310,24 +1316,25 @@ impl Walker<'_> {
         }
     }
 
-    /// OD326 and OD327 on markup the web client stops reading, and the directives OD307 and OD325
-    /// check once they know which tree the view belongs to. A spec locates the parent's markup
-    /// rather than adding its own.
-    fn arch_markup(node: Node, tag: &str, pos: Pos, view: &mut ViewFact) {
-        if locates(node) {
-            return;
+    /// The markup OD307 and OD325 to OD327 check once they know the tree the view belongs to. A
+    /// spec locates the parent's markup rather than adding its own.
+    fn arch_markup(&self, node: Node, tag: &str, pos: Pos, view: &mut ViewFact) {
+        if gives_card(node) {
+            view.card = Some(true);
+        } else if replaces_card(node) && !through_field(node) {
+            view.card.get_or_insert(false);
         }
         old_outputs(node, pos, view);
-        if node.attribute("t-name") == Some("kanban-box") && !beside_card(node) {
-            view.dropped
-                .push(RawDiag::new("OD326", pos, "the kanban-box template is renamed card"));
+        if placed(node) || node.attribute("position") == Some("move") {
+            return;
+        }
+        if node.attribute("t-name") == Some("kanban-box") {
+            view.boxes.extend(kanban_box(node, pos));
         }
         if (tag == "div" && has_class(node, "oe_chatter")) || gives_chatter(node) {
-            view.dropped.push(RawDiag::new(
-                "OD327",
-                pos,
-                "a div with class oe_chatter renders as a plain div, without the chatter; write <chatter/>",
-            ));
+            let subview = self.around.last().map(|s| s.tag.as_str());
+            let drawn_in = subview.or_else(|| opened_view(node)).map(str::to_owned);
+            view.chatters.push(Chatter { pos, drawn_in });
         }
     }
 
@@ -1359,15 +1366,67 @@ impl Walker<'_> {
     }
 }
 
-/// Whether the kanban a template is in, or failing one the arch, also defines `card`, which the
-/// client then draws instead, so `kanban-box` is never read. A spec on `card` finds it in the parent.
-fn beside_card(template: Node) -> bool {
-    let arch = |a: &Node| a.has_tag_name("field") && matches!(a.attribute("name"), Some("arch" | "arch_db"));
-    let scope = template
-        .ancestors()
-        .find(|a| a.has_tag_name("kanban"))
-        .or_else(|| template.ancestors().find(arch));
-    scope.is_some_and(|s| s.descendants().any(|d| d.attribute("t-name") == Some("card")))
+/// The `kanban-box` template `node`, unless its own `<kanban>` has a `card`, which the client then
+/// draws instead. One that an arch puts in no `<kanban>` of its own joins the parent's.
+fn kanban_box(node: Node, pos: Pos) -> Option<KanbanBox> {
+    let own = node.ancestors().find(|a| a.has_tag_name("kanban") && !placed(*a));
+    let place = match own {
+        Some(kanban) if kanban.descendants().any(gives_card) => return None,
+        Some(_) => BoxPlace::Own,
+        None if node.ancestors().any(replaces_card) => BoxPlace::ForCard,
+        None => BoxPlace::Joins,
+    };
+    Some(KanbanBox { pos, place })
+}
+
+/// Whether `node` is a spec, also in a record that updates an extension without its `inherit_id`,
+/// where only the `position` of a root tells.
+fn placed(node: Node) -> bool {
+    let owner = node.ancestors().skip(1).find(|a| !a.has_tag_name("data"));
+    let arch = owner.and_then(|o| o.attribute("name").filter(|_| o.has_tag_name("field")));
+    spec(node) || node.has_attribute("position") && matches!(arch, Some("arch" | "arch_db"))
+}
+
+/// Whether the arch has a template `card` through `node`: one it adds, one a `position="move"`
+/// keeps, or one an `<attribute>` names so.
+fn gives_card(node: Node) -> bool {
+    let renames = node.has_tag_name("attribute") && node.attribute("name") == Some("t-name");
+    renames && node.text() == Some("card") || names_card(node) && !placed(node)
+}
+
+/// Whether `node` is a template `card`, or an xpath ending on one.
+fn names_card(node: Node) -> bool {
+    node.attribute("t-name") == Some("card") || xpath_ends(node, &XPATH_CARD)
+}
+
+fn xpath_ends(node: Node, on: &Regex) -> bool {
+    let expr = node.attribute("expr").filter(|_| node.has_tag_name("xpath"));
+    expr.is_some_and(|e| on.is_match(e.trim()) && !optional_steps(e))
+}
+
+/// Whether `node` replaces the parent's `card`, or the `<templates>` or `<kanban>` that
+/// holds it, without putting it back by a `$0`. An inner replace keeps a `card` it locates, but
+/// empties what holds one.
+fn replaces_card(node: Node) -> bool {
+    let holds = matches!(node.tag_name().name(), "templates" | "kanban") || xpath_ends(node, &XPATH_TEMPLATES);
+    let takes = holds || names_card(node) && !puts_inside(node, None);
+    takes && node.attribute("position") == Some("replace") && !puts_back(node)
+}
+
+/// Whether the xpath of `node` names a field, so that it may reach a kanban the field holds.
+fn through_field(node: Node) -> bool {
+    node.attribute("expr").is_some_and(|e| e.contains("field"))
+}
+
+/// The view tag the arch puts `node` in, which it opens or a spec locates, rather than an HTML
+/// `<form>` in a card.
+fn opened_view<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    let holds = |a: Node| match placed(a) {
+        true => puts_inside(a, None),
+        false => a.parent_element().is_some_and(opens_views),
+    };
+    let mut tags = node.ancestors().filter(|a| holds(*a)).map(|a| a.tag_name().name());
+    tags.find(|tag| SUBVIEWS.contains(tag))
 }
 
 fn has_class(node: Node, class: &str) -> bool {
@@ -2954,18 +3013,22 @@ fn beside_subview(spec: Node, series: Option<Series>) -> bool {
         && last_subview(spec).is_some_and(|(child, tag)| SUBVIEWS.contains(&tag) || child && tag == "*")
 }
 
+/// Whether an element of the content of `spec`, not the spec itself, holds the text `$0`, where
+/// Odoo puts back the node a `replace` removes (18.0 `odoo/tools/template_inheritance.py:162`, 20.0
+/// `:163`).
+fn puts_back(spec: Node) -> bool {
+    spec.descendants()
+        .skip(1)
+        .any(|n| n.is_element() && n.children().any(|t| t.is_text() && t.text() == Some("$0")))
+}
+
 /// The tag of the subview an xpath `spec` replaces outright, when it names a field's direct child
 /// by it. Odoo removes that node, so the field keeps only the spec's content in its place, unless
-/// an element of the content, not the spec itself, holds the text `$0`, where Odoo puts the node
-/// back (18.0 `odoo/tools/template_inheritance.py:162`, 20.0 `:163`).
+/// the content puts it back.
 fn replaced_tag<'a>(spec: Node<'a, '_>, series: Option<Series>) -> Option<&'a str> {
     let (child, tag) = last_subview(spec)?;
-    let kept = spec
-        .descendants()
-        .skip(1)
-        .any(|n| n.is_element() && n.children().any(|t| t.is_text() && t.text() == Some("$0")));
     let outer = spec.attribute("position") == Some("replace") && !puts_inside(spec, series);
-    (outer && !kept && child && SUBVIEWS.contains(&tag)).then_some(tag)
+    (outer && !puts_back(spec) && child && SUBVIEWS.contains(&tag)).then_some(tag)
 }
 
 /// The node test an xpath `spec` ends on right under a field, and whether one `/` leads to it, so
@@ -6550,34 +6613,81 @@ mod tests {
         }
     }
 
-    /// The codes of the markup a view record's arch drops, with `fields` before the arch and `arch`
-    /// in it.
-    fn arch_codes(fields: &str, arch: &str) -> Vec<&'static str> {
-        let record = format!(
+    /// The view of a record with `fields` before the arch and `arch` in it.
+    fn marked(fields: &str, arch: &str) -> ViewFact {
+        view(&format!(
             r#"<record id="v" model="ir.ui.view">{fields}<field name="arch" type="xml">{arch}</field></record>"#
-        );
-        view(&record).dropped.into_iter().map(|d| d.code).collect()
+        ))
     }
 
+    /// The view tag around each chatter `div` of `arch`, in a record that inherits a view.
+    fn chatters(arch: &str) -> Vec<Option<String>> {
+        let view = marked(PARENT, arch);
+        view.chatters.into_iter().map(|c| c.drawn_in).collect()
+    }
+
+    /// Where the `arch` of a record that inherits a view puts each `kanban-box`, and what it says
+    /// of `card`.
+    fn boxes(arch: &str) -> (Vec<BoxPlace>, Option<bool>) {
+        let view = marked(PARENT, arch);
+        (view.boxes.into_iter().map(|b| b.place).collect(), view.card)
+    }
+
+    const PARENT: &str = r#"<field name="inherit_id" ref="p"/>"#;
+
     #[test]
-    fn reports_a_chatter_div_by_its_class_tokens() {
-        assert_eq!(arch_codes("", r#"<form><div class="oe_chatter"/></form>"#), ["OD327"]);
-        assert_eq!(
-            arch_codes("", "<form><div class=\"o_x\toe_chatter \"/></form>"),
-            ["OD327"]
-        );
+    fn records_a_chatter_div_by_its_class_tokens() {
+        for class in ["oe_chatter", "o_x\toe_chatter "] {
+            let view = marked("", &format!("<form><div class=\"{class}\"/></form>"));
+            assert_eq!(view.chatters.len(), 1, "{class}");
+        }
         for markup in [
             r#"<div class="oe_chatter_box"/>"#,
             r#"<div class="o_oe_chatter"/>"#,
             r#"<span class="oe_chatter"/>"#,
             "<chatter/>",
         ] {
-            assert_eq!(arch_codes("", &format!("<form>{markup}</form>")), [""; 0], "{markup}");
+            let view = marked("", &format!("<form>{markup}</form>"));
+            assert!(view.chatters.is_empty(), "{markup}");
         }
     }
 
     #[test]
-    fn reports_a_kanban_box_template_without_a_card() {
+    fn a_chatter_div_knows_the_view_tag_around_it() {
+        let chatter = r#"<div class="oe_chatter"/>"#;
+        let spec = |expr: &str| format!(r#"<xpath expr="{expr}" position="inside">{chatter}</xpath>"#);
+        assert_eq!(chatters(&spec("//sheet")), [None]);
+        let kanban = Some("kanban".to_owned());
+        let located = chatters(&spec("//field[@name='line_ids']/kanban//div"));
+        assert_eq!(located, std::slice::from_ref(&kanban));
+        let deeper = chatters(&spec("//field[@name='a_ids']/form//field[@name='b_ids']/kanban//div"));
+        assert_eq!(deeper, located);
+        let opened =
+            format!(r#"<field name="line_ids" position="inside"><kanban>{chatter}</kanban></field><p>{chatter}</p>"#);
+        assert_eq!(chatters(&format!("<data>{opened}</data>")), [kanban.clone(), None]);
+        let nested = format!(r#"<form><field name="line_ids"><kanban>{chatter}</kanban></field>{chatter}</form>"#);
+        let subviews: Vec<_> = marked("", &nested).chatters.into_iter().map(|c| c.drawn_in).collect();
+        assert_eq!(subviews, [kanban.clone(), Some("form".to_owned())]);
+        let beside = format!(
+            r#"<kanban position="attributes"><attribute name="class">a</attribute></kanban>
+            <kanban position="after">{chatter}</kanban><sheet position="after">{chatter}</sheet>"#
+        );
+        assert_eq!(chatters(&beside), [None, None]);
+        // A spec with no `position` puts its content inside, and a `<form>` in a card is HTML.
+        let inside = format!("<kanban><t><form>{chatter}</form></t></kanban>");
+        assert_eq!(chatters(&inside), [kanban]);
+        let card = format!(r#"<t t-name="card" position="inside"><form>{chatter}</form></t>"#);
+        assert_eq!(chatters(&card), [None]);
+        // An update may leave out its `inherit_id`: the `position` of its roots still tells.
+        for (position, drawn_in) in [("inside", Some("form".to_owned())), ("after", None)] {
+            let update = format!(r#"<data><form position="{position}">{chatter}</form></data>"#);
+            let found: Vec<_> = marked("", &update).chatters.into_iter().map(|c| c.drawn_in).collect();
+            assert_eq!(found, [drawn_in], "{update}");
+        }
+    }
+
+    #[test]
+    fn records_a_kanban_box_template_without_a_card() {
         let kanban = |names: &str| {
             let templates: String = names
                 .split(' ')
@@ -6585,35 +6695,126 @@ mod tests {
                 .collect();
             format!("<kanban><templates>{templates}</templates></kanban>")
         };
-        assert_eq!(arch_codes("", &kanban("kanban-box")), ["OD326"]);
-        assert_eq!(arch_codes("", &kanban("card")), [""; 0]);
-        assert_eq!(arch_codes("", &kanban("kanban-box card")), [""; 0]);
+        let own = vec![BoxPlace::Own];
+        let rooted = |arch: &str| {
+            let view = marked("", arch);
+            (view.boxes.into_iter().map(|b| b.place).collect(), view.card)
+        };
+        assert_eq!(rooted(&kanban("kanban-box")), (own.clone(), None));
+        assert_eq!(rooted(&kanban("card")), (vec![], Some(true)));
+        assert_eq!(rooted(&kanban("kanban-box card")), (vec![], Some(true)));
         let form = format!(
             r#"<form>{}<field name="line_ids">{}</field></form>"#,
             kanban("card"),
             kanban("kanban-box")
         );
-        assert_eq!(arch_codes("", &form), ["OD326"]);
+        assert_eq!(rooted(&form), (own.clone(), Some(true)));
+        // A `<kanban>` with a `position` is a spec, also in an update that names no parent.
+        let spec = r#"<kanban position="inside"><t t-name="kanban-box"/></kanban>"#;
+        assert_eq!(boxes(spec).0, [BoxPlace::Joins]);
+        assert_eq!(rooted(spec).0, [BoxPlace::Joins]);
+        let located = r#"<kanban><t t-name="kanban-box"/></kanban>"#;
+        assert_eq!(boxes(located).0, [BoxPlace::Joins]);
     }
 
     #[test]
-    fn a_spec_on_card_keeps_an_added_kanban_box_silent() {
-        let parent = r#"<field name="inherit_id" ref="p"/>"#;
-        let box_only = r#"<xpath expr="//templates" position="inside"><t t-name="kanban-box"/></xpath>"#;
-        assert_eq!(arch_codes(parent, box_only), ["OD326"]);
-        let beside = format!(r#"<data>{box_only}<t t-name="card" position="inside"><span/></t></data>"#);
-        assert_eq!(arch_codes(parent, &beside), [""; 0]);
+    fn tells_what_an_arch_does_to_the_card_of_its_parent() {
+        let template = r#"<t t-name="kanban-box"/>"#;
+        let xpath = |expr: &str, rest: &str, content: &str| {
+            format!(r#"<xpath expr="{expr}" position="replace"{rest}>{content}</xpath>"#)
+        };
+        let for_card = (vec![BoxPlace::ForCard], Some(false));
+        for expr in [
+            "//t[@t-name='card']",
+            "//kanban/templates/*[@t-name='card']",
+            "//templates",
+            "//templates[1]",
+            "/kanban",
+            "//t[@t-name='card'][1]",
+            "//t[ @t-name = 'card' ]",
+        ] {
+            assert_eq!(boxes(&xpath(expr, "", template)), for_card, "{expr}");
+        }
+        for tag in ["t t-name=\"card\"", "templates", "kanban"] {
+            let name = tag.split(' ').next().unwrap();
+            let spec = format!(r#"<{tag} position="replace">{template}</{name}>"#);
+            assert_eq!(boxes(&spec), for_card, "{spec}");
+        }
+        let joins = (vec![BoxPlace::Joins], None);
+        for expr in [
+            "//t[@t-name='kanban-box']",
+            "//t[@t-name='card']/div",
+            "//t[@t-name='card-header']",
+            "//templates/t",
+            "//div | //templates",
+            "//*[hasclass('templates')]",
+        ] {
+            assert_eq!(boxes(&xpath(expr, "", template)), joins, "{expr}");
+        }
+        let card = "//t[@t-name='card']";
+        assert_eq!(boxes(&xpath(card, r#" mode="inner""#, template)), joins);
+        let kept = format!("{template}<div>$0</div>");
+        assert_eq!(boxes(&xpath(card, "", &kept)), joins);
+        let after = format!(r#"<t t-name="card" position="after">{template}</t>"#);
+        assert_eq!(boxes(&after), joins);
+        // An inner replace empties what holds the card.
+        for spec in [
+            xpath("//templates", r#" mode="inner""#, template),
+            format!(r#"<templates position="replace" mode="inner">{template}</templates>"#),
+        ] {
+            assert_eq!(boxes(&spec), for_card, "{spec}");
+        }
+        let inner = format!(r#"<t t-name="card" position="replace" mode="inner">{template}</t>"#);
+        assert_eq!(boxes(&inner), joins);
+        // The kanban of a field is not the view's own, but its box still takes the card's place.
+        let subview = xpath("//field[@name='line_ids']/kanban/templates", "", template);
+        assert_eq!(boxes(&subview), (vec![BoxPlace::ForCard], None));
+
+        // An update of an extension may leave out its `inherit_id`.
+        let update = |arch: &str| {
+            let view = marked("", arch);
+            (view.boxes.into_iter().map(|b| b.place).collect(), view.card)
+        };
+        assert_eq!(update(&xpath(card, "", template)), for_card);
+        let replace = format!(r#"<t t-name="card" position="replace">{template}</t>"#);
+        assert_eq!(update(&replace), for_card);
+        assert_eq!(update(&after), joins);
+        assert_eq!(
+            update(r#"<t t-name="kanban-box" position="inside"><p/></t>"#),
+            (vec![], None)
+        );
+        let specs = format!(r#"<data><t t-name="kanban-box" position="inside"/>{after}</data>"#);
+        assert_eq!(update(&specs), joins);
+        // Below the root, a `position` is no spec.
+        let stray = r#"<kanban><templates><t t-name="card" position="inside"/></templates></kanban>"#;
+        assert_eq!(update(stray), (vec![], Some(true)));
+
+        // A `card` the arch gives counts, wherever it stands.
+        let given = |added: &str| boxes(&format!("<data>{}{added}</data>", xpath(card, "", template)));
+        let added = r#"<xpath expr="//templates" position="inside"><t t-name="card"/></xpath>"#;
+        assert_eq!(given(added), (vec![BoxPlace::ForCard], Some(true)));
+        let moved = r#"<xpath expr="//templates" position="inside"><t t-name="card" position="move"/></xpath>"#;
+        assert_eq!(given(moved), (vec![BoxPlace::ForCard], Some(true)));
+        let moved = r#"<kanban position="inside"><xpath expr="//t[@t-name='card']" position="move"/></kanban>"#;
+        assert_eq!(given(moved), (vec![BoxPlace::ForCard], Some(true)));
+        let named = r#"<t t-name="tile" position="attributes"><attribute name="t-name">card</attribute></t>"#;
+        assert_eq!(given(named), (vec![BoxPlace::ForCard], Some(true)));
+        let before = format!("<data>{added}{}</data>", xpath(card, "", template));
+        assert_eq!(boxes(&before), (vec![BoxPlace::ForCard], Some(true)));
     }
 
     #[test]
-    fn a_spec_reports_no_markup() {
-        let parent = r#"<field name="inherit_id" ref="p"/>"#;
-        let spec = r#"<div class="oe_chatter" position="replace"><chatter/></div>"#;
-        assert_eq!(arch_codes(parent, spec), [""; 0]);
+    fn a_spec_adds_no_chatter() {
+        let div = r#"<div class="oe_chatter" position="replace"><chatter/></div>"#;
+        assert!(chatters(div).is_empty());
+        let moved = r#"<xpath expr="//sheet" position="after"><div class="oe_chatter" position="move"/></xpath>"#;
+        assert!(chatters(moved).is_empty() && marked("", moved).chatters.is_empty());
         let xpath = r#"<xpath expr="//div[hasclass('oe_chatter')]" position="replace"><chatter/></xpath>"#;
-        assert_eq!(arch_codes(parent, xpath), [""; 0]);
-        let added = r#"<xpath expr="//sheet" position="after"><div class="oe_chatter"/></xpath>"#;
-        assert_eq!(arch_codes(parent, added), ["OD327"]);
+        assert!(chatters(xpath).is_empty());
+        assert!(
+            marked("", div).chatters.is_empty(),
+            "an update without its `inherit_id`"
+        );
     }
 
     fn escape_lines(view: &ViewFact) -> Vec<u32> {
@@ -6648,8 +6849,8 @@ mod tests {
              type=\"xml\"><xpath expr=\"//div[@id='a']\" position=\"{position}\">\n{content}</xpath></field></record>"
         ));
         let raws = spec.raws.iter().map(|p| p.line).collect();
-        let dropped = spec.dropped.iter().map(|d| d.pos.line).collect();
-        (escape_lines(&spec), raws, dropped)
+        let chatters = spec.chatters.iter().map(|c| c.pos.line).collect();
+        (escape_lines(&spec), raws, chatters)
     }
 
     #[test]
@@ -6705,16 +6906,11 @@ mod tests {
         ] {
             assert_eq!(class(spec), none, "{spec}");
         }
-        let parent = r#"<field name="inherit_id" ref="p"/>"#;
         let on = |tag: &str| {
             let set = r#"<attribute name="class">oe_chatter</attribute>"#;
-            arch_codes(
-                parent,
-                &format!(r#"<{tag} name="a" position="attributes">{set}</{tag}>"#),
-            )
+            chatters(&format!(r#"<{tag} name="a" position="attributes">{set}</{tag}>"#)).len()
         };
-        assert_eq!(on("div"), ["OD327"]);
-        assert_eq!(on("span"), [""; 0]);
+        assert_eq!((on("div"), on("span")), (1, 0));
     }
 
     #[test]
