@@ -14,8 +14,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::api_table::{self, Kind};
 use crate::facts::{
     BaseSource, ClassBase, ClassFact, Definition, DefinitionSource, DomainFact, FieldClass, FieldFact, FlowSummary,
-    GuardedRef, MethodDef, ModelKind, OptionValue, Param, Pos, PyFacts, RawDiag, Receiver, Rows, RowsTable, Signature,
-    Spanned, SqlColumn, SqlView, Subject, UNREAD_TYPE, XmlRef, mangled, private_name,
+    GuardedRef, MethodDef, ModelKind, OptionValue, Param, Pos, Proven, PyFacts, RawDiag, Receiver, Rows, RowsTable,
+    Signature, Spanned, SqlColumn, SqlView, Subject, UNREAD_TYPE, Way, XmlRef, mangled, private_name,
 };
 use crate::fix::{self, Edit, Fix};
 use crate::index::normal_parts;
@@ -861,22 +861,61 @@ enum Held {
     Installed,
 }
 
-/// What a passed guard shows installed: the modules and models its test names, or `None` when it
-/// names nothing the scan reads, so that it may prove the module of any id.
-type Proven = Option<Vec<Subject>>;
+/// The most ways through a guard that are kept, so that a long `and` of `or`s cannot multiply them
+/// without bound. The check reports on none of the ways dropped past it.
+const GUARD_WAYS: usize = 16;
 
-/// What two guards that both passed prove.
+/// A guard that passes one way, proving each of `subjects`.
+fn one_way(subjects: Vec<Subject>) -> Proven {
+    Some(vec![subjects])
+}
+
+/// What two guards that both passed prove: each way through one along with each way through the
+/// other.
 fn join(a: Proven, b: Proven) -> Proven {
-    let (mut a, b) = (a?, b?);
-    a.extend(b);
-    Some(a)
+    let (a, b) = (a?, b?);
+    let ways = a
+        .iter()
+        .flat_map(|x| b.iter().map(move |y| x.iter().chain(y).cloned().collect()));
+    Some(pruned(ways))
+}
+
+/// What a guard proves that passes when either of two tests does: the ways of both. A test the
+/// scan cannot read says nothing of what the other proves, so it yields the other.
+fn meet(a: Proven, b: Proven) -> Proven {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(pruned(a.into_iter().chain(b))),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `ways` without repeated subjects, and without a way that names all another does, since the check
+/// reports on the smaller whenever it would on the larger. Capped at `GUARD_WAYS`.
+fn pruned(ways: impl IntoIterator<Item = Way>) -> Vec<Way> {
+    let within = |a: &[Subject], b: &[Subject]| a.iter().all(|s| b.contains(s));
+    let mut kept: Vec<Way> = vec![];
+    for way in ways {
+        let mut subjects: Vec<Subject> = vec![];
+        for subject in way {
+            if !subjects.contains(&subject) {
+                subjects.push(subject);
+            }
+        }
+        if kept.iter().any(|k| within(k, &subjects)) {
+            continue;
+        }
+        kept.retain(|k| !within(&subjects, k));
+        kept.push(subjects);
+    }
+    kept.truncate(GUARD_WAYS);
+    kept
 }
 
 /// The model a registry is tested for under `key`: a field's `_fields` and a model's own fields
 /// name none.
 fn registry_subject(registry: &Expr, key: &Expr) -> Proven {
     let model = str_lit(key).filter(|_| is_registry(registry) && tail_name(registry) != Some("_fields"))?;
-    Some(vec![Subject::Model(model.to_owned())])
+    one_way(vec![Subject::Model(model.to_owned())])
 }
 
 /// The model `env.get('x')` asks for. `hasattr` names none.
@@ -885,11 +924,14 @@ fn presence_subject(call: &ast::ExprCall) -> Proven {
     registry_subject(&a.value, call.arguments.args.first()?)
 }
 
-/// The modules a search of `ir.module.module` asks for by name.
+/// The modules a search of `ir.module.module` asks for by name, each a way through it: one record
+/// is enough to make a search or its count truthy, and `.state` reads a single one. A search that
+/// names none still passes one way, which names nothing.
 fn searched_modules(call: &ast::ExprCall) -> Proven {
     let domain = keyword(call, "domain").or_else(|| call.arguments.args.first())?;
     let names = domain::values(domain, "name")?;
-    Some(names.into_iter().map(|m| Subject::Module(m.to_owned())).collect())
+    let ways = names.into_iter().map(|m| one_way(vec![Subject::Module(m.to_owned())]));
+    ways.reduce(meet).unwrap_or_else(|| one_way(vec![]))
 }
 
 /// The modules a chain on `ir.module.module` such as `.sudo()._get('m')` picks.
@@ -899,7 +941,7 @@ fn named_modules(expr: &Expr) -> Proven {
         Expr::Call(c) => {
             let Expr::Attribute(a) = &*c.func else { return None };
             match a.attr.as_str() {
-                "_get" => Some(vec![Subject::Module(str_lit(c.arguments.args.first()?)?.to_owned())]),
+                "_get" => one_way(vec![Subject::Module(str_lit(c.arguments.args.first()?)?.to_owned())]),
                 "search" | "search_count" => searched_modules(c),
                 _ => named_modules(&a.value),
             }
@@ -933,13 +975,14 @@ impl<'a> GuardHolders<'a> {
     }
 
     /// An `and` that holds and an `or` that fails fix every operand, so one proof is enough, and
-    /// each operand that proves adds what it names.
+    /// each operand that proves adds what it names. An `or` that holds and an `and` that fails rest
+    /// on any one operand, so each must prove, and the chain proves what each way through it does.
     fn chain_cover(&self, chain: &ast::ExprBoolOp, truth: bool) -> Option<Proven> {
         let covers = chain.values.iter().map(|v| self.cover(v, truth));
         if (chain.op == BoolOp::And) == truth {
             covers.flatten().reduce(join)
         } else {
-            covers.collect::<Option<Vec<_>>>()?.into_iter().reduce(join)
+            covers.collect::<Option<Vec<_>>>()?.into_iter().reduce(meet)
         }
     }
 
@@ -976,7 +1019,7 @@ impl<'a> GuardHolders<'a> {
     fn member_sense(&self, left: &Expr, right: &Expr) -> Option<(bool, Proven)> {
         if let Some(name) = str_lit(left) {
             if self.reads_installed(right) {
-                return Some((true, Some(vec![Subject::Module(name.to_owned())])));
+                return Some((true, one_way(vec![Subject::Module(name.to_owned())])));
             }
             if is_name_set(right) {
                 return Some((true, registry_subject(right, left)));
@@ -1203,21 +1246,27 @@ struct LookupFinder {
 }
 
 impl<'a> Visitor<'a> for LookupFinder {
-    /// A `with` is passed over too, as its context manager may swallow the error.
+    /// When settled, the body of a `with` counts, as it runs whenever the statement does, unless
+    /// an item calls `suppress`, which swallows what the later items and the body raise.
+    /// `mute_logger` swallows nothing (18.0 `odoo/tools/misc.py:778-781`, 20.0 `:709-712`).
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let branches = matches!(
-            stmt,
-            Stmt::If(_)
-                | Stmt::For(_)
-                | Stmt::While(_)
-                | Stmt::Try(_)
-                | Stmt::With(_)
-                | Stmt::Match(_)
-                | Stmt::FunctionDef(_)
-                | Stmt::ClassDef(_)
-        );
-        if !(self.settled && branches) {
-            visitor::walk_stmt(self, stmt);
+        if !self.settled {
+            return visitor::walk_stmt(self, stmt);
+        }
+        match stmt {
+            Stmt::With(w) => {
+                for item in &w.items {
+                    self.visit_expr(&item.context_expr);
+                    if method_body::suppress_call(&item.context_expr).is_some() {
+                        return;
+                    }
+                }
+                self.visit_body(&w.body);
+            }
+            Stmt::Try(t) => self.inner_try(t),
+            Stmt::If(_) | Stmt::For(_) | Stmt::While(_) | Stmt::Match(_) | Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {
+            }
+            _ => visitor::walk_stmt(self, stmt),
         }
     }
 
@@ -1234,6 +1283,23 @@ impl<'a> Visitor<'a> for LookupFinder {
 }
 
 impl LookupFinder {
+    /// The lookups of an inner `try` that raise what none of its handlers catch, as the error then
+    /// leaves it, then those of `finally`, which runs either way. `KeyError` is a `LookupError`.
+    fn inner_try(&mut self, t: &ast::StmtTry) {
+        let mut inner = Self {
+            settled: true,
+            ..Self::default()
+        };
+        inner.visit_body(&t.body);
+        if !handled(t, "ValueError") {
+            self.records.extend(inner.records);
+        }
+        if !(handled(t, "KeyError") || handled(t, "LookupError")) {
+            self.models.extend(inner.models);
+        }
+        self.visit_body(&t.finalbody);
+    }
+
     fn lookup(&mut self, expr: &Expr) {
         match expr {
             Expr::Call(c) if is_env_ref(c) && raises_if_not_found(c) => {
@@ -1302,7 +1368,8 @@ fn try_guards(t: &ast::StmtTry) -> Option<(Proven, Proven)> {
         .all(|ast::ExceptHandler::ExceptHandler(h)| skips(&h.body));
     (!within.is_empty() && skipping).then(|| {
         let after = caught_lookups(t, true);
-        (within.into_iter().collect(), after.into_iter().collect())
+        let proven = |found: Vec<Option<Subject>>| found.into_iter().collect::<Option<_>>().and_then(one_way);
+        (proven(within), proven(after))
     })
 }
 
@@ -1313,19 +1380,21 @@ fn caught_lookups(t: &ast::StmtTry, settled: bool) -> Vec<Option<Subject>> {
         ..LookupFinder::default()
     };
     lookup.visit_body(&t.body);
-    let caught = |error| {
-        t.handlers
-            .iter()
-            .any(|ast::ExceptHandler::ExceptHandler(h)| catches(h, error))
-    };
     let mut found = vec![];
-    if caught("ValueError") {
+    if handled(t, "ValueError") {
         found.extend(lookup.records);
     }
-    if caught("KeyError") {
+    if handled(t, "KeyError") {
         found.extend(lookup.models);
     }
     found
+}
+
+/// Whether one of the handlers of `t` catches `error`.
+fn handled(t: &ast::StmtTry, error: &str) -> bool {
+    t.handlers
+        .iter()
+        .any(|ast::ExceptHandler::ExceptHandler(h)| catches(h, error))
 }
 
 /// The methods called as `super().name(...)` or `super(Class, self).name(...)`, each with whether
@@ -6391,7 +6460,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
         match stmt {
             Stmt::If(i) if exits(&i.body) || skips(&i.body) => self.holders.cover(&i.test, false),
             Stmt::Try(t) => try_guards(t).map(|(_, after)| after),
-            Stmt::Expr(e) => ensures_installed(&e.value).map(|m| Some(vec![Subject::Module(m.to_owned())])),
+            Stmt::Expr(e) => ensures_installed(&e.value).map(|m| one_way(vec![Subject::Module(m.to_owned())])),
             _ => None,
         }
     }
@@ -8361,7 +8430,8 @@ class U(HttpCase):
                 Subject::Model(m) => format!("model {m}"),
             };
             let proven = facts.guarded_refs.pop().unwrap().proven;
-            proven.map(|p| p.iter().map(names).collect::<Vec<_>>().join(", "))
+            let way = |w: &Vec<Subject>| w.iter().map(names).collect::<Vec<_>>().join(", ");
+            proven.map(|p| p.iter().map(way).collect::<Vec<_>>().join(" | "))
         };
         let module_state = "self.env['ir.module.module']";
         for (guard, names) in [
@@ -8381,7 +8451,7 @@ class U(HttpCase):
             ),
             (
                 &format!("if {module_state}.search_count([('name', 'in', ['m', 'n']), ('state', '=', 'installed')]):"),
-                "module m, module n",
+                "module m | module n",
             ),
             (
                 &format!("if 'm' not in {module_state}._installed():\n    self.skipTest('m')"),
@@ -8416,8 +8486,74 @@ class U(HttpCase):
                 "model x.y",
             ),
             (
-                "try:\n    with y:\n        self.env.ref('n.r')\n    [self.env.ref(r) for r in y]\n\
+                "try:\n    with y:\n        self.env.ref('n.r')\nexcept ValueError:\n    self.skipTest('m')",
+                "module n",
+            ),
+            (
+                "try:\n    with suppress(KeyError):\n        self.env.ref('n.r')\n    [self.env.ref(r) for r in y]\n\
                  except ValueError:\n    self.skipTest('m')",
+                "",
+            ),
+            (
+                "try:\n    with closing(self.env.ref('n.r')), suppress(E), self.env.ref('o.r'):\n        \
+                 self.env.ref('p.r')\nexcept ValueError:\n    self.skipTest('m')",
+                "module n",
+            ),
+            (
+                "try:\n    try:\n        self.env.ref('n.r')\n    finally:\n        self.env.ref('o.r')\n\
+                 except ValueError:\n    self.skipTest('m')",
+                "module n, module o",
+            ),
+            (
+                "try:\n    try:\n        self.env.ref('n.r')\n        self.env['x.y']\n    except KeyError:\n        \
+                 pass\nexcept (KeyError, ValueError):\n    self.skipTest('m')",
+                "module n",
+            ),
+            (
+                "try:\n    try:\n        self.env['x.y']\n    except LookupError:\n        pass\n\
+                 \x20   self.env.ref('n.r')\nexcept (KeyError, ValueError):\n    self.skipTest('m')",
+                "module n",
+            ),
+            (
+                "try:\n    try:\n        try:\n            self.env.ref('n.r')\n        except KeyError:\n            \
+                 pass\n    except:\n        pass\n    self.env.ref('o.r')\nexcept ValueError:\n    self.skipTest('m')",
+                "module o",
+            ),
+            (
+                "try:\n    try:\n        try:\n            self.env.ref('n.r')\n        finally:\n            \
+                 pass\n    except KeyError:\n        pass\nexcept ValueError:\n    self.skipTest('m')",
+                "module n",
+            ),
+            ("if 'x.y' in self.env or 'z.w' in self.env:", "model x.y | model z.w"),
+            (
+                "if 'x.y' not in self.env and 'z.w' not in self.env:\n    return",
+                "model x.y | model z.w",
+            ),
+            (
+                "if not ('x.y' in self.env or 'z.w' in self.env):\n    return",
+                "model x.y | model z.w",
+            ),
+            ("if hasattr(self, 'f') or 'x.y' in self.env:", "model x.y"),
+            ("if 'x.y' in self.env or 'x.y' in self.pool:", "model x.y"),
+            (
+                "if ('a.b' in self.env or 'c.d' in self.env) and 'x.y' in self.env:",
+                "model a.b, model x.y | model c.d, model x.y",
+            ),
+            (
+                "if 'a.b' in self.env or ('a.b' in self.env and 'x.y' in self.env):",
+                "model a.b",
+            ),
+            (
+                "if ('a.b' in self.env and 'x.y' in self.env) or 'a.b' in self.env:",
+                "model a.b",
+            ),
+            ("if 'x.y' in self.env and 'x.y' in self.pool:", "model x.y"),
+            (
+                &format!("if 'x.y' in self.env or {module_state}._get('m').state == 'installed':"),
+                "model x.y | module m",
+            ),
+            (
+                &format!("if {module_state}.search_count([('name', 'in', []), ('state', '=', 'installed')]):"),
                 "",
             ),
             (
@@ -8445,6 +8581,23 @@ class U(HttpCase):
         ] {
             assert_eq!(proven(guard), None, "{guard}");
         }
+    }
+
+    #[test]
+    fn a_guard_passes_at_least_one_way_and_at_most_the_cap() {
+        let ways = |test: &str| {
+            let src = format!(
+                "class T(models.Model):\n    _name = 't'\n    def m(self):\n        if {test}:\n            \
+                 self.env.ref('z.r')\n"
+            );
+            analyze(&src, None).guarded_refs.pop().unwrap().proven.unwrap()
+        };
+        let either = |n: usize| format!("('a{n}.b' in self.env or 'c{n}.d' in self.env or 'e{n}.f' in self.env)");
+        let long = ways(&(0..6).map(either).collect::<Vec<_>>().join(" and "));
+        assert_eq!(long.len(), GUARD_WAYS);
+        assert!(long.iter().all(|way| way.len() == 6));
+        let none = "self.env['ir.module.module'].search_count([('name', 'in', []), ('state', '=', 'installed')])";
+        assert_eq!(ways(none), [vec![]]);
     }
 
     #[test]
