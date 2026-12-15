@@ -262,3 +262,74 @@ class TestSoftGuards(TransactionCase):
         except ValueError:
             self.skipTest("needs base_only")
         self.assertTrue(self.env.ref("soft_guards_side.after_a_lookup_under_a_branch"))
+
+    def test_ref_under_a_test_of_either_model(self):
+        if "web.palette" in self.env or "soft.thing" in self.env:
+            self.assertTrue(self.env.ref("soft_guards_side.under_either_model"))
+
+    def test_ref_after_a_test_of_either_model(self):
+        if "web.palette" not in self.env and "soft.thing" not in self.env:
+            self.skipTest("needs base_only or soft_guards_side")
+        self.assertTrue(self.env.ref("soft_guards_side.after_either_model"))
+
+    def test_ref_after_a_test_of_both_models(self):
+        if "web.palette" not in self.env or "soft.thing" not in self.env:
+            self.skipTest("needs base_only and soft_guards_side")
+        self.assertTrue(self.env.ref("soft_guards_side.after_both_models"))
+
+    def test_ref_under_a_test_of_the_model_or_the_state_of_its_module(self):
+        modules = self.env["ir.module.module"]
+        if "soft.thing" in self.env or modules._get("soft_guards_side").state == "installed":
+            self.assertTrue(self.env.ref("soft_guards_side.under_the_model_or_its_module"))
+
+    def test_ref_under_a_search_of_two_modules(self):
+        modules = self.env["ir.module.module"]
+        if modules.search_count(
+            [("name", "in", ["base_only", "soft_guards_side"]), ("state", "=", "installed")]
+        ):
+            self.assertTrue(self.env.ref("soft_guards_side.under_a_search_of_two"))
+
+    def test_ref_under_a_search_of_its_module(self):
+        modules = self.env["ir.module.module"]
+        if modules.search_count([("name", "=", "soft_guards_side"), ("state", "=", "installed")]):
+            self.assertTrue(self.env.ref("soft_guards_side.under_a_search_of_its_module"))
+
+    def test_ref_after_a_lookup_in_a_with(self):
+        from odoo.tools import mute_logger
+
+        try:
+            with mute_logger("odoo.models"):
+                self.env.ref("soft_guards_side.thing")
+        except ValueError:
+            self.skipTest("needs soft_guards_side")
+        self.assertTrue(self.env.ref("soft_guards_side.after_a_with"))
+
+    def test_ref_after_an_inner_try(self):
+        try:
+            try:
+                self.env.ref("soft_guards_side.thing")
+            except KeyError:
+                pass
+        except ValueError:
+            self.skipTest("needs soft_guards_side")
+        self.assertTrue(self.env.ref("soft_guards_side.after_an_inner_try"))
+
+    def test_ref_after_a_catching_inner_try(self):
+        try:
+            try:
+                self.env.ref("soft_guards_side.thing")
+            except ValueError:
+                pass
+            self.env.ref("base_only.view_partner_color")
+        except ValueError:
+            self.skipTest("needs base_only")
+        self.assertTrue(self.env.ref("soft_guards_side.after_a_catching_inner_try"))
+
+    def test_ref_under_a_test_of_three_models_two_of_them_without_its_module(self):
+        modules = self.env["ir.module.module"]
+        if (
+            "soft.absent" in self.env
+            or "web.palette" in self.env
+            or modules._get("base_only").state == "installed"
+        ):
+            self.assertTrue(self.env.ref("soft_guards_side.under_three_tests"))

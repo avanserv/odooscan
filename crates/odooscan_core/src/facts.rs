@@ -1108,6 +1108,14 @@ pub struct XmlRef {
     pub pos: Pos,
 }
 
+/// The modules and models one way through a guard names.
+pub type Way = Vec<Subject>;
+
+/// What a passed guard shows installed: for each way it may have passed, what that way names, or
+/// `None` when it names nothing the scan reads, so that it may prove the module of any id. It
+/// always holds at least one way.
+pub type Proven = Option<Vec<Way>>;
+
 /// What a runtime test shows installed once it has passed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Subject {
@@ -1120,9 +1128,9 @@ pub enum Subject {
 #[derive(Debug)]
 pub struct GuardedRef {
     pub xml_ref: XmlRef,
-    /// What every one of those tests names, or `None` when one names nothing the scan reads, so
-    /// that it may prove the module of any id.
-    pub proven: Option<Vec<Subject>>,
+    /// For each way through those tests, what every test names on it, or `None` when one names
+    /// nothing the scan reads, so that it may prove the module of any id.
+    pub proven: Proven,
 }
 
 /// A `<field>` in a view arch. `path` holds the x2many fields whose subviews enclose it.

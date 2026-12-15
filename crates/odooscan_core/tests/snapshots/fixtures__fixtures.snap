@@ -2160,6 +2160,11 @@ custom/soft_guards/tests/test_soft_guards.py:209:38: OD302 'soft_guards_side.aft
 custom/soft_guards/tests/test_soft_guards.py:214:38: OD302 'soft_guards_side.after_an_unrelated_state' belongs to module soft_guards_side; add it to depends
 custom/soft_guards/tests/test_soft_guards.py:255:38: OD302 'soft_guards_side.after_a_lookup_that_does_not_raise' belongs to module soft_guards_side; add it to depends
 custom/soft_guards/tests/test_soft_guards.py:264:38: OD302 'soft_guards_side.after_a_lookup_under_a_branch' belongs to module soft_guards_side; add it to depends
+custom/soft_guards/tests/test_soft_guards.py:268:42: OD302 'soft_guards_side.under_either_model' belongs to module soft_guards_side; add it to depends
+custom/soft_guards/tests/test_soft_guards.py:273:38: OD302 'soft_guards_side.after_either_model' belongs to module soft_guards_side; add it to depends
+custom/soft_guards/tests/test_soft_guards.py:290:42: OD302 'soft_guards_side.under_a_search_of_two' belongs to module soft_guards_side; add it to depends
+custom/soft_guards/tests/test_soft_guards.py:326:38: OD302 'soft_guards_side.after_a_catching_inner_try' belongs to module soft_guards_side; add it to depends
+custom/soft_guards/tests/test_soft_guards.py:335:42: OD302 'soft_guards_side.under_three_tests' belongs to module soft_guards_side; add it to depends
 custom/soft_guards_both/__manifest__.py:4:17: OD521 nothing of module 'soft_guards' is used, nor of what only it brings
 custom/soft_guards_both/__manifest__.py:4:32: OD521 nothing of module 'soft_guards_side' is used, nor of what only it brings
 custom/soft_guards_both/tests/test_soft_guards_both.py:6:38: OD302 'soft_guards_heir.heir_thing' belongs to module soft_guards_heir; add it to depends

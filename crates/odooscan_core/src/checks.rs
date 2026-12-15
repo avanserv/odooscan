@@ -5272,17 +5272,19 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// A reference behind runtime tests to a module outside scope reports as an unguarded one would,
-    /// unless what the tests prove installed brings that module in. A test that names nothing the
-    /// scan reads, or what it does not index, may prove the module of any id.
+    /// unless what the tests prove installed brings that module in, on every way through them. A
+    /// test that names nothing the scan reads, or what it does not index, may prove the module of
+    /// any id. One report is enough, whatever the number of ways that miss the module.
     fn guarded_ref(&self, out: &mut Out<'m>, path: &'m Path, r: &GuardedRef) {
         let owner = r.xml_ref.id.split_once('.').unwrap_or_default().0;
         let Some(&mi) = self.index.by_name.get(owner).filter(|&&mi| !self.scope.sees(mi)) else {
             return self.py_ref(out, path, &r.xml_ref, false);
         };
-        let Some(guard) = r.proven.as_deref().and_then(|proven| self.guard_scope(proven)) else {
-            return;
-        };
-        if !guard.sees(mi) {
+        let reported = out.diags.len();
+        for way in r.proven.iter().flatten() {
+            let Some(guard) = self.guard_scope(way).filter(|guard| !guard.sees(mi)) else {
+                continue;
+            };
             let partial = self.index.partial_scope(&guard);
             Ctx {
                 scope: &guard,
@@ -5290,6 +5292,9 @@ impl<'m> Ctx<'_, 'm> {
                 ..*self
             }
             .py_ref(out, path, &r.xml_ref, true);
+            if out.diags.len() > reported {
+                return;
+            }
         }
     }
 
