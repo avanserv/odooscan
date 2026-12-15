@@ -14,6 +14,10 @@
         "data/rr.thing-bare.csv",
         "data/rr.thing-rows.csv",
         "data/rr.thing-lines.csv",
+        "data/presets.xml",
+        "data/ir.default.csv",
+        "data/preset.xml",
+        "data/owned.xml",
     ],
     "demo": [
         "demo/first.xml",

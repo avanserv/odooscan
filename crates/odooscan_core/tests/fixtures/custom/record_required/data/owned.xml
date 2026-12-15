@@ -1,0 +1,29 @@
+<odoo>
+    <record id="default_owned_by_name" model="ir.default">
+        <field name="field_id" search="[('model_id', '=', ref('model_rr_owned')), ('name', '=', 'by_name')]"/>
+        <field name="json_value">"x"</field>
+    </record>
+    <record id="default_owned_by_user" model="ir.default">
+        <field name="field_id" ref="field_rr_owned__by_user"/>
+        <field name="json_value">"x"</field>
+        <field name="user_id" ref="base.user_admin"/>
+    </record>
+    <record id="default_owned_by_company" model="ir.default">
+        <field name="field_id" ref="field_rr_owned__by_company"/>
+        <field name="json_value">"x"</field>
+        <field name="company_id" ref="company_other"/>
+    </record>
+    <record model="rr.owned"/>
+    <record model="rr.owned" context="{'lang': 'en_US'}"/>
+    <record model="rr.owned" uid="base.user_admin">
+        <field name="by_company">x</field>
+    </record>
+    <record model="rr.owned" context="{'allowed_company_ids': [ref('company_other')]}">
+        <field name="by_user">x</field>
+    </record>
+    <data context="{'allowed_company_ids': [ref('company_other')]}">
+        <record model="rr.owned">
+            <field name="by_user">x</field>
+        </record>
+    </data>
+</odoo>

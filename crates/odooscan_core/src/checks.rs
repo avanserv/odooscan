@@ -13,10 +13,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bundles::{self, XML_IN_BUNDLES};
 use crate::facts::{
-    AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview,
-    ArchValued, ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource,
-    DomainFact, Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass,
-    JsFacts, JsName, MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag,
+    AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview, ArchValued,
+    ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource, DomainFact,
+    Enclosing, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts,
+    JsName, Many2oneValue, MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag,
     RecordFact, RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature,
     Spanned, SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef,
     private_name,
@@ -3913,7 +3913,7 @@ impl<'m> Ctx<'_, 'm> {
         memo: &mut RequiredFields<'m>,
     ) {
         for write in file.facts.writes.iter().filter(|w| self.creates(w, file, loaded)) {
-            self.missing_required(out, &file.path, write, file.demo, memo);
+            self.missing_required(out, file, write, memo);
         }
     }
 
@@ -3943,14 +3943,13 @@ impl<'m> Ctx<'_, 'm> {
     fn missing_required(
         &self,
         out: &mut Out<'m>,
-        path: &'m Path,
+        file: &'m SourceFile<DataFacts>,
         write: &'m RecordWrite,
-        demo: bool,
         memo: &mut RequiredFields<'m>,
     ) {
         let given = Given {
             write,
-            demo,
+            at: file.rank.map(|rank| (rank, write.pos.line)),
             models: vec![],
         };
         let mut seen = FxHashSet::default();
@@ -3960,7 +3959,7 @@ impl<'m> Ctx<'_, 'm> {
             let message = format!(
                 "{model}.{field} is required and has no default, so creating this record fails if the column is NOT NULL; give the field a value"
             );
-            out.push(path, "OD324", write.pos, message);
+            out.push(&file.path, "OD324", write.pos, message);
         }
     }
 
@@ -3997,12 +3996,21 @@ impl<'m> Ctx<'_, 'm> {
         let children = given.models.split_last().map_or(&[][..], |(_, c)| c);
         write.fields.iter().any(|f| f.name == name)
             || write.context_defaults.iter().any(|d| d == name)
-            || given
-                .models
-                .iter()
-                .any(|m| self.index.ir_default(m, name, self.scope, given.demo))
+            || given.models.iter().any(|m| {
+                let zero = || self.zero_fills(m, name);
+                let reader = (self.mi, given.at);
+                self.index
+                    .ir_default((m, name), self.scope, reader, self.series, write.other_env, zero)
+            })
             || self.parent_decides(write, name)
             || children.iter().any(|m| self.hands_down_default(m, name))
+    }
+
+    /// Whether a default of `null` or `false` fills `name` of `model`, as the types Odoo stores as
+    /// 0 or False do (18.0 `odoo/fields.py:1512`, `:1541`, `:1671`).
+    fn zero_fills(&self, model: &'m str, name: &str) -> bool {
+        let zero = |t: &str| ["Boolean", "Integer", "Many2oneReference", "Float", "Monetary"].contains(&t);
+        self.written_field(model, name).is_none_or(|f| zero(f.ftype()))
     }
 
     /// Whether `child` redeclares the delegated field `name` with a default: `default_get` reads it
@@ -4574,7 +4582,7 @@ impl<'m> Ctx<'_, 'm> {
             .any(|(at, w)| w.fact.row_names_view(kind) && row_stays(at, w))
             || !self.bare_row_stays(writes, kind)
                 && self
-                    .held(writes, |a| !matches!(a.view_id, ActionViewId::Unset))
+                    .held(writes, |a| !matches!(a.view_id, Many2oneValue::Unset))
                     .any(|w| self.view_id_names(w, kind))
             || self
                 .held(writes, |a| a.context_kinds.is_some())
@@ -4686,12 +4694,12 @@ impl<'m> Ctx<'_, 'm> {
     /// the scan does not reach may be of any type.
     fn view_id_names(&self, write: &Placed<&ActionFact>, kind: &str) -> bool {
         match &write.fact.view_id {
-            ActionViewId::Ref(id) => {
+            Many2oneValue::Ref(id) => {
                 let id = full_id(&self.index.modules[write.module].name, id);
                 self.index.view_kind(id).is_none_or(|k| k == kind)
             }
-            ActionViewId::Unread => true,
-            ActionViewId::Unset | ActionViewId::Cleared => false,
+            Many2oneValue::Unread => true,
+            Many2oneValue::Unset | Many2oneValue::Cleared => false,
         }
     }
 
@@ -6062,8 +6070,8 @@ type RequiredFields<'m> = FxHashMap<&'m str, Rc<Required<'m>>>;
 #[derive(Clone)]
 struct Given<'m> {
     write: &'m RecordWrite,
-    /// It sits in a demo file.
-    demo: bool,
+    /// The rank of its file, and its line.
+    at: Option<(usize, u32)>,
     /// The model of the record, then each parent down to the one read.
     models: Vec<&'m str>,
 }

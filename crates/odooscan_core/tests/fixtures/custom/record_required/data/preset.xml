@@ -1,0 +1,7 @@
+<odoo>
+    <record id="preset_bare" model="rr.preset"/>
+    <record id="default_late" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__by_late_record"/>
+        <field name="json_value">"x"</field>
+    </record>
+</odoo>

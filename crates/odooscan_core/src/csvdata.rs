@@ -2,13 +2,13 @@ use ruff_text_size::TextSize;
 
 use crate::domain;
 use crate::facts::{
-    AccessRow, ActionValue, DataFacts, FieldWrite, Flag, Perms, Pos, RawDiag, RecordFact, RecordWrite, RuleFact,
-    RuleGroups, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    AccessRow, ActionValue, DataFacts, DefaultFact, FieldWrite, Flag, Many2oneValue, Perms, Pos, RawDiag, RecordFact,
+    RecordWrite, RuleFact, RuleGroups, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
 use crate::grants::PUBLIC_GROUPS;
 use crate::python::Locator;
 use crate::series::Series;
-use crate::xml::{PERM_FIELDS, literal, operation_perms, rule_domain_field};
+use crate::xml::{PERM_FIELDS, empty_json, literal, operation_perms, rule_domain_field};
 
 /// The first series that reads a data CSV from an `io.StringIO`, which splits lines at LF alone
 /// (18.0 `odoo/tools/convert.py:683`, 20.0 `:741`). Below, from 11.0, a `codecs` reader splits them
@@ -149,8 +149,39 @@ pub fn analyze(text: &str, model: &str, strict: &[LineBreaks]) -> DataFacts {
         if model == "ir.ui.view" {
             view_row(&mut facts, &row, &columns, pos);
         }
+        if model == "ir.default" {
+            default_row(&mut facts, &row, &columns, pos);
+        }
     }
     facts
+}
+
+/// An empty cell clears its field. Only a run tells the record a name or a database id finds.
+fn default_row(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, bool)], pos: Pos) {
+    if continues(row, columns) {
+        return;
+    }
+    let given = |name: &str| {
+        let named = |c: &str| database_field(c).unwrap_or(c) == name;
+        let i = columns.iter().position(|(c, _)| named(c))?;
+        Some((row.get(i).unwrap_or_default().trim(), columns[i].1))
+    };
+    let many2one = |name: &str| match given(name) {
+        None => Many2oneValue::Unset,
+        Some(("", _)) => Many2oneValue::Cleared,
+        Some((id, true)) => Many2oneValue::Ref(id.to_owned()),
+        Some(_) => Many2oneValue::Unread,
+    };
+    facts.defaults.push(DefaultFact {
+        id: row_id(row, columns),
+        pos,
+        field: many2one("field_id"),
+        names: None,
+        empty: given("json_value").map(|(text, _)| empty_json(text)),
+        user: many2one("user_id"),
+        company: many2one("company_id"),
+        conditional: given("condition").map(|(text, _)| !text.is_empty()),
+    });
 }
 
 fn column(columns: &[(&str, bool)], name: &str) -> Option<usize> {
@@ -225,6 +256,7 @@ fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, b
         nested_in: None,
         csv: true,
         context_defaults: vec![],
+        other_env: false,
         no_create: false,
     });
 }
@@ -823,6 +855,33 @@ mod tests {
         assert!(analyze("id,name\n,\n", "m", &[]).writes.is_empty());
         let facts = analyze("id,lines/name\nr,x\n,y\n", "m", &[]);
         assert_eq!(facts.writes.len(), 1);
+    }
+
+    #[test]
+    fn reads_an_ir_default_row() {
+        let facts = |header: &str, row: &str| analyze(&format!("{header}\n{row}\n"), "ir.default", &[]).defaults;
+        let by_ref = |id: &str| Many2oneValue::Ref(id.to_owned());
+        let header = "id,field_id:id,json_value,user_id/id,company_id/.id,condition";
+        let full = facts(header, r#"d,f,"""x""",u,1,a=1"#).remove(0);
+        assert_eq!((full.id.as_deref(), full.pos.line), (Some("d"), 2));
+        assert_eq!((full.field, full.names), (by_ref("f"), None));
+        assert_eq!((full.user, full.company), (by_ref("u"), Many2oneValue::Unread));
+        assert_eq!((full.empty, full.conditional), (Some(false), Some(true)));
+
+        let cleared = facts(header, "d,,,,,").remove(0);
+        assert_eq!(cleared.field, Many2oneValue::Cleared);
+        assert_eq!(
+            (cleared.user, cleared.company),
+            (Many2oneValue::Cleared, Many2oneValue::Cleared)
+        );
+        assert_eq!((cleared.empty, cleared.conditional), (Some(true), Some(false)));
+
+        let by_name = facts("field_id,json_value", "Name,null").remove(0);
+        assert_eq!((by_name.id, by_name.field), (None, Many2oneValue::Unread));
+        assert_eq!((by_name.user, by_name.conditional), (Many2oneValue::Unset, None));
+        assert_eq!(by_name.empty, Some(true));
+        assert!(facts(header, ",,,,,").is_empty());
+        assert!(analyze("id,json_value\nd,1\n", "m", &[]).defaults.is_empty());
     }
 
     fn access(header: &str, row: &str) -> DataFacts {

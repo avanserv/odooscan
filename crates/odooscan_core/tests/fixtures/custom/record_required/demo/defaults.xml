@@ -1,4 +1,8 @@
 <odoo>
     <function model="ir.default" name="set" eval="('rr.defaulted', 'name', 'x')"/>
     <record model="rr.defaulted"/>
+    <record id="default_by_demo" model="ir.default">
+        <field name="field_id" ref="field_rr_preset__by_demo"/>
+        <field name="json_value">"x"</field>
+    </record>
 </odoo>

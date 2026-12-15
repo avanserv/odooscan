@@ -7,6 +7,7 @@
         "data/before.xml",
         "data/calls.xml",
         "data/after.xml",
+        "data/presets.xml",
     ],
     "license": "LGPL-3",
 }

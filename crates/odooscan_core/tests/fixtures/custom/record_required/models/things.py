@@ -407,3 +407,40 @@ class RrHolder(RrHeld):
 
     held_id = fields.Many2one("rr.held", required=True, ondelete="cascade")
     note = fields.Char(required=True)
+
+
+class RrPreset(models.Model):
+    _name = "rr.preset"
+    _description = "Given its defaults by ir.default records"
+
+    by_ref = fields.Char(required=True)
+    by_eval = fields.Char(required=True)
+    by_search = fields.Char(required=True)
+    by_row = fields.Char(required=True)
+    flag = fields.Boolean(required=True)
+    for_root = fields.Char(required=True)
+    for_main = fields.Char(required=True)
+    for_all = fields.Char(required=True)
+    rewritten = fields.Char(required=True)
+    by_null = fields.Char(required=True)
+    for_other_user = fields.Char(required=True)
+    for_other_company = fields.Char(required=True)
+    on_condition = fields.Char(required=True)
+    by_demo = fields.Char(required=True)
+    by_late_record = fields.Char(required=True)
+    by_late_call = fields.Char(required=True)
+    count = fields.Integer(required=True)
+    source_model = fields.Char()
+    source_id = fields.Many2oneReference(model_field="source_model", required=True)
+    ratio = fields.Float(required=True)
+    currency_id = fields.Many2one("res.currency")
+    amount = fields.Monetary(required=True)
+
+
+class RrOwned(models.Model):
+    _name = "rr.owned"
+    _description = "Given its defaults for one user and one company"
+
+    by_user = fields.Char(required=True)
+    by_company = fields.Char(required=True)
+    by_name = fields.Char(required=True)
