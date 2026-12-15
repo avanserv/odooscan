@@ -2,8 +2,8 @@ use ruff_text_size::TextSize;
 
 use crate::domain;
 use crate::facts::{
-    AccessRow, ActionValue, DataFacts, DefaultFact, FieldWrite, Flag, Many2oneValue, Perms, Pos, RawDiag, RecordFact,
-    RecordWrite, RuleFact, RuleGroups, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
+    AccessRow, ActionValue, DataFacts, DefaultFact, FieldWrite, Flag, Many2oneValue, NestedColumn, Perms, Pos, RawDiag,
+    RecordFact, RecordWrite, RuleFact, RuleGroups, Spanned, ViewFact, WrittenValue, XmlDef, XmlRef,
 };
 use crate::grants::PUBLIC_GROUPS;
 use crate::python::Locator;
@@ -14,6 +14,20 @@ use crate::xml::{PERM_FIELDS, empty_json, literal, operation_perms, rule_domain_
 /// (18.0 `odoo/tools/convert.py:683`, 20.0 `:741`). Below, from 11.0, a `codecs` reader splits them
 /// as `str.splitlines` does.
 const STRING_IO: Series = Series { major: 18, minor: 0 };
+
+/// The first series whose loader skips a `name@fr` of a record or a CSV column, which the load of a
+/// language's terms reads as a translation (`b7f05277026a`; 20.0 `odoo/tools/convert.py:415-416`,
+/// `:748-752`). saas~18.1 sends the name on to `create`, or the import refuses it.
+pub const DATA_TRANSLATIONS: Series = Series { major: 18, minor: 2 };
+
+/// The first series whose import creates a record nested in a one2many under the XML id of its
+/// `/id` cell when no record has it (`5ac04570f129`; 18.0
+/// `odoo/addons/base/models/ir_fields.py:753-756`, `odoo/models.py:5096-5110`). Before, it refuses
+/// the file.
+const NESTED_IDS: Series = Series { major: 13, minor: 1 };
+
+/// The subfields that name a record of a relational field rather than set one of its fields.
+const REFERENCES: &[&str] = &["id", ".id"];
 
 /// The most characters Python's `csv` reads into one cell, `csv.field_size_limit()` by default.
 const FIELD_LIMIT: usize = 131_072;
@@ -81,13 +95,20 @@ pub fn undecoded(pos: Pos) -> DataFacts {
     }
 }
 
+/// The facts of a data CSV an Odoo of an unknown series loads.
+#[cfg(test)]
+pub fn analyze(text: &str, model: &str, strict: &[LineBreaks]) -> DataFacts {
+    analyze_on(text, model, strict, None)
+}
+
 /// A data CSV is named after its model; its header names fields, with `:id` or `/id` for
 /// references. `strict` gives the line breaks of each series a file Odoo loads may target, none for
 /// a file it does not load. The import fails only when every one refuses, so a module that may
 /// target a series that loads the file is not told it fails; the first gives the place and the
 /// reason. A refused file is `unreadable` and holds no other fact: Odoo stops the install on it and
 /// keeps no row. One it loads may still lose data, as the newest series' reader reads it.
-pub fn analyze(text: &str, model: &str, strict: &[LineBreaks]) -> DataFacts {
+/// `database` is the series of the Odoo that loads the file.
+pub fn analyze_on(text: &str, model: &str, strict: &[LineBreaks], database: Option<Series>) -> DataFacts {
     let mut facts = DataFacts {
         is_data: true,
         ..DataFacts::default()
@@ -124,25 +145,14 @@ pub fn analyze(text: &str, model: &str, strict: &[LineBreaks]) -> DataFacts {
         line: line as u32,
         col: 1,
     };
-    facts.records.push(RecordFact {
-        model: Spanned {
-            value: model.to_owned(),
-            pos: at(1),
-        },
-        fields: columns
-            .iter()
-            .filter(|(c, _)| *c != "id")
-            .map(|(c, _)| Spanned {
-                value: database_field(c).unwrap_or(c).to_owned(),
-                pos: at(1),
-            })
-            .collect(),
-        csv: true,
-    });
+    let mut filled = vec![false; header.len()];
     for row in reader.records() {
         let Ok(row) = row else { continue };
         let pos = at(row.position().map_or(1, |p| p.line()));
-        row_ids(&mut facts, &row, &columns, model, pos);
+        for (filled, cell) in filled.iter_mut().zip(row.iter()) {
+            *filled |= !cell.is_empty();
+        }
+        row_ids(&mut facts, &row, &columns, model, pos, database);
         row_write(&mut facts, &row, &columns, model, pos);
         access_row(&mut facts, &row, &columns, model, pos);
         rule_row(&mut facts, &row, &columns, model, pos);
@@ -154,6 +164,72 @@ pub fn analyze(text: &str, model: &str, strict: &[LineBreaks]) -> DataFacts {
         }
     }
     facts
+        .records
+        .push(record_fact(&header, &filled, model, at(1), database));
+    facts
+}
+
+/// What the columns name, each field of `model` once. `filled` says which columns hold a value.
+fn record_fact(
+    header: &csv::StringRecord,
+    filled: &[bool],
+    model: &str,
+    pos: Pos,
+    database: Option<Series>,
+) -> RecordFact {
+    let spanned = |value: &str| Spanned {
+        value: value.to_owned(),
+        pos,
+    };
+    let imported = |column: &str| !column.contains('@') || database.is_some_and(|s| s < DATA_TRANSLATIONS);
+    let values = header.iter().zip(filled).filter(|&(c, filled)| *filled && imported(c));
+    let values: Vec<Vec<String>> = values.map(|(c, _)| column_path(c)).collect();
+    let mut record = RecordFact {
+        model: spanned(model),
+        fields: vec![],
+        nested: vec![],
+        csv: true,
+    };
+    for column in header {
+        let mut path = column_path(column);
+        let end = path.iter().position(|s| REFERENCES.contains(&s.as_str()));
+        path.truncate(end.unwrap_or(path.len()));
+        if path.is_empty() || (path.len() > 1 && !imported(column)) {
+            continue;
+        }
+        if !record.fields.iter().any(|f| f.value == path[0]) {
+            record.fields.push(spanned(&path[0]));
+        }
+        let shared = |v: &Vec<String>| v.iter().zip(&path).take_while(|(a, b)| a == b).count();
+        // Without a row, the import looks no further than the first step.
+        if let Some(filled) = values.iter().map(shared).max().filter(|_| path.len() > 1) {
+            let column = column.to_owned();
+            record.nested.push(NestedColumn {
+                path,
+                column,
+                pos,
+                filled,
+            });
+        }
+    }
+    record
+}
+
+/// The steps of a column, as Odoo splits its name (18.0 `odoo/models.py:165-176`, 20.0
+/// `odoo/orm/models.py:137-148`).
+fn column_path(column: &str) -> Vec<String> {
+    let slashed = |text: &str, mark: &str, step: &str| {
+        let mut parts = text.split(mark);
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            let apart = out.is_empty() || out.ends_with('/');
+            out.push_str(if apart { mark } else { step });
+            out.push_str(part);
+        }
+        out
+    };
+    let fixed = slashed(&slashed(column, ".id", "/.id"), ":id", "/id");
+    fixed.split('/').map(str::to_owned).collect()
 }
 
 /// An empty cell clears its field. Only a run tells the record a name or a database id finds.
@@ -188,7 +264,14 @@ fn column(columns: &[(&str, bool)], name: &str) -> Option<usize> {
     columns.iter().position(|(c, _)| *c == name)
 }
 
-fn row_ids(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, bool)], model: &str, pos: Pos) {
+fn row_ids(
+    facts: &mut DataFacts,
+    row: &csv::StringRecord,
+    columns: &[(&str, bool)],
+    model: &str,
+    pos: Pos,
+    database: Option<Series>,
+) {
     if let Some(id) = column(columns, "id").and_then(|i| row.get(i)).filter(|v| !v.is_empty()) {
         facts.defs.push(XmlDef {
             id: id.to_owned(),
@@ -196,17 +279,44 @@ fn row_ids(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, boo
             pos,
             themed: false,
             assigned: false,
+            nested: false,
             no_create: false,
         });
     }
-    for (i, (_, is_ref)) in columns.iter().enumerate() {
+    let creates = database.is_none_or(|s| s >= NESTED_IDS);
+    for (i, (field, is_ref)) in columns.iter().enumerate() {
         if !is_ref {
             continue;
         }
-        for id in ref_ids(row.get(i).unwrap_or("")) {
-            facts.refs.push(XmlRef { id: id.to_owned(), pos });
+        let cell = row.get(i).unwrap_or("");
+        if !(creates && creates_nested(columns, field)) {
+            let refs = ref_ids(cell).map(|id| XmlRef { id: id.to_owned(), pos });
+            facts.refs.extend(refs);
+        } else if !cell.is_empty() {
+            facts.defs.push(XmlDef {
+                id: cell.to_owned(),
+                model: None,
+                pos,
+                themed: false,
+                assigned: false,
+                nested: true,
+                no_create: false,
+            });
         }
     }
+}
+
+/// Whether a column beside the reference column `field` sets a field of the records it names, so
+/// the import creates the ones it does not find. A column of a translation is none: the loader
+/// skips it, or the import refuses the file.
+fn creates_nested(columns: &[(&str, bool)], field: &str) -> bool {
+    let subfield = |column: &str| {
+        column
+            .strip_prefix(field)?
+            .strip_prefix('/')
+            .map(|step| step != ".id" && !step.contains('@'))
+    };
+    columns.iter().any(|(column, _)| subfield(column) == Some(true))
 }
 
 /// Whether a column holds a field of the rows nested in a field of the record.
@@ -218,15 +328,15 @@ fn nested_column(column: &str) -> bool {
 /// record above, and Odoo skips a row of empty cells.
 fn continues(row: &csv::StringRecord, columns: &[(&str, bool)]) -> bool {
     let mut cells = columns.iter().zip(row.iter());
-    !cells.any(|((column, _), cell)| !nested_column(column) && !cell.is_empty())
+    let nested = |column: &str, is_ref: bool| nested_column(column) || (is_ref && creates_nested(columns, column));
+    !cells.any(|(&(column, is_ref), cell)| !nested(column, is_ref) && !cell.is_empty())
 }
 
 /// What a row writes to the fields of its record. A database id or a nested `a/b` column replaces
-/// the field with what only a run tells, and an empty cell clears it.
+/// the field with what only a run tells, and an empty cell clears it. A row that continues the record
+/// above creates none, and gives it only the ids it names.
 fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, bool)], model: &str, pos: Pos) {
-    if continues(row, columns) {
-        return;
-    }
+    let continues = continues(row, columns);
     let mut fields = vec![];
     for (i, (column, is_ref)) in columns.iter().enumerate().filter(|(_, (c, _))| *c != "id") {
         let spanned = |value: &str| Spanned {
@@ -248,6 +358,12 @@ fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, b
             incremental: false,
         });
     }
+    if continues {
+        fields.retain(|f| matches!(f.value, WrittenValue::Ids(_)));
+        if fields.is_empty() {
+            return;
+        }
+    }
     facts.writes.push(RecordWrite {
         id: row_id(row, columns),
         model: model.to_owned(),
@@ -257,7 +373,7 @@ fn row_write(facts: &mut DataFacts, row: &csv::StringRecord, columns: &[(&str, b
         csv: true,
         context_defaults: vec![],
         other_env: false,
-        no_create: false,
+        no_create: continues,
     });
 }
 
@@ -855,6 +971,92 @@ mod tests {
         assert!(analyze("id,name\n,\n", "m", &[]).writes.is_empty());
         let facts = analyze("id,lines/name\nr,x\n,y\n", "m", &[]);
         assert_eq!(facts.writes.len(), 1);
+    }
+
+    #[test]
+    fn a_row_with_the_id_of_a_nested_record_alone_continues_the_one_above() {
+        let creates = |header: &str| {
+            let writes = analyze(&format!("{header}\nr,x,y\n,z,\n"), "m", &[]).writes;
+            writes.iter().map(|w| !w.no_create).collect::<Vec<_>>()
+        };
+        assert_eq!(creates("id,a/id,a/b"), [true, false]);
+        assert_eq!(creates("id,a/id,b"), [true, true]);
+    }
+
+    #[test]
+    fn splits_a_column_as_the_import_does() {
+        for (column, path) in [
+            ("a", "a"),
+            ("a/b", "a b"),
+            (".id", ".id"),
+            ("a.id", "a .id"),
+            ("a/.id", "a .id"),
+            ("a:id", "a id"),
+            ("a/b:id", "a b id"),
+            ("a.idx", "a .idx"),
+            (":id", ":id"),
+            ("a.b", "a.b"),
+        ] {
+            assert_eq!(column_path(column).join(" "), path, "{column}");
+        }
+    }
+
+    /// The fields the columns of `text` name, then the nested ones with the steps some row fills.
+    fn named(text: &str, database: Option<&str>) -> String {
+        let facts = analyze_on(text, "m", &[], database.and_then(Series::parse));
+        let record = &facts.records[0];
+        let fields = record.fields.iter().map(|f| f.value.clone());
+        let nested = record
+            .nested
+            .iter()
+            .map(|c| format!("{}:{}", c.path.join("/"), c.filled));
+        fields.chain(nested).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_nested_column_keeps_how_far_a_row_fills_it() {
+        let header = "id,.id,a/b,a/c/d,a/c/id,e:id,e/.id";
+        assert_eq!(named(&format!("{header}\n"), None), "a e");
+        assert_eq!(named(&format!("{header}\n,,,,,,\n"), None), "a e");
+        assert_eq!(named(&format!("{header}\nr,,,,,,\n"), None), "a e a/b:0 a/c/d:0 a/c:0");
+        assert_eq!(named(&format!("{header}\nr,,x,,,,\n"), None), "a e a/b:2 a/c/d:1 a/c:1");
+        assert_eq!(named(&format!("{header}\nr,,,,x,,\n"), None), "a e a/b:1 a/c/d:2 a/c:2");
+    }
+
+    #[test]
+    fn a_nested_translation_is_no_column_of_the_import_from_saas_18_2() {
+        let text = "id,a/b,a/c@fr\nr,,x\n";
+        for series in [None, Some("saas~18.2")] {
+            assert_eq!(named(text, series), "a a/b:0", "{series:?}");
+        }
+        assert_eq!(named(text, Some("saas~18.1")), "a a/b:1 a/c@fr:2");
+        assert_eq!(named("id,a/b@fr\nr,x\n", None), "");
+    }
+
+    #[test]
+    fn an_id_beside_a_nested_field_names_a_record_the_import_creates() {
+        for (header, creates) in [
+            ("a/id,a/b", true),
+            ("a:id,a/b/id", true),
+            ("a/b/id,a/b/c", true),
+            ("a/id,a/b@fr", false),
+            ("a/id,a/.id", false),
+            ("a/id,ab/c", false),
+            ("a/b/id,a/c", false),
+            ("a/id,b", false),
+        ] {
+            for (series, creating) in [(None, true), (Some("saas~13.1"), true), (Some("13.0"), false)] {
+                let text = format!("{header}\n\"x,y\",\n");
+                let facts = analyze_on(&text, "m", &[], series.and_then(Series::parse));
+                let defs: Vec<_> = facts.defs.iter().map(|d| (d.id.as_str(), d.nested)).collect();
+                let refs: Vec<&str> = facts.refs.iter().map(|r| r.id.as_str()).collect();
+                if creates && creating {
+                    assert_eq!((defs, refs), (vec![("x,y", true)], vec![]), "{header} {series:?}");
+                } else {
+                    assert_eq!((defs, refs), (vec![], vec!["x", "y"]), "{header} {series:?}");
+                }
+            }
+        }
     }
 
     #[test]

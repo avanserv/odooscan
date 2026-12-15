@@ -222,6 +222,7 @@ impl Walker<'_> {
                 pos,
                 themed: matches!(tag, "template" | "asset"),
                 assigned: false,
+                nested: false,
                 no_create: matches!(tag, "record" | "template") && no_create(node),
             });
         }
@@ -276,6 +277,7 @@ impl Walker<'_> {
                     pos,
                     themed: false,
                     assigned: true,
+                    nested: false,
                     no_create: false,
                 });
             }
@@ -446,6 +448,7 @@ impl Walker<'_> {
                 pos: self.pos(node),
             },
             fields: vec![],
+            nested: vec![],
             csv: false,
         };
         let mut view = ViewFact {

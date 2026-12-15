@@ -1071,7 +1071,7 @@ impl ModuleContext<'_> {
         } else {
             &[]
         };
-        csvdata::analyze(text, &loads_into(path), lines)
+        csvdata::analyze_on(text, &loads_into(path), lines, self.database)
     }
 }
 

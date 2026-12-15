@@ -1,0 +1,3 @@
+id,name,model,field_id/id,field_id/name,field_id/ttype
+model_cp_slip,Slip,x_cp_slip,field_cp_slip_title,x_title,char
+,,,field_cp_slip_size,x_size,integer

@@ -1,0 +1,5 @@
+<odoo>
+    <record id="part_too_early" model="cp.part">
+        <field name="line_id" ref="line_made"/>
+    </record>
+</odoo>

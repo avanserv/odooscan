@@ -1084,6 +1084,9 @@ pub struct XmlDef {
     pub themed: bool,
     /// The id is given to an existing record, which a `<record>` with that id may then update.
     pub assigned: bool,
+    /// The `/id` cell of a nested CSV column, which names a record of the field's comodel: one that
+    /// has the id, else one the import creates.
+    pub nested: bool,
     /// A `<record>` or `<template>` whose `forcecreate` is false. No other tag reads the attribute.
     pub no_create: bool,
 }
@@ -1332,7 +1335,21 @@ pub struct ViewFact {
 pub struct RecordFact {
     pub model: Spanned<String>,
     pub fields: Vec<Spanned<String>>,
+    pub nested: Vec<NestedColumn>,
     pub csv: bool,
+}
+
+/// A CSV column such as `line_ids/name`, which goes through a field of the model to one of its
+/// records.
+#[derive(Debug)]
+pub struct NestedColumn {
+    /// The field each step names, without a last `id` or `.id`.
+    pub path: Vec<String>,
+    /// The column as the header spells it.
+    pub column: String,
+    pub pos: Pos,
+    /// How many of the first steps of `path` lead to a cell some row fills, in any column.
+    pub filled: usize,
 }
 
 /// What one `<field>` or CSV cell writes, as far as its text tells without a run.
@@ -1380,7 +1397,8 @@ pub struct RecordWrite {
     /// A `uid` or a `context` of the same elements may make it load as another user or for another
     /// company than the superuser and its own.
     pub other_env: bool,
-    /// `forcecreate` is false, so the author expects the record to exist.
+    /// `forcecreate` is false, so the author expects the record to exist, or a CSV row continues the
+    /// record above it.
     pub no_create: bool,
 }
 

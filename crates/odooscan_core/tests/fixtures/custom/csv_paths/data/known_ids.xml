@@ -1,0 +1,8 @@
+<odoo>
+    <record id="line_known" model="cp.line">
+        <field name="name">Known</field>
+    </record>
+    <record id="line_tagged_with_a_line" model="cp.line">
+        <field name="tag_id" ref="line_known"/>
+    </record>
+</odoo>

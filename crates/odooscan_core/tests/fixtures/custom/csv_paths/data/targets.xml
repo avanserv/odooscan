@@ -1,0 +1,12 @@
+<odoo>
+    <record id="tag_red" model="cp.tag">
+        <field name="name">Red</field>
+    </record>
+    <record id="partner_first" model="res.partner">
+        <field name="name">First</field>
+    </record>
+    <record id="order_with_attributes" model="cp.order">
+        <field name="name">Attributes</field>
+        <field name="line_attributes" eval="[{'name': 'shade', 'string': 'Shade', 'type': 'char'}]"/>
+    </record>
+</odoo>
