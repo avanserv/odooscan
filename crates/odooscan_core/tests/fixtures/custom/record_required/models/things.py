@@ -444,3 +444,121 @@ class RrOwned(models.Model):
     by_user = fields.Char(required=True)
     by_company = fields.Char(required=True)
     by_name = fields.Char(required=True)
+
+
+class RrLogged(models.Model):
+    _name = "rr.logged"
+    _description = "Redeclares the fields Odoo fills on a create"
+
+    create_date = fields.Datetime(required=True)
+    create_uid = fields.Many2one("res.users", required=True)
+    write_date = fields.Datetime(required=True)
+    write_uid = fields.Many2one("res.users", required=True)
+
+
+class RrLoggedWizard(models.TransientModel):
+    _name = "rr.logged.wizard"
+    _description = "Transient, so Odoo requires it to log access"
+
+    create_date = fields.Datetime(required=True)
+
+
+class RrLoggedMixin(models.AbstractModel):
+    _name = "rr.logged.mixin"
+    _description = "Its own setting does not reach its heirs"
+    _log_access = False
+
+    create_date = fields.Datetime(required=True)
+
+
+class RrLoggedMixed(models.Model):
+    _name = "rr.logged.mixed"
+    _inherit = ["rr.logged.mixin"]
+    _description = "Given the field by a mixin"
+
+
+class RrLoggedChild(models.Model):
+    _name = "rr.logged.child"
+    _description = "Creates the parent that holds the fields"
+    _inherits = {"rr.logged": "logged_id"}
+
+    logged_id = fields.Many2one("rr.logged", required=True, ondelete="cascade")
+
+
+class RrLoggedAgain(models.Model):
+    _name = "rr.logged.again"
+    _description = "Logs access by its last class"
+    _log_access = False
+
+    create_date = fields.Datetime(required=True)
+    create_uid = fields.Many2one("res.users", required=True)
+    write_date = fields.Datetime(required=True)
+    write_uid = fields.Many2one("res.users", required=True)
+
+
+class RrLoggedAgainOn(models.Model):
+    _inherit = "rr.logged.again"
+    _log_access = True
+
+
+class RrLoggedUnread(models.Model):
+    _name = "rr.logged.unread"
+    _description = "Logs access by an expression"
+    _log_access = bool(1)
+
+    create_date = fields.Datetime(required=True)
+
+
+class RrLoggedTyped(models.Model):
+    _name = "rr.logged.typed"
+    _description = "Other types that hold the value"
+
+    create_date = fields.Date(required=True)
+    create_uid = fields.Integer(required=True)
+    write_date = fields.Char(required=True)
+    write_uid = fields.Char(required=True)
+
+
+class RrLoggedText(models.Model):
+    _name = "rr.logged.text"
+    _description = "The last types that hold the value"
+
+    create_date = fields.Text(required=True)
+    create_uid = fields.Float(required=True)
+    write_uid = fields.Text(required=True)
+
+
+class RrUnlogged(models.Model):
+    _name = "rr.unlogged"
+    _description = "Does not log access"
+    _log_access = False
+
+    create_date = fields.Datetime(required=True)
+    create_uid = fields.Many2one("res.users", required=True)
+
+
+class RrUnloggedLater(models.Model):
+    _name = "rr.unlogged.later"
+    _description = "Stops logging access in its last class"
+    _log_access = True
+
+    create_date = fields.Datetime(required=True)
+
+
+class RrUnloggedLaterOff(models.Model):
+    _inherit = "rr.unlogged.later"
+    _log_access = False
+
+
+class RrLoggedRefused(models.Model):
+    _name = "rr.logged.refused"
+    _description = "A type that refuses the value"
+
+    create_date = fields.Integer(required=True)
+
+
+class RrLoggedAbstract(models.AbstractModel):
+    _name = "rr.logged.abstract"
+    _description = "Has no table, so a create fails"
+
+    create_date = fields.Datetime(required=True)

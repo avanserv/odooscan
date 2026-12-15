@@ -18,3 +18,10 @@ class RnLegacyHidden(models.Model):
     _defaults = DEFAULTS
 
     code = fields.Char(required=True)
+
+
+class RnLogged(models.Model):
+    _name = "rn.logged"
+    _description = "Redeclares a field Odoo fills on a create"
+
+    create_date = fields.Datetime(required=True)

@@ -18,6 +18,7 @@
         "data/ir.default.csv",
         "data/preset.xml",
         "data/owned.xml",
+        "data/logged.xml",
     ],
     "demo": [
         "demo/first.xml",
