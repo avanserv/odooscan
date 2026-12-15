@@ -155,6 +155,7 @@ class IrProperty(models.Model):
 class IrModel(models.Model):
     _name = "ir.model"
 
+    name = fields.Char()
     model = fields.Char()
     field_id = fields.One2many("ir.model.fields", "model_id")
     rule_ids = fields.One2many("ir.rule", "model_id")

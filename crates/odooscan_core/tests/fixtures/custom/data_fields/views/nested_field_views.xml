@@ -1,0 +1,102 @@
+<odoo>
+    <record id="view_partner_nested_form" model="ir.ui.view">
+        <field name="name">partner form of fields nested in their model</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="x_nested"/>
+                <field name="x_nested_base"/>
+                <field name="x_gadget_note"/>
+                <field name="x_gadget_ref"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_partner_nested_search" model="ir.ui.view">
+        <field name="name">partner search past a nested field</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <search>
+                <filter name="by_country" string="Country" domain="[('x_nested_country_id.name', '=', 'Belgium')]"/>
+                <filter name="by_nothing" string="Nothing" domain="[('x_nested_country_id.no_country_field', '=', 'a')]"/>
+            </search>
+        </field>
+    </record>
+    <record id="view_country_command_form" model="ir.ui.view">
+        <field name="name">country form of a field a command creates</field>
+        <field name="model">res.country</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="x_command"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_currency_command_form" model="ir.ui.view">
+        <field name="name">currency form of fields only a run names</field>
+        <field name="model">res.currency</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_iban"/>
+                <field name="no_prefix"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_company_prefix_form" model="ir.ui.view">
+        <field name="name">company form of a field only a run names</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_colour"/>
+                <field name="no_prefix"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_x_gadget_form" model="ir.ui.view">
+        <field name="name">gadget form</field>
+        <field name="model">x_gadget</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_gadget_note"/>
+                <field name="x_gadget_ref"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_partner_loaded_form" model="ir.ui.view">
+        <field name="name">partner form of fields other files give</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_mentioned_command"/>
+                <field name="x_mentioned_note"/>
+                <field name="x_rack_note"/>
+                <field name="x_demo_nested"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_country_demo_form" model="ir.ui.view">
+        <field name="name">country form of a field of demo data</field>
+        <field name="model">res.country</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_demo_command"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_x_rack_form" model="ir.ui.view">
+        <field name="name">rack form</field>
+        <field name="model">x_rack</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_rack_note"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_x_mentioned_form" model="ir.ui.view">
+        <field name="name">form of a model code loads</field>
+        <field name="model">x_mentioned_model</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_mentioned_note"/>
+            </form>
+        </field>
+    </record>
+</odoo>

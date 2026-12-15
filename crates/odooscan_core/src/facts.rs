@@ -8,9 +8,9 @@ use crate::fix::Fix;
 use crate::manifest::AssetEntry;
 use crate::rules::Severity;
 
-/// The type of a field the scan cannot tell: an `ir.model.fields` record gives no `ttype` it can
-/// read, or a `model` that `Index::model_of_record` cannot use, as its creating write gives none or
-/// another; or a field class's name stands for two types.
+/// The type of a field the scan cannot tell: an `ir.model.fields` record gives no `ttype` or no
+/// `name` it can read, or a `model` that `Index::model_of_record` cannot use, as its creating write
+/// gives none or another; or a field class's name stands for two types.
 pub(crate) const UNREAD_TYPE: &str = "Unread";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1355,6 +1355,16 @@ pub struct FieldWrite {
     pub incremental: bool,
 }
 
+/// The record whose `<field>` encloses another, or writes it by an x2many command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Enclosing {
+    pub model: String,
+    pub field: String,
+    pub id: Option<String>,
+    /// The name an `ir.model` record gives the model it creates.
+    pub named: Option<String>,
+}
+
 /// One write of a data file to a record: a `<record>` or a CSV row.
 #[derive(Debug)]
 pub struct RecordWrite {
@@ -1363,8 +1373,7 @@ pub struct RecordWrite {
     pub pos: Pos,
     /// The value each field ends on: the last `<field>` of a name replaces those before.
     pub fields: Vec<FieldWrite>,
-    /// The model and the field whose `<field>` encloses the record.
-    pub nested_in: Option<(String, String)>,
+    pub nested_in: Option<Enclosing>,
     pub csv: bool,
     /// The fields a `default_*` key names in the `context` of the record or of the roots around it.
     pub context_defaults: Vec<String>,
@@ -1610,6 +1619,10 @@ pub struct DataFacts {
     pub view_keys: Vec<String>,
     pub records: Vec<RecordFact>,
     pub writes: Vec<RecordWrite>,
+    /// The `ir.model.fields` records the `field_id` of an `ir.model` creates or updates by command,
+    /// with an unread `name` for those only a run tells. Apart from `writes`, whose values OD321
+    /// and OD322 check.
+    pub field_rows: Vec<RecordWrite>,
     /// Domains and `group_by` fields of window actions, on their `res_model`.
     pub action_domains: Vec<DomainFact>,
     pub actions: Vec<ActionFact>,

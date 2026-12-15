@@ -1,0 +1,274 @@
+<odoo>
+    <!-- Each spec locates a field of the subview on place.line, not one of the view's model. -->
+    <record id="view_order_form" model="ir.ui.view">
+        <field name="name">order form</field>
+        <field name="model">place.order</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="line_ids">
+                    <tree>
+                        <field name="x_code"/>
+                    </tree>
+                    <calendar date_start="x_start">
+                        <filter name="kind_id"/>
+                    </calendar>
+                </field>
+            </form>
+        </field>
+    </record>
+    <record id="view_order_form_line" model="ir.ui.view">
+        <field name="name">order form beside a field of the line</field>
+        <field name="model">place.order</field>
+        <field name="inherit_id" ref="view_order_form"/>
+        <field name="arch" type="xml">
+            <field name="x_code" position="after">
+                <field name="qty"/>
+                <field name="kind_id" domain="[('rate', '>', 0)]"/>
+            </field>
+        </field>
+    </record>
+    <record id="view_bill_form" model="ir.ui.view">
+        <field name="name">bill form</field>
+        <field name="model">place.bill</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="x_own"/>
+                <field name="line_ids">
+                    <tree>
+                        <field name="x_code"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+    <record id="view_bill_form_line" model="ir.ui.view">
+        <field name="name">bill form beside a field of the line</field>
+        <field name="model">place.bill</field>
+        <field name="inherit_id" ref="view_bill_form"/>
+        <field name="arch" type="xml">
+            <field name="x_code" position="after">
+                <field name="qty"/>
+                <field name="kind_id" domain="[('rate', '>', 0)]"/>
+            </field>
+        </field>
+    </record>
+    <record id="view_visit_form" model="ir.ui.view">
+        <field name="name">visit form</field>
+        <field name="model">place.visit</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="line_ids">
+                    <tree>
+                        <field name="x_place_tag"/>
+                    </tree>
+                    <form>
+                        <field name="x_place_part_ids">
+                            <tree>
+                                <field name="name"/>
+                            </tree>
+                        </field>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+    <record id="view_visit_form_line" model="ir.ui.view">
+        <field name="name">visit form beside a field of the line</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form"/>
+        <field name="arch" type="xml">
+            <field name="x_place_tag" position="after">
+                <field name="qty"/>
+                <field name="kind_id" domain="[('rate', '>', 0)]"/>
+            </field>
+        </field>
+    </record>
+    <record id="view_visit_form_part" model="ir.ui.view">
+        <field name="name">visit form inside a field of the line</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='x_place_part_ids']/tree/field[@name='name']" position="after">
+                <field name="rate"/>
+            </xpath>
+            <xpath expr="//field[@name='x_place_part_ids']/tree" position="inside">
+                <button name="action_weigh" type="object" string="Weigh"/>
+            </xpath>
+        </field>
+    </record>
+    <record id="view_tour_form" model="ir.ui.view">
+        <field name="name">tour form</field>
+        <field name="model">place.tour</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="line_ids">
+                    <tree>
+                        <field name="x_mixed"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+    <record id="view_tour_form_line" model="ir.ui.view">
+        <field name="name">tour form beside a field of the line</field>
+        <field name="model">place.tour</field>
+        <field name="inherit_id" ref="view_tour_form"/>
+        <field name="arch" type="xml">
+            <field name="x_mixed" position="after">
+                <field name="qty"/>
+                <field name="kind_id" domain="[('rate', '>', 0)]"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The calendar of the line loads x_start, and the filter puts the field there. -->
+    <record id="view_order_form_calendar" model="ir.ui.view">
+        <field name="name">order form beside a filter of the line</field>
+        <field name="model">place.order</field>
+        <field name="inherit_id" ref="view_order_form"/>
+        <field name="arch" type="xml">
+            <filter name="kind_id" position="after">
+                <field name="name" invisible="x_start"/>
+            </filter>
+        </field>
+    </record>
+
+    <!-- A record of place.bill names this one, so the spec is on that model. -->
+    <record id="view_bill_form_own" model="ir.ui.view">
+        <field name="name">bill form beside a field of its own</field>
+        <field name="model">place.bill</field>
+        <field name="inherit_id" ref="view_bill_form"/>
+        <field name="arch" type="xml">
+            <field name="x_own" position="after">
+                <field name="no_own"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The element lands in the form of the line, where the field reads place.line.kind. -->
+    <record id="view_visit_form_rate" model="ir.ui.view">
+        <field name="name">visit form with a field inside a field of the line</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='x_place_part_ids']/tree" position="inside">
+                <field name="rate"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- No spec places these, so the field is one of place.visit, though only a run tells it. -->
+    <record id="view_visit_form_lines" model="ir.ui.view">
+        <field name="name">visit form with its own lines</field>
+        <field name="model">place.visit</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_visit_line_ids">
+                    <tree>
+                        <field name="qty" invisible="no_flag"/>
+                        <field name="kind_id" domain="[('no_rate', '>', 0)]"/>
+                        <button name="action_none" type="object" string="None"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The view above places the anchor, so it is as sure. -->
+    <record id="view_visit_form_lines_button" model="ir.ui.view">
+        <field name="name">visit form with a button on its own lines</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form_lines"/>
+        <field name="arch" type="xml">
+            <field name="qty" position="after">
+                <button name="action_lost" type="object" string="Lost"/>
+            </field>
+        </field>
+    </record>
+
+    <!-- The one of the two x_part_ids on place.visit holds lines. -->
+    <record id="view_visit_form_parts" model="ir.ui.view">
+        <field name="name">visit form with the parts of one of two records</field>
+        <field name="model">place.visit</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_part_ids">
+                    <tree>
+                        <field name="qty"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+
+    <!-- The element lands in the calendar of the line, which loads x_day, on place.line.kind. -->
+    <record id="view_visit_form_days" model="ir.ui.view">
+        <field name="name">visit form with a calendar of the parts</field>
+        <field name="model">place.visit</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids">
+                    <form>
+                        <field name="x_place_part_ids">
+                            <calendar date_start="x_day">
+                                <field name="name"/>
+                            </calendar>
+                        </field>
+                    </form>
+                </field>
+            </form>
+        </field>
+    </record>
+    <record id="view_visit_form_days_parent" model="ir.ui.view">
+        <field name="name">visit form with a parent in the calendar</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form_days"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='x_place_part_ids']/*" position="inside">
+                <field name="x_parent_id" domain="[('rate', '>', 0)]" invisible="x_day"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- The lines of x_visit_line_ids are sure, and place.line has no field line_ids. -->
+    <record id="view_visit_form_both" model="ir.ui.view">
+        <field name="name">visit form with both lines</field>
+        <field name="model">place.visit</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="line_ids"/>
+                <field name="x_visit_line_ids">
+                    <tree>
+                        <field name="qty"/>
+                    </tree>
+                </field>
+            </form>
+        </field>
+    </record>
+    <record id="view_visit_form_both_kind" model="ir.ui.view">
+        <field name="name">visit form with a kind after the lines</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form_both"/>
+        <field name="arch" type="xml">
+            <field name="line_ids" position="after">
+                <field name="kind_id" invisible="no_mark"/>
+            </field>
+        </field>
+    </record>
+    <record id="view_visit_form_both_lines" model="ir.ui.view">
+        <field name="name">visit form with a list in the lines</field>
+        <field name="model">place.visit</field>
+        <field name="inherit_id" ref="view_visit_form_both"/>
+        <field name="arch" type="xml">
+            <field name="line_ids" position="inside">
+                <tree>
+                    <field name="no_line"/>
+                </tree>
+            </field>
+        </field>
+    </record>
+</odoo>

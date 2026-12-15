@@ -1,0 +1,121 @@
+<odoo>
+    <record id="field_line_x_code" model="ir.model.fields">
+        <field name="name">x_code</field>
+        <field name="model_id" ref="model_place_line"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_line_x_place_tag" model="ir.model.fields">
+        <field name="name">x_place_tag</field>
+        <field name="model_id" ref="model_place_line"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_line_x_mixed" model="ir.model.fields">
+        <field name="name">x_mixed</field>
+        <field name="model_id" ref="model_place_line"/>
+        <field name="ttype">char</field>
+    </record>
+    <record id="field_line_x_start" model="ir.model.fields">
+        <field name="name">x_start</field>
+        <field name="model_id" ref="model_place_line"/>
+        <field name="ttype">date</field>
+    </record>
+    <record id="field_line_x_place_part_ids" model="ir.model.fields">
+        <field name="name">x_place_part_ids</field>
+        <field name="model_id" ref="model_place_line"/>
+        <field name="ttype">many2many</field>
+        <field name="relation">place.line.kind</field>
+    </record>
+    <record id="field_bill_x_own" model="ir.model.fields">
+        <field name="name">x_own</field>
+        <field name="model_id" ref="model_place_bill"/>
+        <field name="ttype">char</field>
+    </record>
+
+    <!-- Only a run tells the names, none of which is a field of place.line. -->
+    <record id="model_place_order" model="ir.model">
+        <field name="field_id" eval="[(0, 0, {'name': 'x_' + code, 'field_description': code, 'ttype': 'char'}) for code in ('iban', 'bic')]"/>
+    </record>
+    <record id="field_bill_by_prefix" model="ir.model.fields">
+        <field name="name" eval="'x_' + 'colour'"/>
+        <field name="model_id" ref="model_place_bill"/>
+        <field name="ttype">char</field>
+    </record>
+
+    <!-- Only a run tells the model, and no view here shows a field of it. -->
+    <record id="model_x_crate" model="ir.model">
+        <field name="name">Crate</field>
+        <field name="model" eval="'x_' + 'crate'"/>
+        <field name="field_id">
+            <record id="field_crate_x_place_tag" model="ir.model.fields">
+                <field name="name">x_place_tag</field>
+                <field name="ttype">char</field>
+            </record>
+            <record id="field_crate_x_place_part_ids" model="ir.model.fields">
+                <field name="name">x_place_part_ids</field>
+                <field name="ttype">many2many</field>
+                <field name="relation">place.kind</field>
+            </record>
+        </field>
+    </record>
+
+    <!-- place.tour inherits the model, and Odoo gives it no field of the record. -->
+    <record id="model_place_mixin" model="ir.model">
+        <field name="field_id">
+            <record id="field_mixin_x_mixed" model="ir.model.fields">
+                <field name="name">x_mixed</field>
+                <field name="ttype">char</field>
+            </record>
+        </field>
+    </record>
+
+    <!-- Only a run tells the model, which is place.visit. -->
+    <record id="field_visit_x_visit_line_ids" model="ir.model.fields">
+        <field name="name">x_visit_line_ids</field>
+        <field name="model_id" search="[('name', '=', 'Place visit')]"/>
+        <field name="ttype">many2many</field>
+        <field name="relation">place.line</field>
+    </record>
+
+    <!-- Only a run tells the model of either x_part_ids, and they differ on the relation. -->
+    <record id="model_x_box" model="ir.model">
+        <field name="name">Box</field>
+        <field name="model" eval="'x_' + 'box'"/>
+        <field name="field_id">
+            <record id="field_box_x_part_ids" model="ir.model.fields">
+                <field name="name">x_part_ids</field>
+                <field name="ttype">many2many</field>
+                <field name="relation">place.kind</field>
+            </record>
+        </field>
+    </record>
+    <record id="field_visit_x_part_ids" model="ir.model.fields">
+        <field name="name">x_part_ids</field>
+        <field name="model_id" search="[('name', '=', 'Place visit')]"/>
+        <field name="ttype">many2many</field>
+        <field name="relation">place.line</field>
+    </record>
+
+    <!-- Both kinds have these names, each with its own relation. -->
+    <record id="field_kind_x_parent_id" model="ir.model.fields">
+        <field name="name">x_parent_id</field>
+        <field name="model_id" ref="model_place_kind"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">place.kind</field>
+    </record>
+    <record id="field_kind_x_day" model="ir.model.fields">
+        <field name="name">x_day</field>
+        <field name="model_id" ref="model_place_kind"/>
+        <field name="ttype">date</field>
+    </record>
+    <record id="field_line_kind_x_parent_id" model="ir.model.fields">
+        <field name="name">x_parent_id</field>
+        <field name="model_id" ref="model_place_line_kind"/>
+        <field name="ttype">many2one</field>
+        <field name="relation">place.line.kind</field>
+    </record>
+    <record id="field_line_kind_x_day" model="ir.model.fields">
+        <field name="name">x_day</field>
+        <field name="model_id" ref="model_place_line_kind"/>
+        <field name="ttype">date</field>
+    </record>
+</odoo>
