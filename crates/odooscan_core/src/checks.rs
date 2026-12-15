@@ -5240,7 +5240,13 @@ impl<'m> Ctx<'_, 'm> {
                 outside(subview, under, locator) && !opens_beside(n, subview, under, locator)
             })
         };
-        Some(subviews_under(tree, under).filter(beside).any(may_have))
+        let on_model = |subview: &&ArchSubview| !self.off_model(n.model, subview);
+        Some(
+            subviews_under(tree, under)
+                .filter(on_model)
+                .filter(beside)
+                .any(may_have),
+        )
     }
 
     /// Whether the spec subview at `path` may sit in another field than the one its path resolves:
@@ -5269,8 +5275,31 @@ impl<'m> Ctx<'_, 'm> {
         };
         let may_have = |comodel: String| self.may_have(&comodel, locator);
         subviews_under(tree, under)
-            .filter(|subview| outside(subview, under, locator))
+            .filter(|subview| outside(subview, under, locator) && !self.off_model(model, subview))
             .any(|subview| self.arch_model(model, &subview.path).is_none_or(may_have))
+    }
+
+    /// Whether `subview` is put beside one an xpath locates at a field another subview holds,
+    /// which its path then lacks: a step of it is a field the model there surely lacks. The located
+    /// subview counts at its own path, the real one unless an xpath through a nested field's
+    /// subview recorded it (task 3870), when dropping this one may report. A subview the content
+    /// nests has no other record, so it stays, as does one past an unknown step, a model the scan
+    /// may not fully see or a comodel it cannot resolve. A top-level xpath puts no locator in it.
+    fn off_model(&self, model: &str, subview: &ArchSubview) -> bool {
+        if !subview.beside_located || subview.path.iter().any(|s| s == UNKNOWN_CONTEXT) {
+            return false;
+        }
+        let mut model = model.to_owned();
+        for step in &subview.path {
+            if !self.may_have(&model, step) {
+                return true;
+            }
+            match self.index.path_comodel(&model, step, self.scope) {
+                Some(comodel) => model = comodel,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Whether `field` may exist on `model`, even if only outside `depends` or the scan's reach. An
