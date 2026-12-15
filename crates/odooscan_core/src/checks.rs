@@ -12,12 +12,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bundles::{self, XML_IN_BUNDLES};
 use crate::facts::{
-    AccessRow, ActionFact, ActionValue, ActionViewId, ArchElement, ArchModifier, ArchSubview, ArchWidget, BaseSource,
-    ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource, DomainFact, FieldFact, FieldWrite,
-    Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts, JsName, MethodDef, Migrate, ModelKind,
-    OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag, RecordFact, RecordWrite, Refusal, ReportFact, RouteDef,
-    RouteKey, RowsClear, RuleFact, ServerFact, Signature, Spanned, SqlColumn, SqlView, Subject, TemplateEntry,
-    UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef, private_name,
+    AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview,
+    ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource, DomainFact,
+    FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts, JsName,
+    MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag, RecordFact, RecordWrite,
+    Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature, Spanned, SqlColumn, SqlView,
+    Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef, private_name,
 };
 use crate::grants::{self, AttachmentGrant, Grant, Grants};
 use crate::imports::{AddonImport, Fault, Graph, ROOT};
@@ -4881,14 +4881,57 @@ impl<'m> Ctx<'_, 'm> {
         if self.arch_kind(view).is_none() {
             return;
         }
+        // Buttons a view places against one anchor share its places in the root.
+        let mut places = FxHashMap::default();
         for button in &view.buttons {
-            if self.unsure_spec_subview(model, view, &button.path, trees) {
-                continue;
-            }
-            if let Some(target) = self.arch_model(model, &button.path) {
+            let anchored = button.anchor.as_ref().map(|a| {
+                let paths = places.entry(a).or_insert_with(|| self.anchor_paths(view, a, trees));
+                self.anchored_model(model, button, paths.as_deref()?)
+            });
+            // A name private on every model is refused wherever the anchor is, so one the anchor
+            // cannot place keeps the model the button's own path gives.
+            let private = || {
+                self.index
+                    .refused_call(None, &button.method.value, self.scope, self.series)
+            };
+            let target = match anchored {
+                Some(Some(target)) => Some(target),
+                Some(None) if !private() => None,
+                _ if self.unsure_spec_subview(model, view, &button.path, trees) => None,
+                _ => self.arch_model(model, &button.path),
+            };
+            if let Some(target) = target {
                 self.button(out, path, &target, &button.method);
             }
         }
+    }
+
+    /// The arch positions where the root of `view`'s tree puts `anchor`, as
+    /// `Inheritance::anchor_paths` gives them.
+    fn anchor_paths(
+        &self,
+        view: &ViewFact,
+        anchor: &ArchAnchor,
+        trees: &mut FxHashMap<String, ViewTree<'m>>,
+    ) -> Option<Vec<&'m [String]>> {
+        let parent = full_id(&self.module.name, view.inherit.as_deref()?);
+        let root = self.view_tree(parent, trees)?.root.clone();
+        let element = located(&anchor.element, &self.module.name);
+        let views = &self.index.views;
+        views.anchor_paths(&root, &element, anchor.first, (view, anchor.own), self.index.modules)
+    }
+
+    /// The model of a button a spec places against a named anchor, from `paths`, where the root of
+    /// the tree puts that anchor: the one model those places give, or None when they give several.
+    fn anchored_model(&self, model: &str, button: &ArchButton, paths: &[&'m [String]]) -> Option<String> {
+        // The spec's own locator stands for the anchor, whose place in the root replaces it.
+        let inside = match button.path.split_first() {
+            Some((locator, rest)) if locator.starts_with(LOCATOR) => rest,
+            _ => &button.path,
+        };
+        let mut models = paths.iter().map(|p| self.arch_model(model, &[p, inside].concat()));
+        let first = models.next()??;
+        models.all(|m| m.as_ref() == Some(&first)).then_some(first)
     }
 
     /// A private name needs no lookup of the model, so it is reported even on a model the scan

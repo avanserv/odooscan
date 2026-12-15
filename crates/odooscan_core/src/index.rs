@@ -835,6 +835,19 @@ pub fn located(e: &ArchElement, module: &str) -> ArchElement {
     }
 }
 
+/// Whether `e`, written in `module`, is `target` once located. Only a `%(id)d` value needs the
+/// located copy, so the others compare in place.
+fn is_located(e: &ArchElement, module: &str, target: &ArchElement) -> bool {
+    if e.tag != target.tag || e.attr != target.attr {
+        return false;
+    }
+    if e.value.starts_with("%(") {
+        located(e, module) == *target
+    } else {
+        e.value == target.value
+    }
+}
+
 /// Whether a view that may have the models `may`, None when any, is a view of one of `models`, a
 /// view naming none matching None.
 fn of_models(may: Option<&[Option<&str>]>, models: &[Option<&str>]) -> bool {
@@ -5175,6 +5188,7 @@ impl<'m> Inheritance<'m> {
             let elements = node.fact.elements.iter().map(|e| located(e, module));
             tree.subviews.extend(node.fact.subviews.iter());
             tree.valued.extend(node.fact.valued.iter().map(|v| ArchValued {
+                path: v.path.clone(),
                 elements: v.elements.iter().map(|e| located(e, module)).collect(),
                 attrs: v.attrs.clone(),
             }));
@@ -5192,6 +5206,43 @@ impl<'m> Inheritance<'m> {
         }
         tree.root = root;
         tree
+    }
+
+    /// The arch positions where the records of `root` put `element`, located per module: each
+    /// record's first when `first`, as Odoo applies a spec to the first match, or else all. None
+    /// when no record puts one, a record's arch is unread, or a view below the root adds one or has
+    /// an unread arch, since the order of the extensions then decides which match comes first.
+    /// `spec` is the view of the spec placed against the anchor and how many its content adds,
+    /// which do not count.
+    pub fn anchor_paths(
+        &self,
+        root: &str,
+        element: &ArchElement,
+        first: bool,
+        spec: (&ViewFact, usize),
+        modules: &[Module],
+    ) -> Option<Vec<&'m [String]>> {
+        let nodes = self.nodes.get(root)?;
+        let names = |n: &ViewNode, e: &ArchElement| is_located(e, &modules[n.module].name, element);
+        let adds = |n: &ViewNode| {
+            let own = if std::ptr::eq(n.fact, spec.0) { spec.1 } else { 0 };
+            n.fact.arch_unread || n.fact.elements.iter().filter(|e| names(n, e)).count() > own
+        };
+        let mut below = self
+            .under(root)
+            .into_iter()
+            .filter(|n| !nodes.iter().any(|r| std::ptr::eq(r, *n)));
+        if nodes.iter().any(|n| n.fact.arch_unread) || below.any(adds) {
+            return None;
+        }
+        let mut paths = vec![];
+        for node in nodes {
+            let fact: &'m ViewFact = node.fact;
+            let put = fact.valued.iter().filter(|v| v.elements.iter().any(|e| names(node, e)));
+            let put = put.map(|v| v.path.as_slice());
+            paths.extend(put.take(if first { 1 } else { usize::MAX }));
+        }
+        (!paths.is_empty()).then_some(paths)
     }
 
     /// Whether a node of the tree under `root` holds, given its module and its view.
@@ -7670,6 +7721,86 @@ mod tests {
         );
         let held = roots(r#"ref="view_top""#, &top);
         assert_eq!(held[1].as_deref(), Some("m.view_top"));
+    }
+
+    #[test]
+    fn an_anchor_is_where_the_root_puts_it_unless_an_extension_adds_one() {
+        let manifest = "{'version': '18.0.1.0', 'depends': []}";
+        let root = r#"<record id="view_root" model="ir.ui.view">
+            <field name="model">res.partner</field>
+            <field name="arch" type="xml"><form>
+                <field name="qty"/>
+                <field name="line_ids"><list>
+                    <field name="qty"/><button name="split"/><button name="%(act)d" type="action"/>
+                </list></field>
+            </form></field>
+        </record>"#;
+        // The paths `anchor` gets in the tree of the root and `records`, whose first view holds the
+        // spec placed against it, `own` being how many its content adds.
+        let paths = |records: &str, anchor: (&str, &str), first: bool, own: usize| {
+            let mut modules = [module("m", manifest)];
+            let facts = xml::analyze(&format!("<odoo>{root}{records}</odoo>"), Series::parse("18.0"));
+            modules[0].data.push(data_file("views/views.xml", facts));
+            let index = Index::build(&modules, None);
+            let element = crate::facts::ArchElement {
+                tag: anchor.0.to_owned(),
+                attr: "name".to_owned(),
+                value: anchor.1.to_owned(),
+            };
+            let spec = (&modules[0].data[0].facts.views[1], own);
+            let found = index.views.anchor_paths("m.view_root", &element, first, spec, &modules);
+            found.map(|paths| paths.iter().map(|p| p.join("/")).collect::<Vec<_>>())
+        };
+        let extension = |arch: &str| {
+            format!(
+                r#"<record id="view_ext" model="ir.ui.view">
+                    <field name="inherit_id" ref="view_root"/>
+                    <field name="arch" type="xml"><data>{arch}</data></field>
+                </record>"#
+            )
+        };
+        let spec = extension(r#"<field name="qty" position="after"><span/></field>"#);
+        assert_eq!(paths(&spec, ("field", "qty"), true, 0), Some(vec![String::new()]));
+        assert_eq!(
+            paths(&spec, ("field", "qty"), false, 0),
+            Some(vec![String::new(), "line_ids".to_owned()])
+        );
+        assert_eq!(
+            paths(&spec, ("button", "split"), true, 0),
+            Some(vec!["line_ids".to_owned()])
+        );
+        assert_eq!(paths(&spec, ("button", "gone"), true, 0), None);
+        // An xmlid name matches once located in the module of the view that writes it.
+        assert_eq!(
+            paths(&spec, ("button", "%(m.act)d"), true, 0),
+            Some(vec!["line_ids".to_owned()])
+        );
+        let adds = extension(r#"<field name="qty" position="after"><button name="split"/></field>"#);
+        assert_eq!(paths(&adds, ("button", "split"), true, 0), None);
+        // What the spec's own content adds cannot move its anchor, and counts only in its view.
+        let own = extension(r#"<button name="split" position="replace"><button name="split"/></button>"#);
+        assert_eq!(
+            paths(&own, ("button", "split"), true, 1),
+            Some(vec!["line_ids".to_owned()])
+        );
+        let other = format!("{}{}", extension("<span/>"), own.replace("view_ext", "view_other"));
+        assert_eq!(paths(&other, ("button", "split"), true, 1), None);
+        // A sibling spec of the same view adding one counts beyond what the button's spec adds.
+        let sibling = extension(
+            r#"<button name="split" position="replace"><button name="split"/></button>
+            <field name="qty" position="after"><button name="split"/></field>"#,
+        );
+        assert_eq!(paths(&sibling, ("button", "split"), true, 1), None);
+        // An arch the scan does not read, below the root or in a record of it, may hold the anchor.
+        let unread_below = r#"<record id="view_ext" model="ir.ui.view">
+            <field name="inherit_id" ref="view_root"/>
+            <field name="arch" file="views/ext.xml"/>
+        </record>"#;
+        assert_eq!(paths(unread_below, ("field", "qty"), true, 0), None);
+        let unread_root = format!(
+            r#"{spec}<record id="view_root" model="ir.ui.view"><field name="arch_base" type="xml"><form/></field></record>"#
+        );
+        assert_eq!(paths(&unread_root, ("field", "qty"), true, 0), None);
     }
 
     #[test]
