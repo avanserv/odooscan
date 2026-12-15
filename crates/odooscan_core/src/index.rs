@@ -1152,10 +1152,13 @@ fn defs_named<'m>(chain: Vec<(usize, &'m ClassFact)>, field: &str) -> Vec<FieldD
 /// introduces the model takes its place, and against the modules that declare the field, so every
 /// series writes an id under a declarer that takes the parent itself. saas~11.5 leaves out a
 /// delegated field of a parent an extension adds, as its `_modules` stay on the delegated model.
+/// `after` tells whether a module surely loads after another: `mi` never holds a field declared
+/// after it, and with no order between the two a database may load either first, so both count.
 fn inherited_fields<'m>(
     mi: usize,
     class: &'m ClassFact,
     models: &Models<'m>,
+    after: impl Fn(usize, usize) -> bool,
 ) -> Vec<(usize, &'m str, Option<FieldHolder>)> {
     let classes = &models[class.model.as_str()];
     let introduces = classes.iter().any(|(m, c)| *m == mi && c.new_model);
@@ -1169,31 +1172,50 @@ fn inherited_fields<'m>(
         .filter(|p| *p != class.model)
         .flat_map(|p| model_chain(models, p, None, false))
         .collect();
-    let mut out = vec![];
-    for &(declarer, parent) in &merged {
-        for field in &parent.fields {
-            out.push((mi, field.name.as_str(), (declarer != mi).then_some(own)));
-            if declarer != mi {
-                out.push((declarer, field.name.as_str(), Some(FieldHolder::Mixin)));
-            }
-        }
-    }
     let own_delegates = class.inherits.iter().filter(|_| introduces);
     let delegates = own_delegates.chain(merged.iter().flat_map(|(_, parent)| &parent.inherits));
-    for (declarer, target) in delegates.flat_map(|(target, _)| model_chain(models, target, None, true)) {
-        let holder = (!introduces && declarer != mi).then_some(FieldHolder::Delegator);
-        out.extend(target.fields.iter().map(|f| (mi, f.name.as_str(), holder)));
+    let delegator = (!introduces).then_some(FieldHolder::Delegator);
+    let delegated = delegates
+        .flat_map(|(target, _)| model_chain(models, target, None, true))
+        .map(|(declarer, target)| (declarer, target, delegator, None));
+    let mixed = merged
+        .iter()
+        .map(|&(declarer, parent)| (declarer, parent, Some(own), Some(FieldHolder::Mixin)));
+    // A module with a class on the model has it reflected in every series, `mi` itself included.
+    let late = |declarer| (!classes.iter().any(|(m, _)| *m == declarer)).then_some(FieldHolder::Late);
+    let mut out = vec![];
+    for (declarer, parent, taker_holder, early_holder) in mixed.chain(delegated) {
+        let by_taker = (!after(declarer, mi)).then_some((mi, taker_holder));
+        let by_declarer = if after(mi, declarer) {
+            early_holder.map(|holder| (declarer, Some(holder)))
+        } else {
+            Some((declarer, late(declarer)))
+        };
+        for (module, holder) in by_taker.into_iter().chain(by_declarer) {
+            out.extend(parent.fields.iter().map(|f| (module, f.name.as_str(), holder)));
+        }
     }
     out
 }
 
 /// The ids of the fields a class gets from its parents, spelled for the inheriting model. Odoo
 /// reflects them for that model, while `field_ids` only knows the class that declares each.
-fn inherited_field_ids<'m>(modules: &'m [Module], models: &Models<'m>, xmlids: &mut XmlIds<'m>) {
+fn inherited_field_ids<'m>(
+    modules: &'m [Module],
+    models: &Models<'m>,
+    by_name: &FxHashMap<&str, usize>,
+    xmlids: &mut XmlIds<'m>,
+    series: Option<Series>,
+) {
+    // `base` loads first, whether or not a module lists it: see `load_order`.
+    let base = by_name.get("base").copied();
+    let below = |mi| depends_closure(modules, by_name, [mi].into_iter().chain(base), series).0;
+    let reached: Vec<_> = (0..modules.len()).map(below).collect();
+    let after = |a: usize, b: usize| reached[a][b] && !reached[b][a];
     for (mi, module) in modules.iter().enumerate() {
         for class in module.python.iter().flat_map(|f| &f.facts.classes) {
             let prefixes = spelled_prefixes(&class.model, &models[class.model.as_str()]);
-            for (holder_module, field, holder) in inherited_fields(mi, class, models) {
+            for (holder_module, field, holder) in inherited_fields(mi, class, models, after) {
                 for (spelling, prefix) in &prefixes {
                     let id = format!("{}.{prefix}{field}", modules[holder_module].name);
                     xmlids.entry(id).or_default().push(XmlIdDef {
@@ -2143,6 +2165,9 @@ enum FieldHolder {
     Extender,
     /// It adds to a model it extends a parent that delegates the field.
     Delegator,
+    /// It declares the field on a parent, delegated ones included, and may load after the module
+    /// that takes the parent.
+    Late,
 }
 
 impl FieldHolder {
@@ -2150,8 +2175,12 @@ impl FieldHolder {
     /// saas~11.2 prefer the module of the class that declares the field, which a delegated field
     /// lacks. saas~11.3 and 11.4 take the one that creates the row or declares the field. From
     /// saas~11.5 it is the model's original module or one that declares the field, joined from
-    /// saas~13.4 by each module that adds the parent. A declarer that does not take the parent is
-    /// taken to load before the model, so to write nothing for it.
+    /// saas~13.4 by each module that adds the parent. A declarer that loads before the module that
+    /// takes the parent writes nothing after saas~11.2. One that loads after it writes the id from
+    /// 9.saas~10, which reflects the descendants of the models a module extends (`fe2d8194743f`).
+    /// `Late` also holds where Odoo writes no such id: for a delegated field before 10.0
+    /// (`79519ce40096`) and on saas~11.5 (12.0 adds it, `ec2263080abb`), and for a field that an
+    /// earlier module declares too, up to saas~11.2, or saas~11.5 when it is delegated.
     fn holds_in(self, series: Series) -> bool {
         let by_declarer = series::matches(">=9.saas~10,<11.3", series);
         let by_original = series::matches(">=11.5,<13.4", series);
@@ -2160,6 +2189,7 @@ impl FieldHolder {
             Self::Mixin => by_declarer,
             Self::Extender => !by_declarer && !by_original,
             Self::Delegator => !by_original,
+            Self::Late => series::matches(">=9.saas~10", series),
         }
     }
 }
@@ -2403,7 +2433,7 @@ impl<'m> Index<'m> {
             data_ids(mi, module, &by_name, &mut xmlids, &mut views, &mut view_keys, series);
         }
         field_ids(modules, &models, &mut xmlids);
-        inherited_field_ids(modules, &models, &mut xmlids);
+        inherited_field_ids(modules, &models, &by_name, &mut xmlids, default_series);
         let mut derived = FxHashSet::default();
         for (id, mi, parent) in derived_ids(modules, &models, default_series) {
             derived.insert(id.clone());
@@ -6508,25 +6538,27 @@ mod tests {
     #[test]
     fn an_inherited_field_id_holds_by_series() {
         let holds = |holder: FieldHolder, series| holder.holds_in(Series::parse(series).unwrap());
-        // Series, then whether the introducer, the mixin module, an extender and a delegator hold it.
+        // Series, then whether the introducer, the mixin module, an extender, a delegator and a
+        // late declarer hold it.
         let bands = [
-            ("9.0", true, false, true, true),
-            ("9.saas~9", true, false, true, true),
-            ("9.saas~10", false, true, false, true),
-            ("10.0", false, true, false, true),
-            ("saas~11.2", false, true, false, true),
-            ("saas~11.3", true, false, true, true),
-            ("saas~11.4", true, false, true, true),
-            ("saas~11.5", true, false, false, false),
-            ("saas~13.3", true, false, false, false),
-            ("saas~13.4", true, false, true, true),
-            ("20.0", true, false, true, true),
+            ("9.0", true, false, true, true, false),
+            ("9.saas~9", true, false, true, true, false),
+            ("9.saas~10", false, true, false, true, true),
+            ("10.0", false, true, false, true, true),
+            ("saas~11.2", false, true, false, true, true),
+            ("saas~11.3", true, false, true, true, true),
+            ("saas~11.4", true, false, true, true, true),
+            ("saas~11.5", true, false, false, false, true),
+            ("saas~13.3", true, false, false, false, true),
+            ("saas~13.4", true, false, true, true, true),
+            ("20.0", true, false, true, true, true),
         ];
-        for (series, introducer, mixin, extender, delegator) in bands {
+        for (series, introducer, mixin, extender, delegator, late) in bands {
             assert_eq!(holds(FieldHolder::Introducer, series), introducer, "{series}");
             assert_eq!(holds(FieldHolder::Mixin, series), mixin, "{series}");
             assert_eq!(holds(FieldHolder::Extender, series), extender, "{series}");
             assert_eq!(holds(FieldHolder::Delegator, series), delegator, "{series}");
+            assert_eq!(holds(FieldHolder::Late, series), late, "{series}");
         }
         let def = |holder| XmlIdDef {
             module: 0,
@@ -6538,6 +6570,49 @@ mod tests {
         assert!(def(Some(FieldHolder::Mixin)).exists_in(None));
         assert!(!def(Some(FieldHolder::Mixin)).exists_in(Series::parse("13.0")));
         assert!(def(None).exists_in(Series::parse("13.0")));
+    }
+
+    #[test]
+    fn an_inherited_field_id_follows_the_load_order() {
+        let python = [
+            "class D(models.AbstractModel):\n    _name = 'b.deep'\n    deep = fields.Char()\n\n\
+             class M(models.AbstractModel):\n    _name = 'b.mix'\n    _inherit = 'b.deep'\n\n\
+             class F(models.Model):\n    _name = 'b.forward'\n    _inherits = {'b.mix': 'mix_id'}\n",
+            "class T(models.Model):\n    _name = 'u.tagged'\n    _inherit = 'b.mix'\n\n\
+             class C(models.Model):\n    _name = 'u.child'\n    _inherits = {'b.forward': 'forward_id'}\n",
+            "class D(models.AbstractModel):\n    _inherit = 'b.deep'\n    note = fields.Char()\n",
+        ];
+        // The depends of `use` and of `late`, then whether each holds the id of `late`'s field.
+        let orders = [
+            ("", "'use'", false, true),
+            ("'late'", "", true, false),
+            ("", "", true, true),
+            ("'late'", "'use'", true, true),
+            ("", "'ghost'", true, true),
+            ("'ghost'", "", true, true),
+        ];
+        let series = Series::parse("13.0");
+        for (use_depends, late_depends, by_use, by_late) in orders {
+            let manifest = |depends| format!("{{'version': '13.0.1.0.0', 'depends': [{depends}]}}");
+            let mut modules = [
+                module("base", &manifest("")),
+                module("use", &manifest(use_depends)),
+                module("late", &manifest(late_depends)),
+            ];
+            for (module, source) in modules.iter_mut().zip(python) {
+                module.python.push(python_18(source));
+            }
+            let index = Index::build(&modules, None);
+            let holds = |id: &str| !index.xmlid_defs(id, series).is_empty();
+            for model in ["u_tagged", "u_child"] {
+                let order = format!("{model}: {use_depends} / {late_depends}");
+                assert_eq!(holds(&format!("use.field_{model}__note")), by_use, "{order}");
+                assert_eq!(holds(&format!("late.field_{model}__note")), by_late, "{order}");
+                // `base` loads first, also when no depends lists it.
+                assert!(holds(&format!("use.field_{model}__deep")), "{order}");
+                assert!(!holds(&format!("base.field_{model}__deep")), "{order}");
+            }
+        }
     }
 
     #[test]

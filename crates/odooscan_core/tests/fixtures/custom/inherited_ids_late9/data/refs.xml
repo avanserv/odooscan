@@ -1,0 +1,29 @@
+<odoo>
+    <record id="later" model="inherited.b9.tagged">
+        <field name="field_id" ref="field_inherited_b9_tagged_note"/>
+    </record>
+    <record id="introducer" model="inherited.b9.tagged">
+        <field name="field_id" ref="inherited_ids_use9.field_inherited_b9_tagged_note"/>
+    </record>
+    <record id="later_delegated" model="inherited.b9.tagged">
+        <field name="field_id" ref="field_inherited_b9_child_ribbon"/>
+    </record>
+    <record id="introducer_delegated" model="inherited.b9.tagged">
+        <field name="field_id" ref="inherited_ids_use9.field_inherited_b9_child_ribbon"/>
+    </record>
+    <record id="later_extended" model="inherited.b9.tagged">
+        <field name="field_id" ref="field_inherited_b9_host_note"/>
+    </record>
+    <record id="extender" model="inherited.b9.tagged">
+        <field name="field_id" ref="inherited_ids_use9.field_inherited_b9_host_note"/>
+    </record>
+    <record id="later_redeclared" model="inherited.b9.tagged">
+        <field name="field_id" ref="field_inherited_b9_tagged_tag"/>
+    </record>
+    <record id="introducer_redeclared" model="inherited.b9.tagged">
+        <field name="field_id" ref="inherited_ids_use9.field_inherited_b9_tagged_tag"/>
+    </record>
+    <record id="later_with_a_class" model="inherited.b9.tagged">
+        <field name="field_id" ref="field_inherited_b9_forwarded_ribbon"/>
+    </record>
+</odoo>

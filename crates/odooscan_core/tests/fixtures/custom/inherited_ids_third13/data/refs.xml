@@ -1,0 +1,32 @@
+<odoo>
+    <record id="later" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_late13.field_inherited_b13_tagged__note"/>
+    </record>
+    <record id="introducer" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_use13.field_inherited_b13_tagged__note"/>
+    </record>
+    <record id="later_delegated" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_late13.field_inherited_b13_child__ribbon"/>
+    </record>
+    <record id="introducer_delegated" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_use13.field_inherited_b13_child__ribbon"/>
+    </record>
+    <record id="later_extended" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_late13.field_inherited_b13_host__note"/>
+    </record>
+    <record id="extender" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_use13.field_inherited_b13_host__note"/>
+    </record>
+    <record id="later_redeclared" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_late13.field_inherited_b13_tagged__tag"/>
+    </record>
+    <record id="introducer_redeclared" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_use13.field_inherited_b13_tagged__tag"/>
+    </record>
+    <record id="unordered" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_side13.field_inherited_b13_tagged__side"/>
+    </record>
+    <record id="introducer_unordered" model="inherited.b13.tagged">
+        <field name="field_id" ref="inherited_ids_use13.field_inherited_b13_tagged__side"/>
+    </record>
+</odoo>

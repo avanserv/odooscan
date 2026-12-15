@@ -1,0 +1,26 @@
+<odoo>
+    <record id="later" model="inherited.b10.tagged">
+        <field name="field_id" ref="field_inherited_b10_tagged_note"/>
+    </record>
+    <record id="introducer" model="inherited.b10.tagged">
+        <field name="field_id" ref="inherited_ids_use10.field_inherited_b10_tagged_note"/>
+    </record>
+    <record id="later_delegated" model="inherited.b10.tagged">
+        <field name="field_id" ref="field_inherited_b10_child_ribbon"/>
+    </record>
+    <record id="introducer_delegated" model="inherited.b10.tagged">
+        <field name="field_id" ref="inherited_ids_use10.field_inherited_b10_child_ribbon"/>
+    </record>
+    <record id="later_extended" model="inherited.b10.tagged">
+        <field name="field_id" ref="field_inherited_b10_host_note"/>
+    </record>
+    <record id="extender" model="inherited.b10.tagged">
+        <field name="field_id" ref="inherited_ids_use10.field_inherited_b10_host_note"/>
+    </record>
+    <record id="later_redeclared" model="inherited.b10.tagged">
+        <field name="field_id" ref="field_inherited_b10_tagged_tag"/>
+    </record>
+    <record id="introducer_redeclared" model="inherited.b10.tagged">
+        <field name="field_id" ref="inherited_ids_use10.field_inherited_b10_tagged_tag"/>
+    </record>
+</odoo>
