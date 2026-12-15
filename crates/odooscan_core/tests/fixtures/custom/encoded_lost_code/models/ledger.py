@@ -27,6 +27,7 @@ class Note(models.Model):
     _description = "Note"
     _order = "x_lost"
 
+    title = fields.Char(required=True)
     ledger_ids = fields.Many2many("encoded.ledger")
     lost_total = fields.Integer(compute="_compute_lost_total")
 

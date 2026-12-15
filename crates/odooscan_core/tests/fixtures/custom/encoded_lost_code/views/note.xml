@@ -47,4 +47,15 @@
         <field name="name">Lost model</field>
         <field name="res_model">lost.model</field>
     </record>
+    <!-- No id, so the <function> of ledger.xml cannot have created it. -->
+    <record model="encoded.note"/>
+    <record id="note_typo" model="encoded.note">
+        <field name="title">Typo</field>
+        <field name="no_note_value">1</field>
+    </record>
+    <record id="ledger_chart_action" model="ir.actions.act_window">
+        <field name="name">Ledger chart</field>
+        <field name="res_model">encoded.ledger</field>
+        <field name="view_mode">gantt</field>
+    </record>
 </odoo>

@@ -2372,12 +2372,16 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// Whether a data file the scan cannot read may add the field a path lacks. A dependency's file
-    /// loads before the module, so it cannot add to a model the module defines whole, while the
-    /// module's own file can.
+    /// Whether a data file the scan cannot read may add a field, a view or a default to `model`. A
+    /// dependency's file loads before the module, so it cannot reach a model the module defines
+    /// whole, while the module's own file can.
+    fn lost_reaches(&self, model: &str) -> bool {
+        self.lost && (self.module.lost_data() || self.may_add_field(model))
+    }
+
+    /// Whether a data file the scan cannot read may add the field a path lacks.
     fn lost_field(&self, e: &PathError<'_>) -> bool {
-        matches!(e, PathError::Missing { model, .. }
-            if self.lost && (self.module.lost_data() || self.may_add_field(model)))
+        matches!(e, PathError::Missing { model, .. } if self.lost_reaches(model))
     }
 
     /// Where `field` of `model`, found only outside the scope in module `named`, comes from.
@@ -4238,8 +4242,12 @@ impl<'m> Ctx<'_, 'm> {
     /// Only `scope` loads ahead of this module: what a module depending on it replaces later does not
     /// mend a database without that module. A model that stays unknown is out of the scan or an `eval`.
     /// A delegate's hidden parent does not stop the check: Odoo looks a view up by the model's `_name`
-    /// and calls the default on the model, so only a class merged into it can give a type.
+    /// and calls the default on the model, so only a class merged into it can give a type. The
+    /// module's own unread file may replace the `view_mode` or the `res_model`, as for OD321.
     fn action_view_mode(&self, out: &mut Out<'m>, path: &'m Path, action: &'m ActionFact, mode: &Spanned<String>) {
+        if self.module.lost_data() {
+            return;
+        }
         let own = [self.own(action)];
         let id = action.id.as_ref().map(|id| full_id(&self.module.name, id));
         let writes = id.and_then(|id| self.index.action_writes.get(&id));
@@ -4262,7 +4270,8 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// An unread data file may hold a view, but no activity field: a field it adds is named `x_`.
+    /// An unread data file may hold a view, but no activity field: a field it adds is named `x_`. A
+    /// dependency's file loads before a model this module defines whole, so it holds no view of it.
     fn view_mode(
         &self,
         out: &mut Out<'m>,
@@ -4275,7 +4284,7 @@ impl<'m> Ctx<'_, 'm> {
         let kinds = mode.value.split(',').map(str::trim).filter(|k| !k.is_empty());
         for kind in kinds.filter(|k| seen.insert(*k)) {
             let gap = self.activity_gap(model, kind);
-            let held = |_: &String| !self.lost && !self.action_names(writes, kind);
+            let held = |_: &String| !self.lost_reaches(model) && !self.action_names(writes, kind);
             let gap = gap.or_else(|| self.view_gap(model, kind).filter(held));
             if let Some(message) = gap {
                 out.push(path, "OD318", mode.pos, message);
@@ -4785,7 +4794,7 @@ impl<'m> Ctx<'_, 'm> {
     /// stays silent on a model that is not visible: only the places that call `model_ref` raise
     /// OD201 or OD202.
     fn sees_whole_model(&self, model: &str) -> bool {
-        !self.lost && self.sees_all_fields(model)
+        !self.lost_reaches(model) && self.sees_all_fields(model)
     }
 
     /// Whether the scan knows every field `model` has, short of the data files. Odoo also adds the
@@ -4801,12 +4810,12 @@ impl<'m> Ctx<'_, 'm> {
         self.sees_classes(model) && !self.index.hidden_field_parents(model, self.scope)
     }
 
-    /// Whether the scan reads every data file, every definition of each field it finds on `model`
-    /// and every hook that may fill one on a create. A Python base that is a class of an `_inherits`
-    /// delegate is read for fields, but `_inherits` passes on no method, so the hooks it binds stay
-    /// unread.
+    /// Whether the scan reads every data file that may give `model` a default, every definition
+    /// of each field it finds on it and every hook that may fill one on a create. A Python base
+    /// that is a class of an `_inherits` delegate is read for fields, but `_inherits` passes on no
+    /// method, so the hooks it binds stay unread.
     fn sees_creates(&self, model: &str) -> bool {
-        !self.lost && self.sees_field_defs(model) && !self.index.hidden_method_parents(model, self.scope)
+        !self.lost_reaches(model) && self.sees_field_defs(model) && !self.index.hidden_method_parents(model, self.scope)
     }
 
     /// Whether the scan reaches every class of `model`, short of the parents a class hides from it.
@@ -4990,7 +4999,8 @@ impl<'m> Ctx<'_, 'm> {
         }
         let owner = self.arch_model(model, &steps)?;
         let active = ACTIVE_NAMES.contains(&field) && self.series.is_some_and(|s| s < ACTIVE_NAMES_UNTIL);
-        (field != "id" && !active && self.sees_whole_model(&owner)).then_some(ModifierName {
+        let whole = self.sees_whole_model(&owner) && !self.lost_extends(view);
+        (field != "id" && !active && whole).then_some(ModifierName {
             model,
             view,
             kind,
@@ -5002,6 +5012,18 @@ impl<'m> Ctx<'_, 'm> {
             arch_subviews: &m.subviews,
             locator: spec_locator(&m.path),
         })
+    }
+
+    /// Whether an unread data file in scope may extend the tree `view` joins: one of a dependency
+    /// loads before the module, so it reaches only a tree whose root another module defines. Odoo
+    /// combines a primary view with the root's extensions too (18.0
+    /// `odoo/addons/base/models/ir_ui_view.py:937-959`; 20.0 `:1067-1110`).
+    fn lost_extends(&self, view: &ViewFact) -> bool {
+        let Some(parent) = view.inherit.as_deref().filter(|_| self.lost) else {
+            return false;
+        };
+        let root = self.index.views.root(full_id(&self.module.name, parent));
+        root.is_none_or(|root| self.index.views.definers(&root).any(|m| m != self.mi))
     }
 
     /// A field outside `depends` stays silent: an `auto_install` module may bring it wherever the
@@ -5074,9 +5096,11 @@ impl<'m> Ctx<'_, 'm> {
         )
     }
 
-    /// Whether `field` may exist on `model`, even if only outside `depends` or the scan's reach.
+    /// Whether `field` may exist on `model`, even if only outside `depends` or the scan's reach. An
+    /// unread data file may add only a field named `x_`.
     fn may_have(&self, model: &str, field: &str) -> bool {
-        !self.sees_all_fields(model) || !matches!(self.index.field(model, field, self.scope), Err(None))
+        let lost = field.starts_with(CUSTOM_FIELD_START) && self.lost_reaches(model);
+        lost || !self.sees_all_fields(model) || !matches!(self.index.field(model, field, self.scope), Err(None))
     }
 
     /// Before saas~17.3 Odoo refuses a modifier on a field the view lacks. Any element of the tree
@@ -5159,7 +5183,7 @@ impl<'m> Ctx<'_, 'm> {
             self.data_model_ref(out, path, &record.model);
             return;
         }
-        if self.lost || self.index.unread_class(&record.model.value, self.scope) {
+        if self.lost_reaches(&record.model.value) || self.index.unread_class(&record.model.value, self.scope) {
             return;
         }
         for field in record
