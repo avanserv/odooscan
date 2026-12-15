@@ -5029,6 +5029,27 @@ impl<'m> Index<'m> {
         top.iter().find_map(|n| n.fact.kind.as_deref())
     }
 
+    /// The type `create` gives a view that writes none under the parent `id`: the type the nearest
+    /// view up the chain writes, which Odoo keeps over that view's parent's, else the root's. None
+    /// when a view on the way is not indexed or the root has no type, and `Some(None)` when one has
+    /// a parent the scan cannot read, so the type may be any.
+    pub fn inherited_type(&self, mut id: String) -> Option<Option<&'m str>> {
+        for _ in 0..32 {
+            let nodes = self.views.nodes.get(&id)?;
+            if let Some(kind) = nodes.iter().find_map(|n| n.fact.written_type.as_deref()) {
+                return Some(Some(kind));
+            }
+            if nodes.iter().any(|n| n.fact.unread_parent) {
+                return Some(None);
+            }
+            match nodes.iter().find_map(|n| n.inherit.clone()) {
+                Some(parent) => id = parent,
+                None => return self.view_kind(id).map(Some),
+            }
+        }
+        None
+    }
+
     /// The id and nodes of the view at the root of `id`'s inheritance. None when the top is a view
     /// only other modules' untyped records write, none of them a parent: Odoo sets the type only at
     /// create, from the owner's record, which gives the parent too unless a later record writes it.
@@ -7916,12 +7937,12 @@ mod tests {
         let gap = main(record("view_mid", "res.country", "base.view_missing", &primary));
         assert!(locates(&gap, &partner, None));
         let opaque = record("view_mid", "res.partner", "base.view_top", &unread)
-            .replace(r#"ref="base.view_top""#, r#"eval="ref('base.view_top')""#);
+            .replace(r#"ref="base.view_top""#, r#"search="[('name', '=', 'top')]""#);
         assert!(locates(&main(opaque), &country, None));
         // Odoo resolves the parent at load, so a read arch does not make the view a root.
-        let evaluated = record("view_mid", "res.partner", "base.view_top", &arch)
-            .replace(r#"ref="base.view_top""#, r#"eval="ref('base.view_top')""#);
-        assert!(locates(&main(evaluated), &country, None));
+        let searched = record("view_mid", "res.partner", "base.view_top", &arch)
+            .replace(r#"ref="base.view_top""#, r#"search="[('name', '=', 'top')]""#);
+        assert!(locates(&main(searched), &country, None));
         // A record updating in place a view of a module the scan does not index names no model or
         // parent, so the view may sit below one of any model.
         let update =
