@@ -1975,21 +1975,33 @@ fn is_table_object(value: &Expr) -> bool {
 /// Whether a class attribute may hold a method: anything but a field, a table object or plain data.
 /// Counting too much costs little, since a typo matches no name the class binds.
 fn may_be_method(value: &Expr, known: &FieldClasses) -> bool {
-    let data = value.is_literal_expr()
-        || matches!(
-            value,
-            Expr::FString(_)
-                | Expr::TString(_)
-                | Expr::List(_)
-                | Expr::Tuple(_)
-                | Expr::Dict(_)
-                | Expr::Set(_)
-                | Expr::ListComp(_)
-                | Expr::SetComp(_)
-                | Expr::DictComp(_)
-                | Expr::Generator(_)
-        );
-    !data && field_call(value, known).is_none() && !is_table_object(value)
+    !is_data(value) && field_call(value, known).is_none() && !is_table_object(value)
+}
+
+/// Whether `value` is plain data: a literal, a collection, or a unary or binary operation on such
+/// data, as `-1`, `60 * 60` and `[a] + [b]` are. A binary operation needs data on both sides,
+/// since the `__radd__` of a name may return anything, a method included.
+fn is_data(value: &Expr) -> bool {
+    match value {
+        Expr::UnaryOp(op) => is_data(&op.operand),
+        Expr::BinOp(op) => is_data(&op.left) && is_data(&op.right),
+        _ => {
+            value.is_literal_expr()
+                || matches!(
+                    value,
+                    Expr::FString(_)
+                        | Expr::TString(_)
+                        | Expr::List(_)
+                        | Expr::Tuple(_)
+                        | Expr::Dict(_)
+                        | Expr::Set(_)
+                        | Expr::ListComp(_)
+                        | Expr::SetComp(_)
+                        | Expr::DictComp(_)
+                        | Expr::Generator(_)
+                )
+        }
+    }
 }
 
 /// The query a `SQL()` or an `execute()` call is given, whatever runs it.
@@ -6765,8 +6777,14 @@ mod tests {
             "Vector()",
             "a if b else c",
             "H['x']",
+            "-a",
+            "a + b",
+            "[a] + b",
+            "a * 2",
         ] {
             assert_eq!(method_names(&format!("    alias = {value}\n")), ["alias"], "{value}");
+            let block = format!("    if c:\n        alias = {value}\n");
+            assert_eq!(method_names(&block), ["alias"], "{value}");
         }
         for value in [
             "fields.Char()",
@@ -6794,8 +6812,18 @@ mod tests {
             "{a for a in b}",
             "{a: 1 for a in b}",
             "(a for a in b)",
+            "-1",
+            "~1",
+            "not 0",
+            "60 * 60",
+            "-(1 + 2)",
+            "[a] + [b]",
+            "(1,) + (2,)",
+            "'a' % (b,)",
         ] {
             assert!(method_names(&format!("    alias = {value}\n")).is_empty(), "{value}");
+            let block = format!("    if c:\n        alias = {value}\n");
+            assert!(method_names(&block).is_empty(), "{value}");
         }
     }
 
