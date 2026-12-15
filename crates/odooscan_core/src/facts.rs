@@ -1240,6 +1240,9 @@ pub struct ViewFact {
     pub buttons: Vec<ArchButton>,
     pub modifiers: Vec<ArchModifier>,
     pub subviews: Vec<ArchSubview>,
+    /// The fields each spec landing on a calendar makes it load, at the spec's path. They open no
+    /// subview, so `subviews` leaves them out.
+    pub extended: Vec<ArchSubview>,
     /// The widgets the arch adds or its specs set, not those its specs locate by.
     pub widgets: Vec<ArchWidget>,
     /// Literal targets of `t-call`, in the arch or set by an `<attribute>` spec.
