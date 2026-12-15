@@ -170,6 +170,7 @@ class IrModelFields(models.Model):
     relation = fields.Char()
     relation_field = fields.Char()
     state = fields.Char()
+    help = fields.Text(translate=True)
 
 
 class IrActionsServer(models.Model):

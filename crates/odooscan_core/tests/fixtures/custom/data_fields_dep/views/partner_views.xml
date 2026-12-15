@@ -9,4 +9,25 @@
             </form>
         </field>
     </record>
+    <record id="view_partner_rewritten_form" model="ir.ui.view">
+        <field name="name">partner form of fields later records write to</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name" invisible="x_late_state" readonly="x_outside_state"/>
+                <field name="x_late_state"/>
+                <field name="x_outside_state"/>
+                <field name="x_late_model"/>
+            </form>
+        </field>
+    </record>
+    <record id="view_partner_late_base_form" model="ir.ui.view">
+        <field name="name">partner form of a base field a later record writes to</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_late_base"/>
+            </form>
+        </field>
+    </record>
 </odoo>

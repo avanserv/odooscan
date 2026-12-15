@@ -75,7 +75,7 @@ fn base_builds_only_custom_models_in_its_own_check() {
         .filter(|d| d.code == "OD201")
         .map(|d| (d.path.strip_prefix(&root).unwrap().display().to_string(), d.line))
         .collect();
-    assert_eq!(found, [("core/base/models/res_partner.py".to_string(), 251)]);
+    assert_eq!(found, [("core/base/models/res_partner.py".to_string(), 252)]);
 }
 
 #[test]
