@@ -893,13 +893,18 @@ fn qweb_view(index: &Index, module: &Module, view: &ViewFact) -> bool {
 /// the view's own type is QWeb (18.0 `odoo/addons/base/models/ir_ui_view.py:368-369`, 20.0
 /// `:489-490`). `create` keeps a written type, else takes the parent's (18.0 `:498-509`, 20.0
 /// `:613-624`), so a parent the scan cannot read, here or up the chain, may be QWeb. Past an
-/// unindexed view, the view's tree decides.
-fn unvalidated_view(index: &Index, module: &Module, view: &ViewFact) -> bool {
+/// unindexed view, the view's tree decides. A record that updates a view created by a record
+/// loading before it keeps that view's type, unless it writes one (`Index::updated_type`).
+fn unvalidated_view(index: &Index, mi: usize, module: &Module, view: &ViewFact) -> bool {
+    let updated = || index.updated_type(full_id(&module.name, view.id.as_deref()?), view, mi);
     let inherited = || index.inherited_type(full_id(&module.name, view.inherit.as_deref()?));
     match view.written_type.as_deref() {
         Some(kind) => kind == QWEB,
-        None if view.unread_parent => true,
-        None => inherited().map_or_else(|| qweb_view(index, module, view), |k| k.is_none_or(|k| k == QWEB)),
+        None => match updated() {
+            Some(kind) => kind.is_none_or(|k| k == QWEB),
+            None if view.unread_parent => true,
+            None => inherited().map_or_else(|| qweb_view(index, module, view), |k| k.is_none_or(|k| k == QWEB)),
+        },
     }
 }
 
@@ -4771,7 +4776,7 @@ impl<'m> Ctx<'_, 'm> {
     where
         'm: 'v,
     {
-        if unvalidated_view(self.index, self.module, view) {
+        if unvalidated_view(self.index, self.mi, self.module, view) {
             return None;
         }
         match (&view.model, &view.inherit) {
