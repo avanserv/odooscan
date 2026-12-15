@@ -74,4 +74,15 @@
             </search>
         </field>
     </record>
+
+    <record id="partner_form_cdata" model="ir.ui.view">
+        <field name="name">partner.form.cdata</field>
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="partner_form"/>
+        <field name="arch" type="xml">
+            <field name="country_id" position="attributes">
+                <attribute name="widget"><![CDATA[web_keys_cdata]]></attribute>
+            </field>
+        </field>
+    </record>
 </odoo>
