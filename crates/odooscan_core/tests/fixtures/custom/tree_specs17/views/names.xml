@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="partner_names" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="type">tree</field>
+        <field name="arch" type="xml">
+            <tree>
+                <field name="name"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="partner_names_children" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="name"/>
+                <field name="child_ids" mode="tree">
+                    <tree>
+                        <field name="name"/>
+                    </tree>
+                </field>
+                <field name="child_ids" mode="list"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="partner_names_children_country" model="ir.ui.view">
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="partner_names_children"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='child_ids']/tree/field[@name='name']" position="after">
+                <field name="country_id"/>
+            </xpath>
+            <xpath expr="//field[@name='child_ids']/tree | //field[@name='child_ids']/list" position="inside">
+                <field name="country_id"/>
+            </xpath>
+            <field name="child_ids" mode="tree" position="after"/>
+        </field>
+    </record>
+</odoo>

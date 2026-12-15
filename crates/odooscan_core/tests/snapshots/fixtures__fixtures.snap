@@ -2267,7 +2267,11 @@ custom/translated_shop/i18n/fr.po:42:1: OD802 the translation is marked fuzzy, b
 custom/translated_shop/i18n/fr.po:47:1: OD803 2 of 14 messages are untranslated, so Odoo shows them in the source language (lines 47, 89)
 custom/translated_shop/i18n_extra/nl.po:11:1: OD801 the translation leaves out the placeholder '%(count)s' of the message, so its value never shows
 custom/translated_shop/i18n_extra/nl.po:21:1: OD803 1 of 3 messages are untranslated, so Odoo shows them in the source language (line 21)
+custom/tree_paths/views/names.xml:5:9: OD306 view type 'tree' is renamed 'list'
+custom/tree_paths/views/names.xml:18:17: OD306 mode 'tree' is renamed 'list'
+custom/tree_paths/views/names.xml:32:13: OD306 the xpath looks for a <tree>, which Odoo renamed <list>
 custom/tree_paths/views/partner.xml:8:21: OD306 the <tree> view is renamed <list>
+custom/tree_paths/views/partner.xml:20:13: OD306 the xpath looks for a <tree>, which Odoo renamed <list>
 custom/tree_paths/views/partner.xml:29:13: OD306 the <tree> view is renamed <list>
 custom/tree_paths/views/partner.xml:48:13: OD306 the <tree> view is renamed <list>
 custom/unimported/controllers/bare.py:1:1: OD516 no import from the module's __init__.py reaches this file, so Odoo never loads controller 'Bare'

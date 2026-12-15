@@ -267,7 +267,9 @@ rules! {
     "OD305" "attrs-states-removed" Deprecation Error Some(">=17.0"), false, "attrs and states are removed; use invisible, readonly and required expressions.";
     // 18.0 refuses a root `<tree>` (`odoo/addons/base/models/ir_ui_view.py:507`); saas~17.4 still has
     // `('tree', 'Tree')`. An x2many `<tree>` is not taken as a subview (`:1615`), so Odoo refuses a
-    // field the parent lacks (`:1625`) or appends the comodel's default list (`:1324`).
+    // field the parent lacks (`:1625`), or the client fails on the tag
+    // (`addons/web/static/src/views/fields/field.js:271-273`). An x2many `mode="tree"` asks for a
+    // default view of that type (`:1263-1265`), which fails (`:2713`).
     "OD306" "tree-renamed-list" Deprecation Error Some(">=18.0"), false, "The tree view type is renamed list.";
     "OD307" "t-raw-unsafe" Security Warning Some(">=15.0"), false, "The t-raw directive is deprecated and renders unescaped HTML; use t-out with Markup.";
     "OD308" "xmlid-used-before-definition" Correctness Error None, false, "An XML id is referenced before the file that defines it is loaded.";

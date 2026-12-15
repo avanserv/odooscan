@@ -30,20 +30,23 @@ them.
 | [OD125](rules/OD125.md) | `track_visibility="onchange"` becomes `tracking=True` | the value is not a non-empty string, or the call also passes `tracking=` or `track_sequence=`, or unpacks a dict with `**` |
 | [OD306](rules/OD306.md) | `<tree>` becomes `<list>`, in its opening and closing tags | an xpath of a view in its inheritance tree names `tree`, as a step, or as a string beside a call to `name()` or `local-name()`; a module that is not checked has a `<tree>` there; a `<tree>` spec and a `<tree>` it may find are both there; the name comes from a DOCTYPE entity |
 | [OD306](rules/OD306.md) | each `tree` of a `view_mode` becomes `list` | the `view_mode` also lists `list`; the field has `eval`, `ref`, `search`, `file` or `type`; its text holds an entity, a CDATA section or a comment |
+| [OD306](rules/OD306.md) | the `type` of an `ir.ui.view` record becomes `list` | the field has `eval` or `type`; its text has spaces around `tree`, or holds an entity, a CDATA section or a comment |
+| [OD306](rules/OD306.md) | the `mode="tree"` of a field in an arch becomes `mode="list"` | the value holds an entity; the field comes from a DOCTYPE entity |
 | [OD325](rules/OD325.md) | `t-esc` becomes `t-out` | the element also has `t-out`, `t-field` or `t-raw`; an `<attribute>` sets the `t-esc`; the view is not QWeb, and the element is not in a kanban, activity, gantt or hierarchy arch; a view in its inheritance tree locates an element by its `t-esc`, through a spec or an xpath, or with `<attribute>` sets `t-esc` or `t-field`, or adds to, removes from or empties `t-out`; the attribute comes from a DOCTYPE entity |
 
 Removing the last `@api.multi` of a file can leave `api` imported and unused; the import stays.
 `tracking=True` on a model that does not inherit `mail.thread` is then reported by
 [OD219](rules/OD219.md), which `track_visibility=` needed just as much.
 
-A rename in a view is left alone while another view in its inheritance tree finds the element by
-its old name, sets `t-esc` or `t-field` on it, or adds to, removes from or empties its `t-out`: the
-first would stop the install, and `t-out` would hide the value of the second. Adding to `t-out`
+A `<tree>` or a `t-esc` is left alone while another view in its inheritance tree finds the element
+by its old name, sets `t-esc` or `t-field` on it, or adds to, removes from or empties its `t-out`:
+the first would stop the install, and `t-out` would hide the value of the second. Adding to `t-out`
 would join the renamed value, and removing from or emptying it may delete it. A `<tree>` spec and
 a `<tree>` it may find both stay, even in checked modules: `--exclude`, the baseline or a file left
 unwritten could fix one without the other. Only the views of the scan are known: a module installed
 beside it that extends one of its views by `tree` or `t-esc` breaks once the view is fixed, so pass
-such modules with `--addons-path`.
+such modules with `--addons-path`. The rename of a `mode` has no such guard: an xpath on
+`@mode='tree'` must change with it.
 
 ## What is fixed
 

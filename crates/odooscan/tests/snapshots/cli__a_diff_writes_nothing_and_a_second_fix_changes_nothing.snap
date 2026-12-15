@@ -221,6 +221,26 @@ expression: diff
  
      def _x_check(self):
          self.check_access_rights("write")
+--- a/custom/tree_paths/views/names.xml
++++ b/custom/tree_paths/views/names.xml
+@@ -2,7 +2,7 @@
+ <odoo>
+     <record id="partner_names" model="ir.ui.view">
+         <field name="model">res.partner</field>
+-        <field name="type">tree</field>
++        <field name="type">list</field>
+         <field name="arch" type="xml">
+             <list>
+                 <field name="name"/>
+@@ -15,7 +15,7 @@
+         <field name="arch" type="xml">
+             <form>
+                 <field name="name"/>
+-                <field name="child_ids" mode="tree">
++                <field name="child_ids" mode="list">
+                     <list>
+                         <field name="name"/>
+                     </list>
 --- a/custom/window_actions/views/actions.xml
 +++ b/custom/window_actions/views/actions.xml
 @@ -317,6 +317,6 @@
