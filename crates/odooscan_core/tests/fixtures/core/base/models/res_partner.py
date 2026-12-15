@@ -72,6 +72,7 @@ class IrUiView(models.Model):
     arch_base = fields.Text()
     inherit_id = fields.Many2one("ir.ui.view")
     mode = fields.Char()
+    priority = fields.Integer()
 
 
 class IrUiMenu(models.Model):

@@ -1,7 +1,7 @@
 //! Rules that need facts from more than one file.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -14,20 +14,20 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::bundles::{self, XML_IN_BUNDLES};
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchElement, ArchModifier, ArchSubview,
-    ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource, DomainFact,
-    FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts, JsName,
-    MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag, RecordFact, RecordWrite,
-    Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature, Spanned, SqlColumn, SqlView,
-    Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef, private_name,
+    ArchValued, ArchWidget, BaseSource, ClassBase, ClassFact, ComponentTag, DataFacts, Definition, DefinitionSource,
+    DomainFact, FieldFact, FieldWrite, Flag, FunctionCall, GuardedRef, ImportFact, ImportGuard, JsClass, JsFacts,
+    JsName, MethodDef, Migrate, ModelKind, OptionValue, OrmCall, OwlTemplate, Pos, PyFacts, RawDiag, RecordFact,
+    RecordWrite, Refusal, ReportFact, RouteDef, RouteKey, RowsClear, RuleFact, ServerFact, Signature, Spanned,
+    SqlColumn, SqlView, Subject, TemplateEntry, UNREAD_TYPE, ViewFact, WrittenValue, XmlDef, XmlRef, private_name,
 };
 use crate::grants::{self, AttachmentGrant, Grant, Grants};
 use crate::imports::{AddonImport, Fault, Graph, ROOT};
 use crate::index::{
-    ACTION_REGISTRY, BASE_MODEL_METHODS, CACHED_MODEL_SINCE, Export, FIELD_REGISTRY, FieldDef, FieldInfo, Index,
-    JsSpec, JsTarget, PathError, Placed, PropSchema, RELATIONAL_TYPES, SERVICE_REGISTRY, Scope, Status, SubviewAt,
-    TOUR_REGISTRY, TagFix, VIEW_WIDGET_REGISTRY, ViewTree, asset_glob_set, base_model_value, cached_model_method,
-    cached_model_value, dated_member, full_id, in_static, js_lookup, js_url, loaded_data, located, normal_parts,
-    wildcard,
+    ACTION_REGISTRY, BASE_MODEL_METHODS, CACHED_MODEL_SINCE, EmptiedAt, Export, FIELD_REGISTRY, FieldDef, FieldInfo,
+    Index, JsSpec, JsTarget, PathError, Placed, PropSchema, RELATIONAL_TYPES, SERVICE_REGISTRY, Scope, Status,
+    SubviewAt, TOUR_REGISTRY, TagFix, VIEW_WIDGET_REGISTRY, ViewTree, asset_glob_set, base_model_value,
+    cached_model_method, cached_model_value, dated_member, full_id, in_static, js_lookup, js_url, loaded_data, located,
+    located_spec, normal_parts, wildcard,
 };
 use crate::mentions::HOOK_PREFIXES;
 use crate::module_state::UPGRADE_DIRS;
@@ -5156,11 +5156,10 @@ impl<'m> Ctx<'_, 'm> {
         read.then_some(Cow::Borrowed(value))
     }
 
-    /// What an `add` joins, as far as the tree shows. The order of the tree's extensions is out of
-    /// reach, so a spec that may empty the modifier on an element the `add` may locate leaves a
-    /// held value unknown, whichever of the element's names it uses. A name of `unsure_names` may
-    /// locate an element the tree does not show, so an `add` by one is unknown and a spec by one
-    /// may reach any element.
+    /// What an `add` joins, as far as the tree shows. A spec that may empty the modifier on an
+    /// element the `add` may locate, in a view `may_meet` accepts, leaves a held value unknown,
+    /// whichever of the element's names it uses. A name of `unsure_names` may locate an element the
+    /// tree does not show, so an `add` by one is unknown and a spec by one may reach any element.
     fn joined(&self, m: &ArchModifier, view: &ViewFact, trees: &mut FxHashMap<String, ViewTree<'m>>) -> Joined {
         let parent = view.inherit.as_deref().map(|p| full_id(&self.module.name, p));
         let (Some(joins), Some(tree)) = (&m.joins, parent.and_then(|p| self.view_tree(p, trees))) else {
@@ -5176,12 +5175,53 @@ impl<'m> Ctx<'_, 'm> {
             .filter_map(|v| v.attrs.iter().find(|(attr, _)| *attr == m.attr))
             .map(|(_, value)| value.as_str())
             .collect();
-        let emptied = tree.may_empty(m.attr, &matches);
+        let emptied = self.may_clear(m.attr, &matches, view, tree);
         match held.first() {
             _ if matches.is_empty() => Joined::Unknown,
             None => Joined::Alone,
             Some(_) if emptied || held.len() < matches.len() => Joined::Unknown,
             Some(first) => Joined::Valued(held.iter().all(|v| v == first).then(|| (*first).to_owned())),
+        }
+    }
+
+    /// Whether a spec Odoo may apply with `view` may empty `attr` on one of `matches`, the elements
+    /// an `add` of `view` may locate. The tree holds no record without an id, so the specs of such
+    /// a `view` are read here. Those of another such record never count: while modules load, Odoo
+    /// combines one only as it writes it (18.0 `odoo/addons/base/models/ir_ui_view.py:685-694`).
+    fn may_clear(&self, attr: &str, matches: &[&ArchValued], view: &ViewFact, tree: &ViewTree) -> bool {
+        let unnamed = view.id.is_none().then_some(&view.emptied).into_iter().flatten();
+        let mut own = unnamed.map(|e| located_spec(e, &self.module.name));
+        let order = self.order(view);
+        let installs = LazyCell::new(|| self.index.may_install(self.mi, self.series));
+        let installed = |mi| self.partial || installs.sees(mi);
+        own.any(|e| tree.reaches(&e, attr, matches))
+            || tree.may_empty(attr, matches, |e| self.may_meet(e, view, &order, installed))
+    }
+
+    /// Whether Odoo may apply the spec `e` to the arch it validates as it writes `view`. Each view
+    /// is validated as its record loads, with the views loaded by then (18.0
+    /// `odoo/addons/base/models/ir_ui_view.py:367,382`; 20.0 `:456,503`), so one loading later
+    /// never saves it, while one loading first counts whatever its priority: a spec applied after
+    /// the `add` deletes the joined value. `installed` tells whether a database that installs this
+    /// module alone may hold another one.
+    fn may_meet(&self, e: &EmptiedAt, view: &ViewFact, order: &Order, installed: impl Fn(usize) -> bool) -> bool {
+        let own = e.module == self.mi;
+        if own && !order.reached(e.order) {
+            return false;
+        }
+        let written = view.id.as_deref().or(view.inherit.as_deref());
+        let written = written.map(|id| full_id(&self.module.name, id));
+        written.is_none_or(|id| self.index.views.combines(&e.view, &id, self.index.modules))
+            && (own || (!self.index.loads_after(e.module, self.mi) && installed(e.module)))
+    }
+
+    /// Where the views of a tree load against the record of `view`.
+    fn order(&self, view: &ViewFact) -> Order<'_, 'm> {
+        let id = view.id.as_deref().map(|id| full_id(&self.module.name, id));
+        Order {
+            index: self.index,
+            mi: self.mi,
+            here: id.and_then(|id| self.index.views.place(&id, view)),
         }
     }
 
@@ -5375,12 +5415,7 @@ impl<'m> Ctx<'_, 'm> {
             };
             tree.visible.contains(&element) || tree.hidden.contains_key(&element)
         });
-        let id = n.view.id.as_deref().map(|id| full_id(&self.module.name, id));
-        let order = Order {
-            index: self.index,
-            mi: self.mi,
-            here: id.and_then(|id| self.index.views.place(&id, n.view)),
-        };
+        let order = self.order(n.view);
         let attribute = takes_attribute_field(tree, n, &order) || self.landing_calendar_loads(tree, n, &order);
         (!shown && !attribute).then(|| format!("{} reads field '{}', which the view does not show", n.attr, n.field))
     }
@@ -5660,6 +5695,12 @@ impl Order<'_, '_> {
         } else {
             self.index.loads_before(self.mi, s.module)
         }
+    }
+
+    /// Whether a record of the modifier's module at `place` may have loaded once the modifier's
+    /// has, as the modifier's own or an earlier one. True when the place of either is unknown.
+    fn reached(&self, place: Option<(usize, usize, usize)>) -> bool {
+        place.zip(self.here).is_none_or(|(place, here)| place <= here)
     }
 
     /// The modifier's own `subview`, at the place of its record.
@@ -9436,6 +9477,102 @@ mod tests {
         assert_eq!(fixed(&heir("from .a import Plain", "Plain")), []);
         assert_eq!(fixed(&heir("from .a import Named", "Named")), []);
         assert_eq!(fixed(&heir("from odoo.addons.other.models.a import A", "A")), []);
+    }
+
+    #[test]
+    fn a_clear_odoo_may_load_before_an_add_keeps_the_joined_value_unknown() {
+        let extension = |id: &str, spec: &str| {
+            format!(
+                r#"<odoo><record{id} model="ir.ui.view">
+                    <field name="model">m.job</field><field name="inherit_id" ref="m.job"/>
+                    <field name="arch" type="xml"><field name="note" position="attributes">
+                        <attribute name="invisible"{spec}/>
+                    </field></field>
+                </record></odoo>"#
+            )
+        };
+        let file = |rel: &str, rank: Option<usize>, xml: &str| crate::project::SourceFile {
+            path: std::path::PathBuf::new(),
+            rel: rel.to_owned(),
+            rank,
+            demo: false,
+            facts: crate::xml::analyze(xml, Series::parse("17.0")),
+            suppressions: Default::default(),
+            mentions: Default::default(),
+        };
+        let manifest = |depends: &str| format!("{{'version': '17.0.1.0.0', 'depends': [{depends}]}}");
+        let root = r#"<odoo><record id="job" model="ir.ui.view">
+            <field name="model">m.job</field>
+            <field name="arch" type="xml"><form><field name="note" invisible="note"/></form></field>
+        </record></odoo>"#;
+        let job = "class J(models.Model):\n    _name = 'm.job'\n    note = fields.Char()\n";
+        // What `use` reports on an add, in a record with the `id` attribute given, that parses
+        // alone but not joined. The clear is in the file `cleared` of `use`, or of `cut` when none.
+        // The last argument holds the manifests of `cut` and of `bridge`, which has no file.
+        let found_in = |id: &str, depends: &str, cleared: Option<(&str, Option<usize>)>, [cut, bridge]: [&str; 2]| {
+            let mut modules = vec![
+                crate::project::module("base", &manifest("")),
+                crate::project::module("m", &manifest("'base'")),
+                crate::project::module("use", &manifest(depends)),
+                crate::project::module("cut", cut),
+                crate::project::module("bridge", bridge),
+            ];
+            for (mi, class) in ["class B(models.Model):\n    _name = 'base'\n", job]
+                .into_iter()
+                .enumerate()
+            {
+                modules[mi].python.push(crate::project::SourceFile {
+                    path: std::path::PathBuf::new(),
+                    rel: "models/models.py".to_owned(),
+                    rank: None,
+                    demo: false,
+                    facts: analyze(
+                        &format!("from odoo import fields, models\n\n{class}"),
+                        Series::parse("17.0"),
+                    ),
+                    suppressions: Default::default(),
+                    mentions: Default::default(),
+                });
+            }
+            modules[1].data.push(file("views/job.xml", Some(0), root));
+            let add = extension(id, r#" add="note" separator=" not ""#);
+            modules[2].data.push(file("views/add.xml", Some(0), &add));
+            let (to, rel, rank) = cleared.map_or((3, "views/cut.xml", Some(0)), |(rel, rank)| (2, rel, rank));
+            modules[to].data.push(file(rel, rank, &extension(r#" id="clear""#, "")));
+            let index = Index::build(&modules, None);
+            let diags = check_module(&index, 2, Series::parse("17.0"));
+            diags.iter().filter(|(_, d)| d.code == "OD315").count()
+        };
+        let named = r#" id="add""#;
+        let plain = manifest("'m'");
+        let found = |depends: &str, cleared| found_in(named, depends, cleared, [&plain, &plain]);
+        let later = Some(("views/cut.xml", Some(1)));
+        assert_eq!(found("'m'", later), 1);
+        assert_eq!(found("'m'", Some(("data/template/cut.xml", None))), 0);
+        // The place of a record with no id is unknown.
+        assert_eq!(found_in("", "'m'", later, [&plain, &plain]), 0);
+        assert_eq!(found("'m'", None), 1);
+        assert_eq!(found("'m', 'ghost'", None), 0);
+        // A clear in a module that installs along on some databases only counts: one for a country,
+        // and one with a dependency the index lacks, its only trigger or not. One that depends on
+        // `use` loads after it. The series is the first where `countries` gates an install.
+        let triggered = |depends: &str, keys: &str| {
+            format!("{{'version': 'saas~17.1.1.0.0', 'depends': [{depends}], 'auto_install': {keys}}}")
+        };
+        let auto = |depends: &str, keys: &str| found_in(named, "'m'", None, [&triggered(depends, keys), &plain]);
+        assert_eq!(auto("'m'", "True, 'countries': ['be']"), 0);
+        assert_eq!(auto("'m', 'ghost'", "['m']"), 0);
+        assert_eq!(auto("'m', 'ghost'", "True"), 0);
+        assert_eq!(auto("'m', 'ghost'", "['ghost']"), 0);
+        assert_eq!(auto("'use'", "True"), 1);
+        assert_eq!(auto("'use', 'ghost'", "['ghost']"), 1);
+        // An indexed trigger holds only once something installs it, as `bridge` may be here.
+        let bridged = triggered("'m', 'bridge'", "['bridge']");
+        assert_eq!(auto("'m', 'bridge', 'ghost'", "['bridge', 'ghost']"), 1);
+        assert_eq!(
+            found_in(named, "'m'", None, [&bridged, &triggered("'ghost'", "True")]),
+            0
+        );
     }
 
     #[test]

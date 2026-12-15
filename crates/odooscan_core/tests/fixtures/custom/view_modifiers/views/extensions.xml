@@ -951,4 +951,245 @@
             </xpath>
         </field>
     </record>
+
+    <!-- Odoo validates each view as its record loads, so a clear in a record loading after the add
+         does not save it, in a child of the add's view or beside it. Nor does one in a primary
+         view, which applies neither to the view it copies nor to that view's other extensions. -->
+    <record id="ticket_hurried" model="ir.ui.view">
+        <field name="name">modifier.ticket.hurried</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="child" invisible="state"/>
+                <div name="sibling" invisible="state"/>
+                <div name="primary" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_hurried_primary" model="ir.ui.view">
+        <field name="name">modifier.ticket.hurried.primary</field>
+        <field name="model">modifier.ticket</field>
+        <field name="mode">primary</field>
+        <field name="inherit_id" ref="ticket_hurried"/>
+        <field name="arch" type="xml">
+            <div name="primary" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_hurried_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.hurried.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_hurried"/>
+        <field name="arch" type="xml">
+            <div name="child" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+            <div name="sibling" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+            <div name="primary" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_hurried_child" model="ir.ui.view">
+        <field name="name">modifier.ticket.hurried.child</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_hurried_added"/>
+        <field name="arch" type="xml">
+            <div name="child" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_hurried_sibling" model="ir.ui.view">
+        <field name="name">modifier.ticket.hurried.sibling</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_hurried"/>
+        <field name="arch" type="xml">
+            <div name="sibling" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <!-- A clear in the add's own record or in an earlier one applies, so each add below is silent.
+         A later spec of the view deletes the first, and a view of priority 99, applied last, the
+         second. A view whose mode the scan cannot read clears the element of the third first. -->
+    <record id="ticket_settled" model="ir.ui.view">
+        <field name="name">modifier.ticket.settled</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="spec" invisible="state"/>
+                <div name="priority" invisible="state"/>
+                <div name="unread" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_settled_priority" model="ir.ui.view">
+        <field name="name">modifier.ticket.settled.priority</field>
+        <field name="model">modifier.ticket</field>
+        <field name="priority">99</field>
+        <field name="inherit_id" ref="ticket_settled"/>
+        <field name="arch" type="xml">
+            <div name="priority" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_settled_unread" model="ir.ui.view">
+        <field name="name">modifier.ticket.settled.unread</field>
+        <field name="model">modifier.ticket</field>
+        <field name="mode" eval="'extension'.strip()"/>
+        <field name="inherit_id" ref="ticket_settled"/>
+        <field name="arch" type="xml">
+            <div name="unread" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_settled_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.settled.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_settled"/>
+        <field name="arch" type="xml">
+            <div name="spec" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+                <attribute name="invisible"/>
+            </div>
+            <div name="priority" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+            <div name="unread" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+        </field>
+    </record>
+
+    <!-- A primary view applies to its own arch and to those of the views below it, so the add in
+         its extension and the one its later spec deletes are silent. -->
+    <record id="ticket_copied" model="ir.ui.view">
+        <field name="name">modifier.ticket.copied</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="own" invisible="state"/>
+                <div name="below" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="ticket_copied_primary" model="ir.ui.view">
+        <field name="name">modifier.ticket.copied.primary</field>
+        <field name="model">modifier.ticket</field>
+        <field name="mode">primary</field>
+        <field name="inherit_id" ref="ticket_copied"/>
+        <field name="arch" type="xml">
+            <div name="own" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+                <attribute name="invisible"/>
+            </div>
+            <div name="below" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_copied_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.copied.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_copied_primary"/>
+        <field name="arch" type="xml">
+            <div name="below" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+        </field>
+    </record>
+
+    <!-- Odoo creates a view from a record without an id too, and a later spec of that record
+         deletes what the add joins, so the add is silent. -->
+    <record id="ticket_unnamed" model="ir.ui.view">
+        <field name="name">modifier.ticket.unnamed</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="spec" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record model="ir.ui.view">
+        <field name="name">modifier.ticket.unnamed.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_unnamed"/>
+        <field name="arch" type="xml">
+            <div name="spec" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <!-- While modules load, Odoo applies a view without an id to its own arch only, so the clears
+         of the first such record save neither a later one's add nor ticket_dropped_added's. -->
+    <record id="ticket_dropped" model="ir.ui.view">
+        <field name="name">modifier.ticket.dropped</field>
+        <field name="model">modifier.ticket</field>
+        <field name="arch" type="xml">
+            <form>
+                <div name="named" invisible="state"/>
+                <div name="unnamed" invisible="state"/>
+                <field name="state"/>
+            </form>
+        </field>
+    </record>
+
+    <record model="ir.ui.view">
+        <field name="name">modifier.ticket.dropped.cleared</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_dropped"/>
+        <field name="arch" type="xml">
+            <div name="named" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+            <div name="unnamed" position="attributes">
+                <attribute name="invisible"/>
+            </div>
+        </field>
+    </record>
+
+    <record id="ticket_dropped_added" model="ir.ui.view">
+        <field name="name">modifier.ticket.dropped.added</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_dropped"/>
+        <field name="arch" type="xml">
+            <div name="named" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+        </field>
+    </record>
+
+    <record model="ir.ui.view">
+        <field name="name">modifier.ticket.dropped.unnamed</field>
+        <field name="model">modifier.ticket</field>
+        <field name="inherit_id" ref="ticket_dropped"/>
+        <field name="arch" type="xml">
+            <div name="unnamed" position="attributes">
+                <attribute name="invisible" add="true" separator="or"/>
+            </div>
+        </field>
+    </record>
 </odoo>
