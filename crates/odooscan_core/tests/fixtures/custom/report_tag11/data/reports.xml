@@ -45,4 +45,6 @@
     <record id="tag_then_paper" model="ir.actions.report.xml">
         <field name="name">tag_then_paper</field>
     </record>
+
+    <report id="tag_renamed" string="tag_renamed" model="res.partner" name="report_tag11.sheet"/>
 </odoo>

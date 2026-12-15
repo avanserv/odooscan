@@ -2,4 +2,24 @@
     <record id="home" model="theme.ir.ui.view">
         <field name="name">Home</field>
     </record>
+
+    <template id="thing_then_template">
+        <div/>
+    </template>
+    <template id="thing_then_declared_template" forcecreate="False">
+        <div/>
+    </template>
+    <asset id="thing_then_asset" name="Asset">
+        <bundle>web.assets_frontend</bundle>
+        <path>theme_record_values/static/src/theme.scss</path>
+    </asset>
+    <record id="template_then_thing" model="rv.thing">
+        <field name="name">Thing</field>
+    </record>
+    <record id="asset_then_thing" model="rv.thing">
+        <field name="name">Thing</field>
+    </record>
+    <template id="theme_view_then_declared_template" forcecreate="False">
+        <div/>
+    </template>
 </odoo>

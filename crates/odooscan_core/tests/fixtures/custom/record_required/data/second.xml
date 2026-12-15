@@ -114,4 +114,13 @@
     <template id="note_then_declared_template" forcecreate="False">
         <div>second</div>
     </template>
+    <record id="template_rewritten" model="ir.ui.view">
+        <field name="name">Second</field>
+        <field name="arch" type="xml">
+            <t t-name="record_required.template_rewritten"><div>second</div></t>
+        </field>
+    </record>
+    <record id="asset_rewritten" model="ir.asset">
+        <field name="path">record_required/static/src/second.js</field>
+    </record>
 </odoo>

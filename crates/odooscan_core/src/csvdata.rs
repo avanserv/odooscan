@@ -283,6 +283,7 @@ fn row_ids(
             assigned: false,
             nested: false,
             no_create: false,
+            spelled: vec![],
         });
     }
     let creates = database.is_none_or(|s| s >= NESTED_IDS);
@@ -303,6 +304,7 @@ fn row_ids(
                 assigned: false,
                 nested: true,
                 no_create: false,
+                spelled: vec![],
             });
         }
     }

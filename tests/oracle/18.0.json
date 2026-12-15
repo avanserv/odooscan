@@ -4615,6 +4615,12 @@
       "count": 1
     },
     {
+      "path": "addons/test_website/security/test_website_security.xml",
+      "code": "OD303",
+      "message": "XML id 'test_website.module_category_test_website' is already defined earlier in this file",
+      "count": 1
+    },
+    {
       "path": "addons/test_website_modules/__manifest__.py",
       "code": "OD520",
       "message": "module 'website' already comes with 'theme_default', also in depends",

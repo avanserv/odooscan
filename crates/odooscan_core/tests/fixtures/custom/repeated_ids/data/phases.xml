@@ -102,4 +102,16 @@
     <record id="declared_shared" model="res.partner" forcecreate="0">
         <field name="name">Second</field>
     </record>
+
+    <record id="own_prefix" model="res.partner">
+        <field name="name">First</field>
+    </record>
+    <record id="repeated_ids.own_prefix" model="res.partner">
+        <field name="name">Second</field>
+    </record>
+
+    <menuitem id="menu_named_by_default"/>
+    <record id="menu_named_by_default" model="ir.ui.menu">
+        <field name="name">Record second</field>
+    </record>
 </odoo>
