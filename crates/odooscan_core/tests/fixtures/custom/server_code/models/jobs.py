@@ -22,3 +22,10 @@ class ServerNote(models.Model):
 
     def action_pin(self):
         return True
+
+
+class IrActionsServer(models.Model):
+    # The base field of this name only comes with saas~18.2.
+    _inherit = "ir.actions.server"
+
+    parent_id = fields.Many2one("ir.actions.server")

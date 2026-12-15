@@ -222,4 +222,7 @@ record.env(su=False)
 model.pool('server.job')
 model._nope_after_attrs()</field>
     </record>
+
+    <!-- Not valid on 18.0: `nested_call` and `nested_child_keeps_model` sit in `child_ids`, a
+         many2many below saas~18.2, so Odoo refuses the file and no rule reads either. -->
 </odoo>

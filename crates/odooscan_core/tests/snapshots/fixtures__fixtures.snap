@@ -1871,6 +1871,10 @@ custom/server_children/views/actions.xml:58:35: OD320 child.plan has no method '
 custom/server_children/views/actions.xml:65:35: OD320 child.task has no method 'action_plan'
 custom/server_children/views/actions.xml:79:35: OD320 child.task has no method 'action_plan'
 custom/server_children/views/actions.xml:112:38: OD321 'server_children.plan_cron' is a record of ir.cron, but ir.actions.server.parent_id takes ir.actions.server
+custom/server_children/views/actions.xml:152:35: OD320 child.task has no method 'action_plan'
+custom/server_children/views/actions.xml:160:35: OD320 child.task has no method 'action_plan'
+custom/server_children/views/actions.xml:169:35: OD320 child.task has no method 'action_plan'
+custom/server_children/views/actions.xml:180:36: OD319 Odoo refuses this code when it loads the record: Expected a statement
 custom/server_children/views/updates.xml:10:5: OD323 XML id 'rewritten_action' is already defined in views/actions.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist
 custom/server_children182/views/actions.xml:11:43: OD320 child182.plan has no method 'action_task'
 custom/server_children_any/views/actions.xml:17:43: OD320 child.any.plan has no method '_nope_models_agree'
@@ -1893,13 +1897,13 @@ custom/server_code/data/calls.xml:125:34: OD320 method 'action_follow' of res.pa
 custom/server_code/data/calls.xml:132:34: OD320 server.job has no method '_nope_last_code'
 custom/server_code/data/calls.xml:139:34: OD320 server.note has no method '_run_daily'
 custom/server_code/data/calls.xml:147:34: OD320 server.job has no method '_nope_last_state'
-custom/server_code/data/calls.xml:159:42: OD320 server.job has no method '_nope_nested'
-custom/server_code/data/calls.xml:173:43: OD320 server.note has no method 'action_close'
 custom/server_code/data/calls.xml:182:35: OD320 server.note has no method 'action_close'
 custom/server_code/data/calls.xml:195:44: OD320 server.job has no method '_nope_x'
 custom/server_code/data/calls.xml:201:48: OD320 server.job has no method '_nope_y'
 custom/server_code/data/calls.xml:207:53: OD320 server.job has no method '_nope_z'
 custom/server_code/data/calls.xml:223:7: OD320 server.job has no method '_nope_after_attrs'
+custom/server_code/data/children.xml:6:9: OD301 module server_code defines no XML id 'server_code.nested_call'
+custom/server_code/data/children.xml:21:35: OD320 server.note has no method 'action_close'
 custom/server_code/data/demo_writes.xml:5:34: OD320 server.job has no method '_nope_demo_fixes'
 custom/server_code/data/demo_writes.xml:12:34: OD320 server.job has no method '_nope_demo_state'
 custom/server_code/data/demo_writes.xml:18:34: OD320 server.job has no method 'action_pin'
@@ -1925,7 +1929,6 @@ custom/server_code/data/syntax.xml:82:42: OD319 Odoo refuses this code when it l
 custom/server_code/data/syntax.xml:90:6: OD319 Odoo refuses this code when it loads the record: unexpected EOF while parsing
 custom/server_code/data/syntax.xml:99:1: OD319 Odoo refuses this code when it loads the record: Unexpected indentation
 custom/server_code/data/syntax.xml:114:28: OD319 Odoo refuses this code when it loads the record: Expected a statement
-custom/server_code/data/syntax.xml:124:36: OD319 Odoo refuses this code when it loads the record: Expected a statement
 custom/server_code/data/syntax.xml:132:34: OD319 Odoo refuses this code when it loads the record: Expected `def`, `with` or `for` to follow `async`, found `=`
 custom/server_code/data/syntax.xml:138:43: OD319 Odoo refuses this code when it loads the record: unexpected EOF while parsing
 custom/server_code/data/updates.xml:2:5: OD323 XML id 'code_replaced' is already defined in data/first_writes.xml, and this definition overwrites the fields both name; remove the copy when the two say the same thing, or rename one when both are meant to exist

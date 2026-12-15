@@ -1588,7 +1588,8 @@ pub struct ServerFact {
     /// What it gives `model_id`: an `ir.model` XML id, or a model name when `by_name`.
     pub model: ActionValue,
     pub by_name: bool,
-    /// The XML id of the action it gives `parent_id`, or nests it under through `child_ids`.
+    /// The XML id of the action it gives `parent_id`, or nests it under through `child_ids`. Unset
+    /// too when it writes False, as `create` then keeps the child's own model.
     pub parent: ActionValue,
     /// What it gives `state`.
     pub state: ActionValue,

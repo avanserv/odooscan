@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 use roxmltree::{Attribute, Document, ExpandedName, Node, ParsingOptions};
 
+use crate::checks::CHILD_ACTION_MODEL;
 use crate::domain;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ActionViewId, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied,
@@ -99,6 +100,10 @@ const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column", "calendar
 const NESTED_RECORDS: Series = Series { major: 15, minor: 1 };
 
 const CRON: &str = "ir.cron";
+
+/// The models with the `child_ids` of `ir.actions.server`: that one and those that delegate to it,
+/// `base.automation` through saas~16.4 only (`0a744accc2aa`).
+const SERVER_ACTIONS: [&str; 3] = ["ir.actions.server", CRON, "base.automation"];
 
 /// What opens a CDATA section, which a text node's range starts on.
 const CDATA: &str = "<![CDATA[";
@@ -1230,10 +1235,24 @@ fn record_ref(field: Node, lines: &Lines) -> Option<Spanned<String>> {
 }
 
 /// The records nested in `field`, when the series `database` may load them, as an unknown one may.
-/// Odoo gives them their own XML ids.
+/// Odoo gives them their own XML ids. The `child_ids` of a server action is a many2many below
+/// `CHILD_ACTION_MODEL`: Odoo creates no record nested in one, and without an `eval` refuses the
+/// text around it, and so the file (18.0 `odoo/tools/convert.py:426-432`,
+/// `odoo/fields.py:4594-4595`).
 fn nested_records<'a, 'i>(field: Node<'a, 'i>, database: Option<Series>) -> impl Iterator<Item = Node<'a, 'i>> {
-    let loaded = database.is_none_or(|s| s >= NESTED_RECORDS);
+    let bound = if holds_child_actions(field) {
+        CHILD_ACTION_MODEL
+    } else {
+        NESTED_RECORDS
+    };
+    let loaded = database.is_none_or(|s| s >= bound);
     field.children().filter(move |c| loaded && c.has_tag_name("record"))
+}
+
+/// Whether `field` is the `child_ids` of a server action.
+fn holds_child_actions(field: Node) -> bool {
+    let model = field.parent_element().and_then(|r| r.attribute("model"));
+    field.attribute("name") == Some("child_ids") && model.is_some_and(|m| SERVER_ACTIONS.contains(&m))
 }
 
 /// Whether `node` is a field `Walker::record` reads of a record nested in the field `outer`.
@@ -1530,10 +1549,19 @@ fn server_parent(node: Node, lines: &Lines) -> ActionValue {
     let Some(field) = last_field_of(node, "parent_id") else {
         return ActionValue::Unset;
     };
-    match written(field, lines) {
-        WrittenValue::Ids(mut ids) if ids.len() == 1 => ActionValue::Literal(ids.remove(0)),
-        _ => ActionValue::Opaque,
+    if writes_no_record(field) {
+        return ActionValue::Unset;
     }
+    record_ref(field, lines).map_or(ActionValue::Opaque, ActionValue::Literal)
+}
+
+/// Whether a many2one `field` writes False: by a false `eval`, or with no text before its first
+/// child, read here for a comment only. Odoo casts any other text to an id, a blank one included,
+/// which fails (20.0 `odoo/tools/convert.py:452`).
+fn writes_no_record(field: Node) -> bool {
+    let elsewhere = INDIRECT_VALUE.iter().any(|a| filled(field, a));
+    let empty = field.first_child().is_none_or(|c| c.is_comment());
+    !elsewhere && eval_of(field).map_or(empty, record_eval::is_false)
 }
 
 /// An `eval` that is no constant counts as false.
@@ -4940,6 +4968,48 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_nested_child_action_from_the_series_that_loads_it() {
+        let read = |model: &str, field: &str, series: Option<&str>| {
+            let nested = r#"<record id="n" model="ir.actions.server"><field name="a" eval="ref('gone')"/></record>"#;
+            let text = format!(
+                r#"<odoo><record id="o" model="{model}"><field name="{field}">{nested}</field></record></odoo>"#
+            );
+            let facts = super::analyze(&text, series.map(|s| Series::parse(s).unwrap()));
+            let refs = facts.refs.len();
+            assert_eq!(facts.defs.len(), facts.writes.len(), "{model}");
+            assert_eq!(refs + 1, facts.defs.len(), "{model}");
+            refs == 1
+        };
+        for model in ["ir.actions.server", "ir.cron", "base.automation"] {
+            for (series, loaded) in [
+                (Some("15.0"), false),
+                (Some("15.1"), false),
+                (Some("18.0"), false),
+                (Some("18.1"), false),
+                (Some("18.2"), true),
+                (Some("20.0"), true),
+                (None, true),
+            ] {
+                assert_eq!(read(model, "child_ids", series), loaded, "{model} {series:?}");
+            }
+            assert!(read(model, "other_ids", Some("18.0")), "{model}");
+        }
+        assert!(read("res.partner", "child_ids", Some("18.0")));
+        assert!(!read("res.partner", "child_ids", Some("15.0")));
+    }
+
+    /// `database` may be newer or older than the series the module names.
+    #[test]
+    fn a_nested_child_action_follows_the_series_of_the_database() {
+        let text = r#"<odoo><record id="o" model="ir.actions.server"><field name="child_ids">
+            <record id="n" model="ir.actions.server"/></field></record></odoo>"#;
+        let defs = |series, database| super::analyze_on(text, Series::parse(series), database).defs.len();
+        assert_eq!(defs("18.0", Series::parse("20.0")), 2);
+        assert_eq!(defs("20.0", Series::parse("18.0")), 1);
+        assert_eq!(defs("18.0", None), 2);
+    }
+
+    #[test]
     fn reads_each_eval_of_nested_records_once() {
         let refs = |source: &str| {
             let facts = analyze(&format!("<odoo>{source}</odoo>"));
@@ -5492,10 +5562,25 @@ mod tests {
         }
         for field in [
             r#"<field name="parent_id" eval="False"/>"#,
-            r#"<field name="parent_id" search="[]"/>"#,
-            r#"<field name="parent_id">3</field>"#,
+            r#"<field name="parent_id" eval="None"/>"#,
+            r#"<field name="parent_id" eval="False">3</field>"#,
             r#"<field name="parent_id"/>"#,
+            r#"<field name="parent_id" ref="" eval=""/>"#,
+            r#"<field name="parent_id"><!-- none --></field>"#,
             r#"<field name="parent_id" ref="p"/><field name="parent_id" eval="False"/>"#,
+            r#"<field name="parent_id" ref="p"/><field name="parent_id"/>"#,
+        ] {
+            assert!(matches!(parent(field), ActionValue::Unset), "{field}");
+        }
+        for field in [
+            r#"<field name="parent_id" search="[]"/>"#,
+            r#"<field name="parent_id" search="[]" eval="False"/>"#,
+            r#"<field name="parent_id" type="int"/>"#,
+            r#"<field name="parent_id">3</field>"#,
+            r#"<field name="parent_id"> </field>"#,
+            r#"<field name="parent_id"> <!-- none --></field>"#,
+            r#"<field name="parent_id" eval="a"/>"#,
+            r#"<field name="parent_id" eval="[ref('p')]"/>"#,
         ] {
             assert!(matches!(parent(field), ActionValue::Opaque), "{field}");
         }
