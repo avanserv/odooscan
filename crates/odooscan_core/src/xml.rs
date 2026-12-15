@@ -35,9 +35,10 @@ static CONTEXT_DEFAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdefaul
 static CONTEXT_VIEW_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)_view_ref\b").unwrap());
 /// The node test of an xpath step on a field by its name.
 static XPATH_FIELD_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^field\[@name=['"](\w+)['"]\]$"#).unwrap());
-/// An xpath ending on the step right under a field locates a subview of that field.
+/// An xpath ending on the step right under a field locates a subview of that field, by its tag or
+/// by `*`, with the slashes before that step.
 static XPATH_LAST_SUBVIEW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"field\[@name=['"]\w+['"]\]/+([\w-]+)(\[[^\]]*\])*$"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"field\[@name=['"]\w+['"]\](/+)([\w-]+|\*)(\[[^\]]*\])*$"#).unwrap());
 /// A step on a view tag other than through a field may land in the main view or in any subview.
 static XPATH_AMBIGUOUS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(^|/)(list|tree|kanban|column|calendar)\b").unwrap());
@@ -829,6 +830,8 @@ impl Walker<'_> {
         self.arch_context(node, tag, path, view);
         if spec(node) {
             view.extended.extend(calendar_extension(node, path, self.series, pos));
+            view.replaced
+                .extend(replaced_tag(node, self.series).map(|tag| subview(path, tag)));
         }
         self.arch_children(node, path, depth, view);
         path.truncate(depth);
@@ -888,10 +891,16 @@ impl Walker<'_> {
     }
 
     fn open_subview(&mut self, path: &[String], beside_located: bool, node: Node, view: &mut ViewFact) {
+        let replacing = beside_located
+            && node
+                .parent_element()
+                .and_then(|s| replaced_tag(s, self.series))
+                .is_some();
         let opened = ArchSubview {
             attribute_fields: attribute_fields(node),
             spec: node.ancestors().find(|a| spec(*a)).map(|a| self.pos(a)),
             beside_located,
+            replacing,
             ..subview(path, node.tag_name().name())
         };
         self.around.push(opened.clone());
@@ -2255,21 +2264,27 @@ fn subview(path: &[String], tag: &str) -> ArchSubview {
         path: path.to_vec(),
         tag: tag.to_owned(),
         attribute_fields: vec![],
+        overwrites: vec![],
         spec: None,
         beside_located: false,
+        replacing: false,
     }
 }
 
 /// What `_validate_tag_calendar` adds to the view's fields (18.0
 /// `odoo/addons/base/models/ir_ui_view.py:1550-1556`). No other subview loads a field without a `<field>`.
-fn attribute_fields(node: Node) -> Vec<String> {
+fn attribute_fields(node: Node) -> Vec<(String, Option<&'static str>)> {
     if !node.has_tag_name("calendar") {
         return vec![];
     }
     let attributes = CALENDAR_FIELD_ATTRS
         .iter()
-        .filter_map(|attr| calendar_field(node.attribute(*attr)?));
-    attributes.chain(calendar_filters(node)).map(str::to_owned).collect()
+        .filter_map(|attr| Some((calendar_field(node.attribute(*attr)?)?, Some(*attr))));
+    let filters = calendar_filters(node).map(|name| (name, None));
+    attributes
+        .chain(filters)
+        .map(|(name, attr)| (name.to_owned(), attr))
+        .collect()
 }
 
 /// The field a calendar attribute's value starts with.
@@ -2287,20 +2302,23 @@ fn calendar_filters<'a>(node: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
 
 /// The fields a spec at `path` makes the calendar it lands on load, as `attribute_fields` reads
 /// them: the direct `<filter>` children it puts inside the calendar or beside a child of it, and
-/// the calendar attributes its `<attribute>` children set (18.0
+/// the calendar attributes its `<attribute>` children set, with those they overwrite (18.0
 /// `odoo/tools/template_inheritance.py:225-301`, 20.0 `:235-311`).
 fn calendar_extension(spec: Node, path: &[String], series: Option<Series>, pos: Pos) -> Option<ArchSubview> {
     let (on_calendar, beside_child) = calendar_target(spec)?;
     let position = spec.attribute("position");
-    let fields: Vec<&str> = if on_calendar && position == Some("attributes") {
+    let sets = on_calendar && position == Some("attributes");
+    let fields: Vec<(&str, Option<&'static str>)> = if sets {
         set_calendar_fields(spec).collect()
     } else if on_calendar && puts_inside(spec, series) || beside_child && matches!(position, Some("before" | "after")) {
-        calendar_filters(spec).collect()
+        calendar_filters(spec).map(|name| (name, None)).collect()
     } else {
         vec![]
     };
-    (!fields.is_empty()).then(|| ArchSubview {
-        attribute_fields: fields.into_iter().map(str::to_owned).collect(),
+    let overwrites: Vec<&'static str> = overwritten(spec).filter(|_| sets).collect();
+    (!fields.is_empty() || !overwrites.is_empty()).then(|| ArchSubview {
+        attribute_fields: fields.into_iter().map(|(name, attr)| (name.to_owned(), attr)).collect(),
+        overwrites,
         spec: Some(pos),
         ..subview(path, "calendar")
     })
@@ -2319,13 +2337,31 @@ fn calendar_target(spec: Node) -> Option<(bool, bool)> {
     }
 }
 
-/// The fields of the calendar attributes the `<attribute>` children of `spec` set.
-fn set_calendar_fields<'a>(spec: Node<'a, '_>) -> impl Iterator<Item = &'a str> {
+/// The fields of the calendar attributes the `<attribute>` children of `spec` set, with the
+/// attribute of each.
+fn set_calendar_fields<'a>(spec: Node<'a, '_>) -> impl Iterator<Item = (&'a str, Option<&'static str>)> {
+    calendar_attributes(spec).flat_map(|(attribute, attr)| {
+        let fields = set_values(attribute).into_iter().filter_map(calendar_field);
+        fields.map(move |name| (name, Some(attr)))
+    })
+}
+
+/// The `<attribute>` children of `spec` that set a calendar attribute, with that attribute.
+fn calendar_attributes<'a, 'i>(spec: Node<'a, 'i>) -> impl Iterator<Item = (Node<'a, 'i>, &'static str)> {
     spec.descendants()
         .filter(|a| a.has_tag_name("attribute"))
-        .filter(|a| CALENDAR_FIELD_ATTRS.contains(&a.attribute("name").unwrap_or_default()))
-        .flat_map(set_values)
-        .filter_map(calendar_field)
+        .filter_map(|a| {
+            let name = a.attribute("name")?;
+            Some((a, *CALENDAR_FIELD_ATTRS.iter().find(|attr| **attr == name)?))
+        })
+}
+
+/// The calendar attributes the `<attribute>` children of `spec` set to their text, which drops the
+/// old value: those without a non-empty `add` or `remove`.
+fn overwritten<'a>(spec: Node<'a, '_>) -> impl Iterator<Item = &'static str> {
+    calendar_attributes(spec)
+        .filter(|(attribute, _)| !filled(*attribute, "add") && !filled(*attribute, "remove"))
+        .map(|(_, attr)| attr)
 }
 
 /// The values an `<attribute>` spec may start its attribute with. On an absent attribute, `add`
@@ -2374,17 +2410,37 @@ fn puts_inside(spec: Node, series: Option<Series>) -> bool {
     }
 }
 
-/// Whether `spec` is an xpath that puts its content where a subview of a field sits, or next to it.
+/// Whether `spec` is an xpath that puts its content where a subview of a field sits, or next to it,
+/// naming the subview by its tag, or by `*` after one `/`.
 /// An inner `replace` puts it inside the subview from `INNER_REPLACE` on; on an unknown series the
 /// subview counts, which keeps the checks silent.
 fn beside_subview(spec: Node, series: Option<Series>) -> bool {
-    let target = spec
-        .attribute("expr")
-        .filter(|_| spec.has_tag_name("xpath"))
-        .and_then(|expr| XPATH_LAST_SUBVIEW.captures(expr.trim()));
     matches!(spec.attribute("position"), Some("before" | "after" | "replace"))
         && !(series.is_some() && puts_inside(spec, series))
-        && target.is_some_and(|c| SUBVIEWS.contains(&&c[1]))
+        && last_subview(spec).is_some_and(|(child, tag)| SUBVIEWS.contains(&tag) || child && tag == "*")
+}
+
+/// The tag of the subview an xpath `spec` replaces outright, when it names a field's direct child
+/// by it. Odoo removes that node, so the field keeps only the spec's content in its place, unless
+/// an element of the content, not the spec itself, holds the text `$0`, where Odoo puts the node
+/// back (18.0 `odoo/tools/template_inheritance.py:162`, 20.0 `:163`).
+fn replaced_tag<'a>(spec: Node<'a, '_>, series: Option<Series>) -> Option<&'a str> {
+    let (child, tag) = last_subview(spec)?;
+    let kept = spec
+        .descendants()
+        .skip(1)
+        .any(|n| n.is_element() && n.children().any(|t| t.is_text() && t.text() == Some("$0")));
+    let outer = spec.attribute("position") == Some("replace") && !puts_inside(spec, series);
+    (outer && !kept && child && SUBVIEWS.contains(&tag)).then_some(tag)
+}
+
+/// The node test an xpath `spec` ends on right under a field, and whether one `/` leads to it, so
+/// that it names a direct child of the field.
+fn last_subview<'a>(spec: Node<'a, '_>) -> Option<(bool, &'a str)> {
+    let expr = spec.attribute("expr").filter(|_| spec.has_tag_name("xpath"))?;
+    let captures = XPATH_LAST_SUBVIEW.captures(expr.trim())?;
+    let (slashes, tag) = (captures.get(1)?.as_str(), captures.get(2)?.as_str());
+    Some((slashes == "/", tag))
 }
 
 /// Extends `path` with where an xpath's target sits: the subviews it reaches into and the field it
@@ -3639,10 +3695,22 @@ mod tests {
 
     #[test]
     fn a_calendar_records_the_fields_it_adds() {
-        let fields = |arch| arch_view(arch).subviews.swap_remove(0).attribute_fields;
+        let fields = |arch| {
+            let loaded = arch_view(arch).subviews.swap_remove(0).attribute_fields;
+            let by = |(name, attr): (String, Option<&str>)| format!("{}:{name}", attr.unwrap_or("filter"));
+            loaded.into_iter().map(by).collect::<Vec<_>>()
+        };
         let calendar = r#"<form><field name="a"><calendar date_start="s" date_delay="d" date_stop="e" color="c.color"
             all_day="y" mode="month"><filter name="f"/><field name="n"/><group><filter name="deep"/></group></calendar></field></form>"#;
-        assert_eq!(fields(calendar), ["s", "d", "e", "c", "y", "f"]);
+        let all = [
+            "date_start:s",
+            "date_delay:d",
+            "date_stop:e",
+            "color:c",
+            "all_day:y",
+            "filter:f",
+        ];
+        assert_eq!(fields(calendar), all);
         let unset = r#"<form><field name="a"><calendar date_stop=""><filter/></calendar></field></form>"#;
         assert!(fields(unset).is_empty());
         let other = r#"<form><field name="a"><graph date_start="s"><filter name="f"/></graph></field></form>"#;
@@ -3656,7 +3724,7 @@ mod tests {
             assert!(view.subviews.is_empty(), "{spec}");
             view.extended
                 .into_iter()
-                .map(|s| (s.path.join("/"), s.attribute_fields.join(",")))
+                .map(|s| (s.path.join("/"), names(&s.attribute_fields)))
                 .collect::<Vec<_>>()
         };
         let on = |expr: &str, position: &str, content: &str| {
@@ -3702,6 +3770,76 @@ mod tests {
         assert!(extended(r#"<field name="a" position="inside"><filter name="f"/></field>"#).is_empty());
     }
 
+    fn names(fields: &[(String, Option<&str>)]) -> String {
+        fields
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn records_the_calendar_attributes_a_spec_overwrites() {
+        let overwrites = |content: &str| {
+            let spec = format!(r#"<xpath expr="//field[@name='a']/calendar" position="attributes">{content}</xpath>"#);
+            let view = inheriting(&spec);
+            let entries = view
+                .extended
+                .into_iter()
+                .map(|s| (s.overwrites, names(&s.attribute_fields)));
+            entries.collect::<Vec<_>>()
+        };
+        let set = r#"<attribute name="date_start">b</attribute><attribute name="color"/><attribute name="string">s</attribute>"#;
+        assert_eq!(overwrites(set), [(vec!["date_start", "color"], "b".to_owned())]);
+        assert_eq!(
+            overwrites(r#"<attribute name="date_stop"></attribute>"#),
+            [(vec!["date_stop"], String::new())]
+        );
+        let joined = r#"<attribute name="date_start" add="b"/><attribute name="color" remove="c"/>"#;
+        assert_eq!(overwrites(joined), [(vec![], "b".to_owned())]);
+        let emptied = r#"<attribute name="date_start" add="" remove="">b</attribute>"#;
+        assert_eq!(overwrites(emptied), [(vec!["date_start"], "b".to_owned())]);
+        let inside = r#"<xpath expr="//field[@name='a']/calendar"><attribute name="date_start">b</attribute></xpath>"#;
+        assert!(inheriting(inside).extended.is_empty());
+    }
+
+    #[test]
+    fn records_the_subview_an_outer_replace_drops() {
+        let record = |expr: &str, mode: &str| {
+            format!(
+                r#"<odoo><record id="x" model="ir.ui.view"><field name="inherit_id" ref="y"/><field name="arch" type="xml"><xpath expr="{expr}" position="replace"{mode}><calendar/></xpath></field></record></odoo>"#
+            )
+        };
+        let replaced = |expr: &str, mode: &str, series: &str| {
+            let view = super::analyze(&record(expr, mode), Series::parse(series))
+                .views
+                .swap_remove(0);
+            let marked: Vec<bool> = view.subviews.iter().map(|s| s.replacing).collect();
+            let replaced = view.replaced.into_iter().map(|s| (s.path, s.tag)).collect::<Vec<_>>();
+            (replaced, marked)
+        };
+        let calendar = "//field[@name='a']/list[1]/field[@name='b']/calendar";
+        let dropped = vec![(vec!["a".to_owned(), "b".to_owned()], "calendar".to_owned())];
+        assert_eq!(replaced(calendar, "", "17.0"), (dropped.clone(), vec![true]));
+        let inner = r#" mode="inner""#;
+        assert_eq!(replaced(calendar, inner, "14.0"), (dropped, vec![true]));
+        assert_eq!(replaced(calendar, inner, "saas~14.5"), (vec![], vec![]));
+        assert_eq!(replaced(calendar, inner, "none"), (vec![], vec![false]));
+        for expr in ["//field[@name='a']/*[1]", "//field[@name='a']//calendar", "//calendar"] {
+            assert!(replaced(expr, "", "17.0").0.is_empty(), "{expr}");
+        }
+        let kept = |text: &str| {
+            let spec = format!(
+                r#"<xpath expr="//field[@name='a']/calendar" position="replace"><div><span>{text}</span></div></xpath>"#
+            );
+            inheriting(&spec).replaced.len()
+        };
+        assert_eq!((kept("$0"), kept(" $0 "), kept("$1")), (0, 1, 1));
+        let bare = r#"<xpath expr="//field[@name='a']/calendar" position="replace">$0</xpath>"#;
+        assert_eq!(inheriting(bare).replaced.len(), 1);
+        assert_eq!(replaced("//field[@name='a']/*[1]", "", "17.0").1, [false]);
+    }
+
     #[test]
     fn an_xpath_on_a_subview_opens_what_it_puts_beside_it() {
         let spec =
@@ -3717,6 +3855,13 @@ mod tests {
         assert!(spec_subviews(through).is_empty());
         let sibling = r#"<xpath expr="//field[@name='a']/following-sibling::tree" position="after"><form/></xpath>"#;
         assert!(spec_subviews(sibling).is_empty());
+        let any = |expr, position| format!(r#"<xpath expr="{expr}" position="{position}"><calendar/></xpath>"#);
+        for position in ["after", "replace"] {
+            assert_eq!(spec_subviews(&any("//field[@name='a']/*[1]", position)), [vec!["a"]]);
+        }
+        for expr in ["//field[@name='a']//*", "//field[@name='a']/following-sibling::*"] {
+            assert_eq!(spec_subviews(&any(expr, "after")), [[""; 0]; 0], "{expr}");
+        }
     }
 
     #[test]

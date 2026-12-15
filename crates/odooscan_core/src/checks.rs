@@ -23,9 +23,10 @@ use crate::grants::{self, AttachmentGrant, Grant, Grants};
 use crate::imports::{AddonImport, Fault, Graph, ROOT};
 use crate::index::{
     ACTION_REGISTRY, BASE_MODEL_METHODS, CACHED_MODEL_SINCE, Export, FIELD_REGISTRY, FieldDef, FieldInfo, Index,
-    JsSpec, JsTarget, PathError, Placed, PropSchema, RELATIONAL_TYPES, SERVICE_REGISTRY, Scope, Status, TOUR_REGISTRY,
-    TagFix, VIEW_WIDGET_REGISTRY, ViewTree, asset_glob_set, base_model_value, cached_model_method, cached_model_value,
-    dated_member, full_id, in_static, js_lookup, js_url, loaded_data, located, normal_parts, wildcard,
+    JsSpec, JsTarget, PathError, Placed, PropSchema, RELATIONAL_TYPES, SERVICE_REGISTRY, Scope, Status, SubviewAt,
+    TOUR_REGISTRY, TagFix, VIEW_WIDGET_REGISTRY, ViewTree, asset_glob_set, base_model_value, cached_model_method,
+    cached_model_value, dated_member, full_id, in_static, js_lookup, js_url, loaded_data, located, normal_parts,
+    wildcard,
 };
 use crate::mentions::HOOK_PREFIXES;
 use crate::module_state::UPGRADE_DIRS;
@@ -5310,7 +5311,8 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// Before saas~17.3 Odoo refuses a modifier on a field the view lacks. Any element of the tree
-    /// counts, in a module outside the scope too, since the check cannot tell what is installed.
+    /// counts, in a module outside the scope too, since the check cannot tell what is installed. A
+    /// replace or `<attribute>` spec that takes a field away counts only from a module in scope.
     fn absent_field(&self, n: &ModifierName, trees: &mut FxHashMap<String, ViewTree<'m>>) -> Option<String> {
         if !rule("OD317").applies_to(self.series) || !VIEW_FIELD_KINDS.contains(&n.kind) {
             return None;
@@ -5325,7 +5327,13 @@ impl<'m> Ctx<'_, 'm> {
             };
             tree.visible.contains(&element) || tree.hidden.contains_key(&element)
         });
-        (!shown && !takes_attribute_field(tree, n))
+        let id = n.view.id.as_deref().map(|id| full_id(&self.module.name, id));
+        let order = Order {
+            index: self.index,
+            mi: self.mi,
+            here: id.and_then(|id| self.index.views.place(&id, n.view)),
+        };
+        (!shown && !takes_attribute_field(tree, n, &order))
             .then(|| format!("{} reads field '{}', which the view does not show", n.attr, n.field))
     }
 
@@ -5516,33 +5524,131 @@ fn subview_steps(path: &[String]) -> impl Iterator<Item = &String> {
 /// subview the arch shows there decides, or for a calendar an xpath only names, the calendars of the
 /// tree. A spec that reaches in unnamed may land in any subview of the level, so all must load it.
 /// A calendar also loads what the tree's specs add to a calendar of the level, or to one they name
-/// by tag alone or by an xpath whose place is unknown, which may be at any level.
-fn takes_attribute_field(tree: &ViewTree, n: &ModifierName) -> bool {
+/// by tag alone or by an xpath whose place is unknown, which may be at any level. An attribute a
+/// spec at the level overwrites no longer loads its old field in a calendar loading before the
+/// spec. A calendar only an xpath names, with none left at the level, lies elsewhere, as under a
+/// field the xpath skips, so it stays silent.
+fn takes_attribute_field(tree: &ViewTree, n: &ModifierName, order: &Order) -> bool {
     let at_level = |s: &&ArchSubview| subview_steps(&s.path).eq(&n.level);
-    let loads = |s: &ArchSubview| s.attribute_fields.iter().any(|field| field == n.field);
-    let unplaced = |s: &&ArchSubview| s.path.iter().any(|segment| segment == UNKNOWN_CONTEXT);
-    let added = tree
-        .extended
-        .iter()
-        .copied()
-        .filter(|s| at_level(s) || unplaced(s))
-        .any(loads);
-    let calendar_loads = |s: &ArchSubview| loads(s) || s.tag == ATTRIBUTE_SUBVIEW && added;
-    let mut subviews = tree.subviews.iter().copied().filter(at_level).peekable();
+    let added = added_to_calendar(tree, &n.level, n.field);
+    let loads = |s: &ArchSubview, at: Option<&SubviewAt>| {
+        let applies = |o: &SubviewAt| at.is_some_and(|at| order.first(at, o));
+        loads_kept(tree, s, n.field, applies) || s.tag == ATTRIBUTE_SUBVIEW && added
+    };
+    let subviews = remaining(tree, &n.level, order);
     match n.arch_subviews.iter().rev().find(at_level) {
         Some(shown) if shown.tag == ATTRIBUTE_SUBVIEW && shown.attribute_fields.is_empty() => {
-            added || subviews.any(loads)
+            let mut calendars = subviews
+                .into_iter()
+                .filter(|s| s.subview.tag == ATTRIBUTE_SUBVIEW)
+                .peekable();
+            calendars.peek().is_none() || calendars.any(|s| loads(s.subview, Some(s)))
         }
-        Some(shown) => calendar_loads(shown),
-        None => subviews.peek().is_some() && subviews.all(calendar_loads),
+        Some(shown) => loads(shown, order.own(shown).as_ref()),
+        None => !subviews.is_empty() && subviews.into_iter().all(|s| loads(s.subview, Some(s))),
     }
+}
+
+/// Whether a spec of the tree adds `field` to a calendar at `level`, or to one whose place is
+/// unknown. A name a later spec may overwrite still counts, which errs on the side of silence.
+fn added_to_calendar(tree: &ViewTree, level: &[String], field: &str) -> bool {
+    let unplaced = |s: &ArchSubview| s.path.iter().any(|segment| segment == UNKNOWN_CONTEXT);
+    let placed = |s: &&&ArchSubview| subview_steps(&s.path).eq(level) || unplaced(s);
+    let mut specs = tree.extended.iter().filter(placed);
+    specs.any(|s| s.attribute_fields.iter().any(|(name, _)| name == field))
+}
+
+/// Where the views of a tree load against the modifier's: `mi` is its module and `here` its record,
+/// None when that has no id.
+struct Order<'a, 'm> {
+    index: &'a Index<'m>,
+    mi: usize,
+    here: Option<(usize, usize, usize)>,
+}
+
+impl Order<'_, '_> {
+    /// Whether `a` loads ahead of `b`, by the place of its spec within one record.
+    fn first(&self, a: &SubviewAt, b: &SubviewAt) -> bool {
+        match (a.module == b.module, a.order == b.order) {
+            (true, true) => a.subview.spec < b.subview.spec,
+            (true, false) => a.order < b.order,
+            (false, _) => self.index.loads_before(a.module, b.module),
+        }
+    }
+
+    /// Whether the record of `s` loads ahead of the modifier's.
+    fn earlier(&self, s: &SubviewAt) -> bool {
+        if s.module == self.mi {
+            self.here.is_some_and(|here| s.order < here)
+        } else {
+            self.index.loads_before(s.module, self.mi)
+        }
+    }
+
+    /// Whether the record of `s` loads after the modifier's.
+    fn later(&self, s: &SubviewAt) -> bool {
+        if s.module == self.mi {
+            self.here.is_some_and(|here| s.order > here)
+        } else {
+            self.index.loads_before(self.mi, s.module)
+        }
+    }
+
+    /// The modifier's own `subview`, at the place of its record.
+    fn own<'s>(&self, subview: &'s ArchSubview) -> Option<SubviewAt<'s>> {
+        let order = self.here?;
+        Some(SubviewAt {
+            subview,
+            module: self.mi,
+            order,
+        })
+    }
+}
+
+/// Whether `subview` loads `field` from a filter, or from an attribute no overwrite in scope at its
+/// level sets among those `applies` accepts: one loading after the subview's view reaches it,
+/// before or after the modifier, as Odoo checks the whole tree again on each install.
+fn loads_kept(tree: &ViewTree, subview: &ArchSubview, field: &str, applies: impl Fn(&SubviewAt) -> bool) -> bool {
+    let level = |o: &&SubviewAt| subview_steps(&o.subview.path).eq(subview_steps(&subview.path));
+    let reaching = tree.overwrites.iter().filter(level).filter(|o| applies(o));
+    let overwritten: Vec<&str> = reaching.flat_map(|o| o.subview.overwrites.iter().copied()).collect();
+    let kept = |attr: &Option<&str>| attr.is_none_or(|attr| !overwritten.contains(&attr));
+    subview
+        .attribute_fields
+        .iter()
+        .any(|(name, attr)| name == field && kept(attr))
+}
+
+/// The subviews of the tree at `level` when the modifier's view loads. Odoo drops the one an outer
+/// `replace` names by its tag there (18.0 `odoo/tools/template_inheritance.py:159`, 20.0 `:160`),
+/// so of that tag only the subviews such a replace puts in its place stay. Only a replace `earlier`
+/// accepts counts, and what one loading `later` puts in place is not there yet.
+fn remaining<'a, 't>(tree: &'a ViewTree<'t>, level: &[String], order: &Order) -> Vec<&'a SubviewAt<'t>> {
+    let at_level = |s: &ArchSubview| subview_steps(&s.path).eq(level);
+    let replaced: Vec<&str> = tree
+        .replaced
+        .iter()
+        .filter(|r| at_level(r.subview) && order.earlier(r))
+        .map(|r| r.subview.tag.as_str())
+        .collect();
+    let kept = |s: &SubviewAt| {
+        if s.subview.replacing {
+            !order.later(s)
+        } else {
+            !replaced.contains(&s.subview.tag.as_str())
+        }
+    };
+    tree.subviews
+        .iter()
+        .filter(|s| at_level(s.subview) && kept(s))
+        .collect()
 }
 
 /// The subviews below the steps `under`: deeper ones on those steps, and any placed by a locator
 /// whose earlier steps lead to `under` or above. One at `under` exactly is where the path goes.
 fn subviews_under<'t>(tree: &'t ViewTree, under: &[String]) -> impl Iterator<Item = &'t ArchSubview> {
     let under: Vec<&String> = subview_steps(under).collect();
-    tree.subviews.iter().copied().filter(move |subview| {
+    tree.subviews.iter().map(|s| s.subview).filter(move |subview| {
         let mut steps = subview_steps(&subview.path);
         let inside = under.iter().all(|u| steps.next() == Some(u)) && steps.next().is_some();
         inside || located_under(&subview.path, &under)
