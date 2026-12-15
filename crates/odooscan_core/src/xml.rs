@@ -112,6 +112,10 @@ const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column", "calendar
 /// schema refuses the file, so Odoo creates no such record.
 const NESTED_RECORDS: Series = Series { major: 15, minor: 1 };
 
+/// The first series that takes a list with `multi_edit` as editable (`f974eeb1d2f0`; 18.0
+/// `odoo/addons/base/models/ir_ui_view.py:1402-1403`). saas~15.4 reads `editable` alone.
+const MULTI_EDIT: Series = Series { major: 16, minor: 0 };
+
 const CRON: &str = "ir.cron";
 
 /// The models with the `child_ids` of `ir.actions.server`: that one and those that delegate to it,
@@ -1372,7 +1376,12 @@ impl Walker<'_> {
         // A field's domain filters its comodel; its filter_domain, in a search view, the view's model.
         arch_domain(pos, field_path.clone(), domain_attr(node, "domain"), true, view);
         arch_domain(pos, path.clone(), domain_attr(node, "filter_domain"), false, view);
-        view.fields.push(ArchField { path: field_path, pos });
+        let edits = edits(node, self.series);
+        view.fields.push(ArchField {
+            path: field_path,
+            pos,
+            edits,
+        });
         for child in node.children().filter(Node::is_element) {
             let tag = child.tag_name().name();
             if SUBVIEWS.contains(&tag) {
@@ -1386,6 +1395,39 @@ impl Walker<'_> {
             }
         }
     }
+}
+
+/// `ArchField::edits` of the `<field>` `node`. A node `domain` replaces the Python one, and a
+/// `readonly` spelled true makes the field read-only. Otherwise the nearest element that decides
+/// tells: a form edits, a list as its attributes say, and any other view tag does not, nor does an
+/// arch that holds none (18.0 `odoo/addons/base/models/ir_ui_view.py:1391-1407`, 20.0
+/// `:1787-1803`). Odoo checks a `<groupby>` and a `<searchpanel>` as views that edit nothing (18.0
+/// `:1570-1571`, `:1718-1719`). An element a spec locates, as `placed` tells, leaves it to the tree
+/// the spec lands in: None.
+fn edits(node: Node, series: Option<Series>) -> Option<bool> {
+    if filled(node, "domain") || matches!(node.attribute("readonly"), Some("1" | "True")) {
+        return Some(false);
+    }
+    let decided = node.ancestors().find_map(|element| decides(element, series));
+    decided.unwrap_or(Some(false))
+}
+
+/// What `element` makes of `ArchField::edits` for a field inside it, None when it leaves that to
+/// the elements around it.
+fn decides(element: Node, series: Option<Series>) -> Option<Option<bool>> {
+    if placed(element) {
+        return Some(None);
+    }
+    match element.tag_name().name() {
+        "form" => Some(Some(true)),
+        "list" | "tree" => Some(Some(list_edits(element, series))),
+        tag if SUBVIEWS.contains(&tag) || matches!(tag, "groupby" | "searchpanel") => Some(Some(false)),
+        _ => None,
+    }
+}
+
+fn list_edits(list: Node, series: Option<Series>) -> bool {
+    filled(list, "editable") || filled(list, "multi_edit") && series.is_none_or(|s| s >= MULTI_EDIT)
 }
 
 /// The `kanban-box` template `node`, unless its own `<kanban>` has a `card`, which the client then
@@ -4987,6 +5029,92 @@ mod tests {
 
     fn field_paths(view: &ViewFact) -> Vec<Vec<String>> {
         view.fields.iter().map(|f| f.path.clone()).collect()
+    }
+
+    /// `ArchField::edits` of each field of a view whose arch is `arch`, on `series`.
+    fn edits_on(arch: &str, series: &str) -> Vec<Option<bool>> {
+        let record = format!(
+            r#"<odoo><record id="x" model="ir.ui.view"><field name="arch" type="xml">{arch}</field></record></odoo>"#
+        );
+        let view = super::analyze(&record, Series::parse(series)).views.swap_remove(0);
+        view.fields.iter().map(|f| f.edits).collect()
+    }
+
+    fn edits_in(arch: &str) -> Vec<Option<bool>> {
+        edits_on(arch, "18.0")
+    }
+
+    #[test]
+    fn a_form_edits_a_field_unless_the_node_says_otherwise() {
+        let form =
+            r#"<form><sheet><group><field name="a" invisible="1" groups="base.group_user"/></group></sheet></form>"#;
+        assert_eq!(edits_in(form), [Some(true)]);
+        let nodes = r#"<form><field name="a" domain="[]"/><field name="b" domain=""/><field name="c" readonly="1"/>
+            <field name="d" readonly="True"/><field name="e" readonly="state == 'done'"/><field name="f" readonly="0"/></form>"#;
+        let edits = [
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(true),
+            Some(true),
+        ];
+        assert_eq!(edits_in(nodes), edits);
+        assert_eq!(edits_in(r#"<data><form><field name="a"/></form></data>"#), [Some(true)]);
+    }
+
+    #[test]
+    fn a_list_edits_as_its_attributes_say() {
+        assert_eq!(edits_in(r#"<list><field name="a"/></list>"#), [Some(false)]);
+        assert_eq!(
+            edits_in(r#"<list editable="bottom"><field name="a"/></list>"#),
+            [Some(true)]
+        );
+        assert_eq!(
+            edits_on(r#"<tree editable="top"><field name="a"/></tree>"#, "15.0"),
+            [Some(true)]
+        );
+        assert_eq!(edits_in(r#"<list editable=""><field name="a"/></list>"#), [Some(false)]);
+        let multi = r#"<tree multi_edit="1"><field name="a"/></tree>"#;
+        assert_eq!(edits_on(multi, "16.0"), [Some(true)]);
+        assert_eq!(edits_on(multi, "saas~15.4"), [Some(false)]);
+        assert_eq!(edits_on(multi, "none"), [Some(true)]);
+        let grouped = r#"<list editable="bottom"><groupby name="a"><field name="b"/></groupby></list>"#;
+        assert_eq!(edits_in(grouped), [Some(false)]);
+    }
+
+    #[test]
+    fn other_views_and_the_root_edit_nothing() {
+        for arch in [
+            r#"<kanban><templates><t t-name="card"><field name="a"/></t></templates></kanban>"#,
+            r#"<search><field name="a"/><searchpanel><field name="b"/></searchpanel></search>"#,
+            r#"<calendar date_start="d"><field name="a"/></calendar>"#,
+            r#"<gantt><field name="a"/></gantt>"#,
+            r#"<data><field name="a"/></data>"#,
+        ] {
+            assert!(edits_in(arch).iter().all(|e| *e == Some(false)), "{arch}");
+        }
+        let kanban = r#"<form><field name="a"><kanban><field name="b"/></kanban></field></form>"#;
+        assert_eq!(edits_in(kanban), [Some(true), Some(false)]);
+        let list = r#"<form><field name="a"><list editable="top"><field name="b"/></list></field></form>"#;
+        assert_eq!(edits_in(list), [Some(true), Some(true)]);
+    }
+
+    #[test]
+    fn a_spec_leaves_editing_to_the_tree() {
+        let xpath = r#"<xpath expr="//sheet" position="inside"><group><field name="a"/></group></xpath>"#;
+        assert_eq!(inheriting(xpath).fields[0].edits, None);
+        let after = r#"<field name="a" position="after"><field name="b"/><field name="c" readonly="1"/></field>"#;
+        let edits: Vec<_> = inheriting(after).fields.iter().map(|f| f.edits).collect();
+        assert_eq!(edits, [None, Some(false)]);
+        let own = r#"<form position="inside"><list><field name="a"/></list></form>"#;
+        assert_eq!(inheriting(own).fields[0].edits, Some(false));
+        let panel = r#"<xpath expr="//search" position="inside"><searchpanel><field name="a"/></searchpanel></xpath>"#;
+        assert_eq!(inheriting(panel).fields[0].edits, Some(false));
+        let grouped = r#"<xpath expr="//list" position="inside"><groupby name="a"><field name="b"/></groupby></xpath>"#;
+        assert_eq!(inheriting(grouped).fields[0].edits, Some(false));
+        // A record that updates an extension without its `inherit_id` places by `position` alone.
+        assert_eq!(edits_in(after), [None, None, Some(false)]);
     }
 
     #[test]

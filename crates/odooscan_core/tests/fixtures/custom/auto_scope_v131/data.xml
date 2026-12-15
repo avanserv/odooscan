@@ -14,4 +14,14 @@
         <field name="model_id" ref="auto_scope_left.model_auto_scope_thing"/>
         <field name="domain_force">[('next_stamp', '=', 'a')]</field>
     </record>
+
+    <record id="thing_view_form" model="ir.ui.view">
+        <field name="name">auto.scope.thing.form</field>
+        <field name="model">auto.scope.thing</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="v131_shown_id"/>
+            </form>
+        </field>
+    </record>
 </odoo>

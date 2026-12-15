@@ -19,4 +19,37 @@
             </search>
         </field>
     </record>
+
+    <record id="thing_view_form_shown" model="ir.ui.view">
+        <field name="name">auto.scope.thing.form.shown</field>
+        <field name="model">auto.scope.thing</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="shown_id"/>
+                <field name="locked_id" readonly="1"/>
+                <field name="computed_id"/>
+            </form>
+        </field>
+    </record>
+
+    <record id="thing_view_form_placed" model="ir.ui.view">
+        <field name="name">auto.scope.thing.form.placed</field>
+        <field name="model">auto.scope.thing</field>
+        <field name="inherit_id" ref="thing_view_form"/>
+        <field name="arch" type="xml">
+            <field name="peer_id" position="after">
+                <field name="placed_id"/>
+            </field>
+        </field>
+    </record>
+
+    <record id="thing_view_kanban" model="ir.ui.view">
+        <field name="name">auto.scope.thing.kanban</field>
+        <field name="model">auto.scope.thing</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <field name="carded_id"/>
+            </kanban>
+        </field>
+    </record>
 </odoo>

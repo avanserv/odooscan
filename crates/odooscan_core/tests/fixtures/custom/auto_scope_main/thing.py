@@ -19,3 +19,13 @@ class AutoScopeThing(models.Model):
         self.search([("far_stamp", "=", "a")])
         self.search([("country_stamp", "=", "a")])
         self.search([("both_next_id.no_past_both", "=", "a")])
+
+    # Odoo checks a string domain as the module loads only where one of its views edits the field.
+    shown_id = fields.Many2one("auto.scope.thing", domain="[('next_stamp', '=', 'a')]")
+    placed_id = fields.Many2one("auto.scope.thing", domain="[('next_stamp', '=', 'a')]")
+    locked_id = fields.Many2one("auto.scope.thing", domain="[('next_stamp', '=', 'a')]")
+    carded_id = fields.Many2one("auto.scope.thing", domain="[('next_stamp', '=', 'a')]")
+    computed_id = fields.Many2one("auto.scope.thing", domain="[('next_stamp', '=', 'a')]", compute="_compute_computed_id")
+
+    def _compute_computed_id(self):
+        self.computed_id = False
