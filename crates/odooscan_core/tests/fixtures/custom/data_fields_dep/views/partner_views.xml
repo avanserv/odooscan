@@ -30,4 +30,26 @@
             </form>
         </field>
     </record>
+    <record id="view_partner_demo_write_search" model="ir.ui.view">
+        <field name="name">partner search through fields demo records write to</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <search>
+                <filter name="typed" string="Typed" domain="[('x_demo_typed.name', '=', 'a')]"/>
+                <filter name="related" string="Related" domain="[('x_demo_related.parent_id', '!=', False)]"/>
+                <filter name="demo_related" string="Demo related" domain="[('x_demo_related.res_model', '=', 'res.partner')]"/>
+            </search>
+        </field>
+    </record>
+    <record id="view_partner_demo_write_form" model="ir.ui.view">
+        <field name="name">partner form of fields demo records write to</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <field name="x_demo_named"/>
+                <field name="x_demo_renamed"/>
+                <field name="x_demo_manual"/>
+            </form>
+        </field>
+    </record>
 </odoo>
