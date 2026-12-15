@@ -7,4 +7,13 @@
         <field name="model_id" ref="model_rule_ticket"/>
         <field name="domain_force">[('name', '=', 'a')]</field>
     </record>
+    <record id="rule_demo_on" model="ir.rule">
+        <field name="model_id" ref="model_rule_ticket"/>
+        <field name="domain_force">[('name', '=', 'a')]</field>
+        <field name="active" eval="False"/>
+    </record>
+    <record id="rule_demo_to_partner" model="ir.rule">
+        <field name="model_id" ref="model_rule_ticket"/>
+        <field name="domain_force">[('name', '=', 'a')]</field>
+    </record>
 </odoo>

@@ -669,22 +669,35 @@ fn with_demo(message: String) -> String {
     format!("with demo data, {message}")
 }
 
-/// The write of `writes` that creates their record in the state `scope` reads. None when another
-/// module or a CSV row creates it, as `writes` does not tell what that gave.
+/// `creator_write`, None also when a CSV row creates the record, as `writes` does not tell what
+/// that gave.
 fn creator<'w, T>(
     index: &Index,
     scope: &Scope,
     writes: &'w [Placed<T>],
     id: fn(&T) -> Option<&String>,
 ) -> Option<&'w Placed<T>> {
-    let first = writes.iter().find(|w| scope.reads(w))?;
+    let first = creator_write(index, scope, writes, id)?;
     let Some(id) = id(&first.fact) else {
         return Some(first);
     };
-    let module = &index.modules[first.module];
-    let mut records = index.value_writes.get(&full_id(&module.name, id)).into_iter().flatten();
+    let id = full_id(&index.modules[first.module].name, id);
+    let mut records = index.value_writes.get(&id).into_iter().flatten();
     let from_csv = records.find(|w| scope.reads(w)).is_some_and(|w| w.fact.csv);
-    (own_id(module, id) && !from_csv).then_some(first)
+    (!from_csv).then_some(first)
+}
+
+/// The write of `writes` that creates their record in the state `scope` reads, None when another
+/// module creates it.
+fn creator_write<'w, T>(
+    index: &Index,
+    scope: &Scope,
+    writes: &'w [Placed<T>],
+    id: fn(&T) -> Option<&String>,
+) -> Option<&'w Placed<T>> {
+    let first = writes.iter().find(|w| scope.reads(w))?;
+    let own = id(&first.fact).is_none_or(|id| own_id(&index.modules[first.module], id));
+    own.then_some(first)
 }
 
 /// Whether `writes` can load in the state `scope` reads, as no database holds the action otherwise:
@@ -752,11 +765,7 @@ fn created_as_code<'m>(
     series: Option<Series>,
     writes: &[Placed<&'m ServerFact>],
 ) -> bool {
-    let creates = |w: &Placed<&'m ServerFact>| {
-        let module = &index.modules[w.module];
-        w.fact.id.as_ref().is_none_or(|id| own_id(module, id))
-    };
-    series.is_some_and(|s| s < OBJECT_WRITE_DEFAULT) && writes.iter().find(|w| scope.reads(w)).is_some_and(creates)
+    series.is_some_and(|s| s < OBJECT_WRITE_DEFAULT) && creator_write(index, scope, writes, |s| s.id.as_ref()).is_some()
 }
 
 /// Whether a module of `series` reads a write to a report: a series it cannot tell gets no `<report>`.
@@ -2803,21 +2812,23 @@ impl<'m> Ctx<'_, 'm> {
         path: &Spanned<String>,
         reach: Present<'_, 'm>,
     ) {
-        let Err(near) = self.index.resolve_path(model, &path.value, self.scope) else {
-            return;
-        };
+        if let Some(message) = self.domain_gap(model, path, reach) {
+            out.push(file, "OD210", path.pos, message);
+        }
+    }
+
+    /// The message of `domain_path`, None on a path that holds or that the scan cannot judge.
+    fn domain_gap(&self, model: &str, path: &Spanned<String>, reach: Present<'_, 'm>) -> Option<String> {
+        let near = self.index.resolve_path(model, &path.value, self.scope).err()?;
         if self.may_hide(&near, reach.built) {
-            return;
+            return None;
         }
         let wider = Ctx {
             scope: reach.scope,
             ..*self
         };
-        if let Err(e) = self.index.resolve_path(model, &path.value, reach.scope)
-            && !wider.may_hide(&e, reach.built)
-        {
-            out.push(file, "OD210", path.pos, wider.path_message(&e, &path.value));
-        }
+        let e = self.index.resolve_path(model, &path.value, reach.scope).err()?;
+        (!wider.may_hide(&e, reach.built)).then(|| wider.path_message(&e, &path.value))
     }
 
     /// OD203 on a path Odoo resolves as it sets up the model or as `_auto_init` reads it, when a
@@ -3812,7 +3823,7 @@ impl<'m> Ctx<'_, 'm> {
             self.function_call(out, path, call);
         }
         for rule in &file.facts.rules {
-            self.rule_domain(out, path, rule);
+            self.rule_domain(out, path, rule, demo);
             self.public_rule(out, path, rule);
             self.rule_without_permission(out, path, rule);
             self.rule_index(out, path, rule);
@@ -4207,28 +4218,102 @@ impl<'m> Ctx<'_, 'm> {
         }
     }
 
-    /// Checks the domain `rule` writes, if the record still holds it when Odoo reads it. `domain_path`
-    /// weighs an unindexed dependency through `may_hide`, as it does for the other domains.
-    fn rule_domain(&self, out: &mut Out<'m>, path: &'m Path, rule: &'m RuleFact) {
+    /// Checks the domain `rule` writes, if the record still holds it when Odoo reads it, on the
+    /// data alone and then with the demo data. `domain_gap` weighs an unindexed dependency through
+    /// `may_hide`, as it does for the other domains.
+    fn rule_domain(&self, out: &mut Out<'m>, path: &'m Path, rule: &'m RuleFact, demo: Option<&Self>) {
         if rule.fields.is_empty() {
             return;
         }
-        let writes = self.rule_state(rule);
-        let holder = |w: &&Placed<&'m RuleFact>| !matches!(w.fact.domain, ActionValue::Unset);
-        let holds = writes
-            .iter()
-            .rev()
-            .find(holder)
-            .is_some_and(|w| std::ptr::eq(w.fact, rule));
-        let active = writes.iter().rev().find_map(|w| w.fact.active);
-        let Some(model) = self.rule_model(&writes).filter(|_| holds && active != Some(false)) else {
-            return;
-        };
-        if self.indexes_classes(model) {
-            let reach = self.checked_reach(RULE_DOMAIN_VALIDATED);
-            for field in &rule.fields {
-                self.domain_path(out, path, model, field, reach);
+        let model = self.held_model(&self.rule_state(rule), rule);
+        let demo = demo.and_then(|d| Some((d, d.demo_model(rule)?)));
+        for field in &rule.fields {
+            let gap = model.and_then(|m| self.rule_gap(m, field));
+            let demo_gap = || {
+                let (d, m) = demo.filter(|(_, m)| self.breaks_before_demo(m, field))?;
+                d.rule_gap(m, field).map(with_demo)
+            };
+            if let Some(message) = gap.or_else(demo_gap) {
+                out.push(path, "OD210", field.pos, message);
             }
+        }
+    }
+
+    /// Why Odoo refuses `field` in the domain of a rule on `model`.
+    fn rule_gap(&self, model: &str, field: &Spanned<String>) -> Option<String> {
+        self.domain_gap(model, field, self.checked_reach(RULE_DOMAIN_VALIDATED))
+    }
+
+    /// Whether `field` may fail on `model` as Odoo reads the domain of a data file, for this data
+    /// scope. From 15.0 that comes ahead of the module's own demo data, so a relation which only a
+    /// demo record rewrites breaks nothing there. The index does not tell whose demo rewrites it.
+    fn breaks_before_demo(&self, model: &str, field: &Spanned<String>) -> bool {
+        !self.validates_rules() || self.index.resolve_path(model, &field.value, self.scope).is_err()
+    }
+
+    /// Whether Odoo checks the domain of a rule at each write, as an unknown series may.
+    fn validates_rules(&self) -> bool {
+        self.series.is_none_or(|s| s >= RULE_DOMAIN_VALIDATED)
+    }
+
+    /// The model `writes` leave an active rule on, if it still holds the domain `rule` gives.
+    fn held_model(&self, writes: &[Placed<&'m RuleFact>], rule: &RuleFact) -> Option<&'m str> {
+        let holder = writes.iter().rev().find(|w| w.fact.domain.is_given())?;
+        let active = writes.iter().rev().find_map(|w| w.fact.active);
+        let model = self.rule_model(writes)?;
+        let live = std::ptr::eq(holder.fact, rule) && active != Some(false);
+        (live && self.indexes_classes(model)).then_some(model)
+    }
+
+    /// `held_model` for the `rule` of a data file in a database with demo data, read on this demo
+    /// scope. What the demo data of a module outside it does is not this module's to report. Nor is
+    /// a model such a module gives: it may add there the fields the domain names.
+    fn demo_model(&self, rule: &'m RuleFact) -> Option<&'m str> {
+        let mut writes = self.rule_state(rule);
+        writes.retain(|w| !w.demo || self.scope.sees(w.module));
+        let judged = self.scope.sees(model_write(&writes)?.module) && self.rule_loads(rule, &writes);
+        judged.then(|| self.held_model(&writes, rule)).flatten()
+    }
+
+    /// Whether a database with demo data holds the rule `writes` leave: `reads_rules` holds, the
+    /// write that creates it gives the required `model_id`, and Odoo refuses no write. A demo write
+    /// it refuses drops the demo data of that module.
+    fn rule_loads(&self, rule: &'m RuleFact, writes: &[Placed<&'m RuleFact>]) -> bool {
+        let created = creator_write(self.index, self.scope, writes, |r| r.id.as_ref());
+        self.reads_rules(rule)
+            && created.is_none_or(|w| w.fact.model.is_given())
+            && !(1..=writes.len()).any(|n| self.without_permission(&writes[..n]) || self.refuses_demo(&writes[..n]))
+    }
+
+    /// Whether `writes` leave an `ir.rule` with every `perm_*` false, which its CHECK refuses.
+    fn without_permission(&self, writes: &[Placed<&'m RuleFact>]) -> bool {
+        let checked = writes.last().is_some_and(|w| !w.fact.access);
+        checked && RuleState::of(self.index, writes).perms == [Flag::Set(false); 4]
+    }
+
+    /// Whether the last of `writes` is a demo one that Odoo may refuse for the domain the rule then
+    /// holds, judged on what the module that makes it sees. A domain the scan cannot read in full
+    /// may fail too. A data write Odoo refuses has its own finding.
+    fn refuses_demo(&self, writes: &[Placed<&'m RuleFact>]) -> bool {
+        let Some(last) = writes.last().filter(|w| w.demo && self.validates_rules()) else {
+            return false;
+        };
+        let Some(holder) = writes.iter().rev().find(|w| w.fact.domain.is_given()) else {
+            return false;
+        };
+        let scope = self.index.scope(last.module).in_demo();
+        let fails = |m: &str, f: &Spanned<String>| self.index.resolve_path(m, &f.value, &scope).is_err();
+        self.held_model(writes, holder.fact).is_some_and(|m| {
+            !domain::read_in_full(&holder.fact.domain) || holder.fact.fields.iter().any(|f| fails(m, f))
+        })
+    }
+
+    /// Whether the series has the model `rule` is a record of, `ir.rule` or `ir.access`.
+    fn reads_rules(&self, rule: &RuleFact) -> bool {
+        if rule.access {
+            self.series.is_none_or(|s| s >= IR_ACCESS)
+        } else {
+            reads_model_access(self.series)
         }
     }
 
@@ -4248,9 +4333,7 @@ impl<'m> Ctx<'_, 'm> {
     /// the demo writes a data file cannot count on.
     fn rule_state(&self, rule: &'m RuleFact) -> Vec<Placed<&'m RuleFact>> {
         match self.record_rule_writes(rule) {
-            Some(writes) if self.series.is_some_and(|s| s < RULE_DOMAIN_VALIDATED) => {
-                writes.iter().filter(|w| self.scope.loads(w)).copied().collect()
-            }
+            Some(writes) if !self.validates_rules() => writes.iter().filter(|w| self.scope.loads(w)).copied().collect(),
             _ => self.rule_upto(rule),
         }
     }
@@ -4274,10 +4357,7 @@ impl<'m> Ctx<'_, 'm> {
 
     /// The model of the last `model_id` of `writes`, whose XML id the module that wrote it resolves.
     fn rule_model(&self, writes: &[Placed<&'m RuleFact>]) -> Option<&'m str> {
-        let write = writes
-            .iter()
-            .rev()
-            .find(|w| !matches!(w.fact.model, ActionValue::Unset))?;
+        let write = model_write(writes)?;
         self.written_model(write.module, &write.fact.model, write.fact.by_name)
     }
 
@@ -8495,6 +8575,11 @@ fn holds_every_record(text: &str, access: bool) -> Option<&'static str> {
     }
 }
 
+/// The last of `writes` that gives the rule a `model_id`.
+fn model_write<'w, 'm>(writes: &'w [Placed<&'m RuleFact>]) -> Option<&'w Placed<&'m RuleFact>> {
+    writes.iter().rev().find(|w| w.fact.model.is_given())
+}
+
 /// Whether a write to a rule sets what decides whom it lets at which records.
 fn sets_reach(fact: &RuleFact) -> bool {
     let groups = &fact.groups;
@@ -8522,12 +8607,7 @@ impl<'m> Ctx<'_, 'm> {
     /// write of the module may narrow it, and one of a module that depends on it is not this
     /// module's to report.
     fn public_rule(&self, out: &mut Out<'m>, path: &'m Path, rule: &'m RuleFact) {
-        let read = if rule.access {
-            self.series.is_none_or(|s| s >= IR_ACCESS)
-        } else {
-            reads_model_access(self.series)
-        };
-        if !read || !self.last_write_here(rule) {
+        if !self.reads_rules(rule) || !self.last_write_here(rule) {
             return;
         }
         let writes = self.rule_state(rule);
@@ -8596,8 +8676,7 @@ impl<'m> Ctx<'_, 'm> {
         if rule.access || rule.perms.iter().all(|p| *p == Flag::Unset) {
             return;
         }
-        let state = RuleState::of(self.index, &self.rule_upto(rule));
-        if state.perms == [Flag::Set(false); 4] {
+        if self.without_permission(&self.rule_upto(rule)) {
             let message = "perm_read, perm_write, perm_create and perm_unlink are all false here, which the CHECK of ir.rule refuses, so the file fails to load; leave the operations the rule restricts true";
             out.push(path, "OD406", rule.pos, message);
         }
@@ -8633,11 +8712,6 @@ impl<'m> Ctx<'_, 'm> {
     /// leaves it, whichever module makes it: an active record that applies to reads, in a series
     /// that reads its model, whose last domain is the one `rule` writes.
     fn read_rule_model(&self, rule: &'m RuleFact) -> Option<&'m str> {
-        let read = if rule.access {
-            self.series.is_none_or(|s| s >= IR_ACCESS)
-        } else {
-            reads_model_access(self.series)
-        };
         let writes: Vec<_> = match self.record_rule_writes(rule) {
             Some(writes) => writes.iter().filter(|w| self.scope.loads(w)).copied().collect(),
             None => vec![self.own(rule)],
@@ -8649,7 +8723,9 @@ impl<'m> Ctx<'_, 'm> {
         let state = RuleState::of(self.index, &writes);
         let live = state.active != Some(false) && state.perms[0] != Flag::Set(false);
         let holds = last.is_some_and(|w| std::ptr::eq(w.fact, rule));
-        (read && live && holds).then(|| self.rule_model(&writes)).flatten()
+        (self.reads_rules(rule) && live && holds)
+            .then(|| self.rule_model(&writes))
+            .flatten()
     }
 
     /// Whether the registry builds the table of `model` from its fields and keeps its rows: no
@@ -9030,6 +9106,209 @@ mod tests {
         assert!(!loads(Series::parse("saas~18.1")));
         assert!(loads(Series::parse("saas~18.2")));
         assert!(!loads(None));
+    }
+
+    /// The OD210 messages of `main`, which depends on `owner` and which `dependent` depends on.
+    /// Each file is its module, its name and its source. `t.a` and `t.b` hold `name`, `t.a` alone
+    /// `only_a`, and `main` adds `of_main` to it.
+    fn rule_messages(series: &str, files: &[(usize, &str, String)]) -> Vec<String> {
+        let python = |source: &str| crate::project::SourceFile {
+            path: std::path::PathBuf::new(),
+            rel: "models/main.py".to_owned(),
+            rank: None,
+            demo: false,
+            facts: analyze(source, Series::parse(series)),
+            suppressions: Default::default(),
+            mentions: Default::default(),
+        };
+        let mut modules = vec![
+            crate::project::module("base", "{}"),
+            crate::project::module("owner", "{'depends': ['base']}"),
+            crate::project::module("main", "{'depends': ['owner']}"),
+            crate::project::module("dependent", "{'depends': ['main']}"),
+        ];
+        modules[0].python.push(python(
+            "class A(models.Model):\n    _name = 't.a'\n    name = fields.Char()\n    only_a = fields.Char()\n\n\n\
+             class B(models.Model):\n    _name = 't.b'\n    name = fields.Char()\n",
+        ));
+        modules[2].python.push(python(
+            "class A(models.Model):\n    _inherit = 't.a'\n    of_main = fields.Char()\n",
+        ));
+        for (mi, rel, source) in files {
+            let facts = if rel.ends_with(".csv") {
+                crate::csvdata::analyze(source, "ir.rule", &[])
+            } else {
+                crate::xml::analyze(&format!("<odoo>{source}</odoo>"), Series::parse(series))
+            };
+            modules[*mi].data.push(crate::project::SourceFile {
+                path: std::path::PathBuf::new(),
+                rel: (*rel).to_owned(),
+                rank: Some(0),
+                demo: rel.starts_with("demo/"),
+                facts,
+                suppressions: Default::default(),
+                mentions: Default::default(),
+            });
+        }
+        let index = Index::build(&modules, Series::parse(series));
+        let diags = check_module(&index, 2, Series::parse(series));
+        let found = diags.into_iter().filter(|(_, d)| d.code == "OD210");
+        found.map(|(_, d)| d.message).collect()
+    }
+
+    /// A write to the rule `owner.rule`, or to an `ir.access` of that id, of `field="value"` pairs.
+    fn rule_write(model: &str, fields: &[(&str, &str)]) -> String {
+        let field = |(name, value): &(&str, &str)| match *name {
+            "model_id" => format!(r#"<field name="model_id" ref="base.model_{value}"/>"#),
+            "active" => format!(r#"<field name="active" eval="{value}"/>"#),
+            name if name.starts_with("perm_") => format!(r#"<field name="{name}" eval="{value}"/>"#),
+            _ => format!(r#"<field name="{name}">{value}</field>"#),
+        };
+        let fields: String = fields.iter().map(field).collect();
+        format!(r#"<record id="owner.rule" model="{model}">{fields}</record>"#)
+    }
+
+    const BY_NAME: (&str, &str) = ("domain_force", "[('name', '=', 1)]");
+    const BY_ONLY_A: (&str, &str) = ("domain_force", "[('only_a', '=', 1)]");
+    const MOVED_GAP: &str = "with demo data, 'only_a': t.b has no field 'only_a'";
+
+    #[test]
+    fn a_demo_write_odoo_refuses_leaves_the_rule_as_the_data_does() {
+        let found = |series: &str, held: &[(&str, &str)], demo: &[(&str, &str)]| {
+            let data = [&[("model_id", "t_a")], held].concat();
+            let files = [
+                (1, "data/rule.xml", rule_write("ir.rule", &data)),
+                (1, "demo/rule.xml", rule_write("ir.rule", demo)),
+                (2, "data/rule.xml", rule_write("ir.rule", &[BY_ONLY_A])),
+            ];
+            rule_messages(series, &files)
+        };
+        let moved = ("model_id", "t_b");
+        assert_eq!(found("18.0", &[BY_NAME], &[moved]), [MOVED_GAP]);
+        assert_eq!(found("18.0", &[BY_ONLY_A], &[moved]), [""; 0]);
+        // Below 15.0 Odoo takes the move.
+        assert_eq!(found("14.0", &[BY_ONLY_A], &[moved]), [MOVED_GAP]);
+        let off = ["perm_read", "perm_write", "perm_create", "perm_unlink"].map(|name| (name, "False"));
+        let refused = [&[moved][..], &off].concat();
+        assert_eq!(found("18.0", &[BY_NAME], &refused[..4]), [MOVED_GAP]);
+        assert_eq!(found("18.0", &[BY_NAME], &refused), [""; 0]);
+        assert_eq!(found("14.0", &[BY_NAME], &refused), [""; 0]);
+        // The CHECK refuses a data write too, and so the install, whatever the demo data mends.
+        let held = [&[BY_NAME][..], &off].concat();
+        let mended = [moved, ("perm_read", "True")];
+        assert_eq!(found("18.0", &held[..4], &mended), [MOVED_GAP]);
+        assert_eq!(found("18.0", &held, &mended), [""; 0]);
+        assert_eq!(found("14.0", &held, &mended), [""; 0]);
+        // `t.b` may lack a field the scan cannot read in the domain, so Odoo may refuse the move.
+        let unread = ("domain_force", "[('only_a', '=', 1)] + (extra if user.share else [])");
+        assert_eq!(found("18.0", &[unread], &[moved]), [""; 0]);
+        assert_eq!(found("14.0", &[unread], &[moved]), [MOVED_GAP]);
+        assert_eq!(found("18.0", &[("domain_force", "")], &[moved]), [MOVED_GAP]);
+    }
+
+    #[test]
+    fn a_demo_write_is_judged_on_the_fields_its_own_module_sees() {
+        // `owner` loads before the field `main` adds, so Odoo refuses to switch on a domain that
+        // reads it, and the rule stays off where `main` gives it a broken one.
+        let found = |field: &str| {
+            let held = format!("[('{field}', '=', 1)]");
+            let data = [
+                ("model_id", "t_a"),
+                ("domain_force", held.as_str()),
+                ("active", "False"),
+            ];
+            let files = [
+                (1, "data/rule.xml", rule_write("ir.rule", &data)),
+                (1, "demo/rule.xml", rule_write("ir.rule", &[("active", "True")])),
+                (
+                    2,
+                    "data/rule.xml",
+                    rule_write("ir.rule", &[("domain_force", "[('gone', '=', 1)]")]),
+                ),
+            ];
+            rule_messages("18.0", &files)
+        };
+        assert_eq!(found("only_a"), ["with demo data, 'gone': t.a has no field 'gone'"]);
+        assert_eq!(found("of_main"), [""; 0]);
+    }
+
+    #[test]
+    fn a_rule_created_without_a_model_is_in_no_database_with_demo_data() {
+        let found = |rel, data: &str| {
+            let files = [
+                (1, rel, data.to_owned()),
+                (1, "demo/rule.xml", rule_write("ir.rule", &[("model_id", "t_b")])),
+                (2, "data/rule.xml", rule_write("ir.rule", &[BY_ONLY_A])),
+            ];
+            rule_messages("18.0", &files)
+        };
+        let with_model = rule_write("ir.rule", &[("model_id", "t_a"), BY_NAME]);
+        assert_eq!(found("data/rule.xml", &with_model), [MOVED_GAP]);
+        assert_eq!(found("data/rule.xml", &rule_write("ir.rule", &[BY_NAME])), [""; 0]);
+        let row = "id,name,model_id:id,active\nrule,Rule,base.model_t_a,1\n";
+        assert_eq!(found("data/ir.rule.csv", row), [MOVED_GAP]);
+        assert_eq!(found("data/ir.rule.csv", "id,name,active\nrule,Rule,1\n"), [""; 0]);
+    }
+
+    #[test]
+    fn a_dependent_moves_no_rule_in_the_demo_state_of_its_dependency() {
+        let data = |active| rule_write("ir.rule", &[("model_id", "t_a"), BY_ONLY_A, ("active", active)]);
+        let data = |active| data(active).replace("owner.rule", "main.rule");
+        let write = |fields: &[(&str, &str)]| rule_write("ir.rule", fields).replace("owner.rule", "main.rule");
+        let moved = || write(&[("model_id", "t_b")]);
+        let on = || write(&[("active", "True")]);
+        let found = |files: &[(usize, &str, String)]| rule_messages("14.0", files);
+        let rule = |active| (2, "data/rule.xml", data(active));
+        assert_eq!(found(&[rule("True"), (2, "demo/rule.xml", moved())]), [MOVED_GAP]);
+        assert_eq!(found(&[rule("True"), (3, "demo/rule.xml", moved())]), [""; 0]);
+        let broken = [(2, "data/rule.xml", data("False").replace("only_a", "gone"))];
+        assert_eq!(found(&[&broken[..], &[(3, "demo/rule.xml", on())]].concat()), [""; 0]);
+        let mended = [(2, "demo/rule.xml", moved()), (3, "demo/rule.xml", write(&[BY_NAME]))];
+        assert_eq!(found(&[&[rule("True")], &mended[..]].concat()), [MOVED_GAP]);
+        // A dependent may add `only_a` to the model its own data moves the rule to.
+        let switched = [rule("False"), (2, "demo/rule.xml", on()), (3, "data/rule.xml", moved())];
+        assert_eq!(found(&switched), [""; 0]);
+    }
+
+    #[test]
+    fn the_demo_state_reads_the_rule_model_of_the_series() {
+        let found = |series: &str, model: &str| {
+            let domain = |field: &str| {
+                let name = if model == "ir.access" { "domain" } else { "domain_force" };
+                (name.to_owned(), format!("[('{field}', '=', 1)]"))
+            };
+            let (name, by_name) = domain("name");
+            let (_, by_only_a) = domain("only_a");
+            let data = rule_write(model, &[("model_id", "t_a"), ("operation", "r"), (&name, &by_name)]);
+            let files = [
+                (1, "data/rule.xml", data),
+                (1, "demo/rule.xml", rule_write(model, &[("model_id", "t_b")])),
+                (2, "data/rule.xml", rule_write(model, &[(&name, &by_only_a)])),
+            ];
+            rule_messages(series, &files)
+        };
+        assert_eq!(found("20.0", "ir.access"), [MOVED_GAP]);
+        assert_eq!(found("19.0", "ir.access"), [""; 0]);
+        assert_eq!(found("19.0", "ir.rule"), [MOVED_GAP]);
+        assert_eq!(found("20.0", "ir.rule"), [""; 0]);
+    }
+
+    #[test]
+    fn a_relation_the_demo_data_of_the_module_rewrites_comes_after_the_domain_from_15() {
+        let field = |fields: &str| format!(r#"<record id="field_x_to" model="ir.model.fields">{fields}</record>"#);
+        let data = field(
+            r#"<field name="name">x_to</field><field name="model_id" ref="base.model_t_a"/>
+            <field name="ttype">many2one</field><field name="relation">t.a</field>"#,
+        );
+        let domain = ("domain_force", "[('x_to.only_a', '=', 1)]");
+        let rule = rule_write("ir.rule", &[("model_id", "t_a"), domain]).replace("owner.rule", "main.rule");
+        let files = [
+            (2, "data/rule.xml", data + &rule),
+            (2, "demo/fields.xml", field(r#"<field name="relation">t.b</field>"#)),
+        ];
+        let gap = "with demo data, 'x_to.only_a': t.b has no field 'only_a'";
+        assert_eq!(rule_messages("14.0", &files), [gap]);
+        assert_eq!(rule_messages("15.0", &files), [""; 0]);
     }
 
     #[test]

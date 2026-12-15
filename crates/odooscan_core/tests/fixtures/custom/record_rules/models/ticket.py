@@ -7,3 +7,4 @@ class RuleTicket(models.Model):
 
     name = fields.Char()
     user_id = fields.Many2one("res.users")
+    ticket_ref = fields.Char(index=True)

@@ -7,3 +7,4 @@ rule_csv_empty,No active value,model_rule_ticket,"[('no_csv_empty', '=', 1)]",
 rule_csv_blank_model,No model,,"[('no_blank_model', '=', 1)]",1
 rule_csv_clause,Unreadable,model_rule_ticket,"[('no_clause', '=', 1)] + extra",1
 rule_csv_word,Unknown word,model_rule_ticket,"[('no_csv_word', '=', 1)]",maybe
+rule_csv_demo_on,Switched on by demo,model_rule_ticket,"[('name', '=', 'a')]",0
