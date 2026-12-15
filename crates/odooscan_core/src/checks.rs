@@ -360,7 +360,7 @@ pub fn check_module<'m>(index: &Index<'m>, mi: usize, series: Option<Series>) ->
     flows::check(index, mi, &scope, grant, &mut out);
     if let Some(grants) = grants {
         let setup = index.setup_scope(mi);
-        let installs = index.install_scope(mi, series);
+        let installs = index.install_scope(mi, series, false);
         let loaded = index.loaded_scope(mi, &scope, &installs);
         let own = ModuleScope::of(index, mi, scope);
         let ctx = Ctx::new(index, &own, &setup, &installs, &loaded, series, &grants);
@@ -5628,9 +5628,27 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// Whether a dependency outside the index may define template `name` by loading a module that
-    /// does. It cannot load one that depends on this module: Odoo leaves a circular `depends` out.
+    /// does. It cannot load one that depends on this module, as Odoo leaves a circular `depends`
+    /// out, but such a module auto-installs with this one when the database holds the triggers the
+    /// index lacks.
     fn may_load_template(&self, name: &str) -> bool {
-        self.partial && self.index.qweb_definers(name).any(|m| !self.index.reaches(m, self.mi))
+        let doubted = LazyCell::new(|| self.index.install_scope(self.mi, self.series, true));
+        self.partial && self.index.qweb_definers(name).any(|m| self.may_bring(m, &doubted))
+    }
+
+    /// Whether the module named `owner` is in scope, may come with a dependency outside the index,
+    /// or is not indexed, so that nothing tells it apart from one that does.
+    fn brought(&self, owner: &str) -> bool {
+        let doubted = LazyCell::new(|| self.index.install_scope(self.mi, self.series, true));
+        let mi = self.index.by_name.get(owner);
+        mi.is_none_or(|&m| self.scope.sees(m) || self.may_bring(m, &doubted))
+    }
+
+    /// Whether a dependency outside the index may bring module `m`, given the install scope that
+    /// doubts what the index lacks: by loading it, unless it depends on this module, or by
+    /// auto-installing it.
+    fn may_bring(&self, m: usize, doubted: &LazyCell<Scope, impl FnOnce() -> Scope>) -> bool {
+        !self.index.reaches(m, self.mi) || doubted.sees(m)
     }
 
     /// The tree of views `id` belongs to, or None when the elements of some view on the way to its
@@ -6028,8 +6046,10 @@ impl<'m> Ctx<'_, 'm> {
                 "template '{}' comes from module {m}, which is not in depends",
                 name.value
             ),
-            // A key without a module prefix may be in any lost file.
-            Status::Missing if owner.map_or(self.lost, |m| self.lost_owner(m)) => return None,
+            // A key without a module prefix may be in any lost file, and one with a prefix in an
+            // unread file of that module, in scope or, on a partial scan, brought by a dependency
+            // outside the index.
+            Status::Missing if owner.map_or(self.lost, |m| self.open_owner(m) && self.brought(m)) => return None,
             Status::Missing => format!("no indexed module defines template '{}'", name.value),
         })
     }

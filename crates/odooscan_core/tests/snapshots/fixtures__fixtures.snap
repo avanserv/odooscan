@@ -37,11 +37,13 @@ custom/arch_markup181/views/views.xml:43:17: OD326 the kanban-box template is re
 custom/arch_markup181/views/views.xml:63:17: OD326 the kanban-box template is renamed card
 custom/arch_markup181/views/views.xml:77:25: OD327 a div with class oe_chatter renders as a plain div, without the chatter; write <chatter/>
 custom/auto_scope_built/__manifest__.py:4:17: OD521 nothing of module 'auto_scope_left' is used, nor of what only it brings
+custom/auto_scope_ghost/__manifest__.py:4:36: OD503 module 'ghost_enterprise' is not on the addons path
 custom/auto_scope_main/demo/rules.xml:11:36: OD210 'next_stamp': field 'next_stamp' of auto.scope.thing comes from module auto_scope_next, which is not in depends
 custom/auto_scope_main/pages.xml:6:20: OD311 template 'auto_scope_wide.page' comes from module auto_scope_wide, which is not in depends
 custom/auto_scope_main/pages.xml:7:20: OD311 template 'auto_scope_far.page' comes from module auto_scope_far, which is not in depends
 custom/auto_scope_main/pages.xml:8:20: OD311 template 'auto_scope_country.page' comes from module auto_scope_country, which is not in depends
 custom/auto_scope_main/pages.xml:20:35: OD311 template 'auto_scope_wide.page' comes from module auto_scope_wide, which is not in depends
+custom/auto_scope_main/pages.xml:25:20: OD311 template 'auto_scope_ghost.page' comes from module auto_scope_ghost, which is not in depends
 custom/auto_scope_main/thing.py:9:61: OD210 'next_stamp': field 'next_stamp' of auto.scope.thing comes from module auto_scope_next, which is not in depends
 custom/auto_scope_main/thing.py:19:23: OD210 'far_stamp': field 'far_stamp' of auto.scope.thing comes from module auto_scope_far, which is not in depends
 custom/auto_scope_main/thing.py:20:23: OD210 'country_stamp': field 'country_stamp' of auto.scope.thing comes from module auto_scope_country, which is not in depends
@@ -667,6 +669,7 @@ custom/encoded_lost_side/data/refs.xml:9:38: OD321 'encoded_lost.ledger_blank' i
 custom/encoded_lost_side/data/refs.xml:12:29: OD322 encoded.ledger.stage has no value 'nope'
 custom/encoded_lost_stranger/data/page.xml:3:20: OD311 template 'encoded_lost.page' comes from module encoded_lost, which is not in depends
 custom/encoded_lost_stranger/data/page.xml:11:33: OD201 no indexed module defines model 'lost.stray'
+custom/encoded_lost_stranger/data/page.xml:15:20: OD311 no indexed module defines template 'encoded_lost.no_such_page'
 custom/encoded_lost_stranger/models/visit.py:4:7: OD401 model 'encoded.visit' has no ir.model.access rule, so only the superuser can use it
 custom/encoded_ok/data/latin1.xml:5:9: OD309 res.country has no field 'no_such_field'
 custom/encoded_ok/data/refs.xml:12:9: OD301 module encoded_ok defines no XML id 'encoded_ok.country_gone'
@@ -1467,6 +1470,10 @@ custom/partial_sites/views/sites.xml:73:20: OD311 template 'partial_sites_depend
 custom/partial_sites/views/sites.xml:74:20: OD311 no indexed module defines template 'partial_sites_dependent.blok'
 custom/partial_sites/views/sites.xml:75:20: OD311 template 'partial_sites.lent_block' comes from module partial_sites_dependent, which is not in depends
 custom/partial_sites/views/sites.xml:87:35: OD311 template 'partial_sites_dependent.block' comes from module partial_sites_dependent, which is not in depends
+custom/partial_sites/views/sites.xml:108:20: OD311 no indexed module defines template 'partial_sites_heir.no_such_block'
+custom/partial_sites_bridge/__manifest__.py:5:34: OD503 module 'ghost_enterprise' is not on the addons path
+custom/partial_sites_heir/__manifest__.py:5:34: OD503 module 'ghost_enterprise' is not on the addons path
+custom/partial_sites_heir/data/notes.xml:3:30: OD000 the file is not UTF-8, and its declaration names no other encoding
 custom/project_fork/data/projects.xml:7:9: OD309 field 'allow_timesheets' of project.project comes from module hr_timesheet, which is not in depends
 custom/project_fork/models/task.py:4:7: OD209 module project already defines model 'project.task', and this class replaces it; extend it with _inherit = 'project.task'
 custom/props_read/static/src/board.xml:8:14: OD615 <Card> leaves out 'title', which Card requires, so Owl throws when it renders the tag in debug mode; pass it, or make it optional

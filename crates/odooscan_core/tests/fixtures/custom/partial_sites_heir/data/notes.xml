@@ -1,0 +1,5 @@
+<odoo>
+    <record id="visit_heir" model="site.visit">
+        <field name="name">Liège</field>
+    </record>
+</odoo>
