@@ -1,0 +1,12 @@
+<odoo>
+    <record id="view_hidden_project_form_heir" model="ir.ui.view">
+        <field name="name">project.project.hidden.heir</field>
+        <field name="inherit_id" ref="view_hidden_model.view_hidden_project_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <field name="no_heir_field" invisible="no_heir_field =="/>
+                <button name="_heir_run" type="object"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>
