@@ -287,7 +287,7 @@ rules! {
     "OD320" "unknown-server-code-method" Correctness Error None, true, "The code of a server action or a cron calls a method its model does not have.";
     "OD321" "wrong-model-reference" Correctness Error None, true, "A data record gives a relational field a record of another model.";
     "OD322" "unknown-selection-value" Correctness Error None, true, "A data record gives a Selection field a value it does not list.";
-    "OD323" "duplicate-xmlid-across-files" Correctness Warning None, false, "A data file defines an XML id another file of the module already defines, with another model, or overwriting the fields both name.";
+    "OD323" "duplicate-xmlid-across-files" Correctness Warning None, false, "A data file defines an XML id another file of the module already defines, with another model, or overwriting what it gives the record.";
     "OD324" "missing-required-field" Correctness Warning None, true, "A data record is created without a required field that has no default.";
     // saas~19.1 drops `t-esc` from QWeb's directives (20.0 `odoo/addons/base/models/ir_qweb.py:1752`); 19.0
     // still renders it as `t-out`, as 18.0 does (`:2106-2114`).

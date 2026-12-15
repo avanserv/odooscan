@@ -1,0 +1,35 @@
+<odoo>
+    <record id="box_other_property" model="mw.box">
+        <field name="details" eval="{'bulk': 2}"/>
+    </record>
+    <record id="box_other_in_json" model="mw.box">
+        <field name="details">{"bulk": 2}</field>
+    </record>
+    <record id="box_other_in_list" model="mw.box">
+        <field name="details" eval="[{'name': 'bulk', 'string': 'Bulk', 'type': 'integer', 'value': 2}]"/>
+    </record>
+    <record id="box_same_property" model="mw.box">
+        <field name="details" eval="{'bulk': 2, 'tint': 'Blue'}"/>
+    </record>
+    <record id="box_renamed_too" model="mw.box">
+        <field name="name">Renamed</field>
+        <field name="details" eval="{'bulk': 2}"/>
+    </record>
+    <record id="shelf_redefined" model="mw.shelf">
+        <field name="box_definition" eval="[{'name': 'span', 'string': 'Span', 'type': 'integer'}]"/>
+    </record>
+    <record id="box_no_command" model="mw.box">
+        <field name="tag_ids" eval="[]"/>
+        <field name="line_ids" eval="[]"/>
+    </record>
+    <record id="box_no_command_renamed" model="mw.box">
+        <field name="name">Renamed</field>
+        <field name="tag_ids" eval="[]"/>
+    </record>
+    <record id="box_cleared" model="mw.box">
+        <field name="tag_ids" eval="()"/>
+    </record>
+    <record id="box_unshelved" model="mw.box">
+        <field name="shelf_id" eval="[]"/>
+    </record>
+</odoo>

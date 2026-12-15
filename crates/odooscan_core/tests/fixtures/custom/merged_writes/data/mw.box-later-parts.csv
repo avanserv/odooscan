@@ -1,0 +1,4 @@
+id,line_ids/id,line_ids/part_ids/id,line_ids/part_ids/name
+box_part_renamed,line_renamed_part,part_screw,Long screw
+box_part_added,line_added_part,part_spring,Spring
+box_parts_emptied,line_emptied,,

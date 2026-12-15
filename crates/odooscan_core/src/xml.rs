@@ -488,6 +488,15 @@ impl Walker<'_> {
                 name: name.to_owned(),
                 value: written(field, self.lines),
                 incremental: incremental(field),
+                cell: None,
+                properties: match eval_of(field) {
+                    Some(eval) => record_eval::properties(eval),
+                    None => record_eval::json_properties(field.text().unwrap_or_default()),
+                },
+                clears_rows: match eval_of(field) {
+                    Some(eval) if !filled(field, "search") && !filled(field, "ref") => record_eval::clears_rows(eval),
+                    _ => RowsClear::Maybe,
+                },
             });
         }
         let enclosing = node.parent_element().filter(|p| p.has_tag_name("field"));
@@ -507,6 +516,7 @@ impl Walker<'_> {
             csv: false,
             context_defaults: context_defaults(node),
             other_env: other_env(node),
+            auto_sequence: auto_sequence(node),
             no_create: no_create(node),
         });
     }
@@ -530,6 +540,9 @@ impl Walker<'_> {
                 name,
                 value,
                 incremental: false,
+                cell: None,
+                properties: None,
+                clears_rows: RowsClear::Maybe,
             };
             self.facts.field_rows.push(RecordWrite {
                 id: None,
@@ -540,6 +553,7 @@ impl Walker<'_> {
                 csv: false,
                 context_defaults: vec![],
                 other_env: false,
+                auto_sequence: false,
                 no_create: no_create(node),
             });
         }
@@ -1335,10 +1349,21 @@ fn context_defaults(node: Node) -> Vec<String> {
     keys.map(|c| c[1].to_owned()).collect()
 }
 
-/// Whether `forcecreate` reads as false, as Odoo reads it: an empty value keeps the default.
+/// Whether `forcecreate` reads as false.
 fn no_create(node: Node) -> bool {
-    let value = node.attribute("forcecreate").map(|v| v.trim().to_lowercase());
-    value.is_some_and(|v| matches!(v.as_str(), "0" | "false" | "off"))
+    bool_attr(node, "forcecreate") == Some(false)
+}
+
+/// Whether Odoo numbers `node`: only the root it sits in counts, not those around that one (18.0
+/// `odoo/tools/convert.py:591`).
+fn auto_sequence(node: Node) -> bool {
+    env_nodes(node).nth(1).and_then(|root| bool_attr(root, "auto_sequence")) == Some(true)
+}
+
+/// An attribute as Odoo's `nodeattr2bool` reads it: None, so its default, when blank.
+fn bool_attr(node: Node, attr: &str) -> Option<bool> {
+    let value = node.attribute(attr)?.trim().to_lowercase();
+    (!value.is_empty()).then_some(!matches!(value.as_str(), "0" | "false" | "off"))
 }
 
 /// The model and the field of an `ir.default.set()`, whose arguments are those of the `eval` then
@@ -3033,6 +3058,31 @@ mod tests {
         assert_eq!(facts.writes[0].context_defaults, ["c", "b", "a"]);
         assert_eq!(facts.writes[1].context_defaults, ["d", "b", "a"]);
         assert!(first_write(r#"<record model="m"/>"#).context_defaults.is_empty());
+    }
+
+    #[test]
+    fn only_the_root_around_a_record_numbers_it() {
+        let numbered = |text: &str| -> Vec<bool> { analyze(text).writes.iter().map(|w| w.auto_sequence).collect() };
+        let nested = r#"<record model="m"><field name="f"><record model="n"/></field></record>"#;
+        for (value, on) in [
+            ("1", true),
+            ("yes", true),
+            ("0", false),
+            (" False ", false),
+            (" ", false),
+            ("", false),
+        ] {
+            let text = format!("<odoo auto_sequence=\"{value}\">{nested}</odoo>");
+            assert_eq!(numbered(&text), [on, on], "{value}");
+        }
+        assert_eq!(numbered(&format!("<odoo>{nested}</odoo>")), [false, false]);
+        let roots = |outer: &str, inner: &str| {
+            numbered(&format!(
+                r#"<odoo {outer}><data {inner}><record model="m"/></data><record model="m"/></odoo>"#
+            ))
+        };
+        assert_eq!(roots(r#"auto_sequence="1""#, ""), [false, true]);
+        assert_eq!(roots("", r#"auto_sequence="1""#), [true, false]);
     }
 
     #[test]

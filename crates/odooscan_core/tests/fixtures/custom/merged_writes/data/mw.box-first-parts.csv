@@ -1,0 +1,4 @@
+id,name,line_ids/id,line_ids/part_ids/id,line_ids/part_ids/name
+box_part_renamed,Part renamed,line_renamed_part,part_screw,Screw
+box_part_added,Part added,line_added_part,part_rivet,Rivet
+box_parts_emptied,Parts emptied,line_emptied,part_washer,Washer

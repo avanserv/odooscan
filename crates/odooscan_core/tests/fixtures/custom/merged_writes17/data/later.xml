@@ -1,0 +1,6 @@
+<odoo auto_sequence="1">
+    <record id="shelf_main" model="mw17.shelf"/>
+    <record id="box_other_property" model="mw17.box">
+        <field name="details" eval="{'bulk': 2}"/>
+    </record>
+</odoo>

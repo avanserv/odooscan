@@ -1,0 +1,6 @@
+<odoo>
+    <record id="box_false_rows" model="mw12.box">
+        <field name="tag_ids" eval="False"/>
+        <field name="line_ids" eval="()"/>
+    </record>
+</odoo>

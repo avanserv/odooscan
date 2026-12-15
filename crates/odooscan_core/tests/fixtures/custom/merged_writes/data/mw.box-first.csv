@@ -1,0 +1,14 @@
+id,name,line_ids/id,line_ids/name,line_ids/tag_id/id,line_ids/part_ids/id
+box_more_lines,More lines,,One,,
+box_lone_line,Lone line,,One,,
+box_database_line,Database line,,One,,
+box_named,Named,,One,,
+box_emptied,Emptied,,One,,
+box_filled_below,Filled below,,One,,
+box_line_again,Line again,line_again,One,,
+box_line_below,Line below,,One,,
+,,line_below,Two,,
+box_other_line,Other line,line_first,One,,
+box_other_subfield,Other subfield,line_noted,One,,
+box_more_parts,More parts,line_parted,One,,part_bolt
+box_retagged,Retagged,line_retagged,One,tag_red,

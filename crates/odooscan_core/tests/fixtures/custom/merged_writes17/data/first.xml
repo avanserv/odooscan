@@ -1,0 +1,15 @@
+<odoo>
+    <record id="shelf_main" model="mw17.shelf">
+        <field name="name">Main</field>
+        <field name="sequence">5</field>
+        <field name="box_definition" eval="[
+            {'name': 'tint', 'string': 'Tint', 'type': 'char'},
+            {'name': 'bulk', 'string': 'Bulk', 'type': 'integer'},
+        ]"/>
+    </record>
+    <record id="box_other_property" model="mw17.box">
+        <field name="name">Other property</field>
+        <field name="shelf_id" ref="shelf_main"/>
+        <field name="details" eval="{'tint': 'Red'}"/>
+    </record>
+</odoo>
