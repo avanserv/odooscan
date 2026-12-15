@@ -1231,11 +1231,10 @@ fn inherited_field_ids<'m>(
     }
 }
 
-/// The data files Odoo loads for `module`: those its manifest lists and those it loads itself.
+/// The data files Odoo loads for `module`: those its manifest lists and those code loads.
 pub(crate) fn loaded_data(module: &Module, series: Option<Series>) -> impl Iterator<Item = &SourceFile<DataFacts>> {
     let mentions = module.code_mentions();
-    let loaded =
-        move |f: &&SourceFile<DataFacts>| f.rank.is_some() || code_loaded(&f.rel, &mentions, &module.manifest, series);
+    let loaded = move |f: &&SourceFile<DataFacts>| f.rank.is_some() || code_loaded(&f.rel, &mentions, module, series);
     module.data.iter().filter(loaded)
 }
 

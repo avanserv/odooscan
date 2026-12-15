@@ -1935,7 +1935,7 @@ fn unloaded_files<'m>(module: &'m Module, series: Option<Series>, out: &mut Out<
         let ignored = module.manifest.ignored_key(&file.rel, series);
         // A file listed under a legacy key was meant to load, wherever it sits.
         let unlisted = ignored.is_none() && (!file.rel.contains('/') || UNLISTED_DIRS.contains(&top));
-        if !code_loaded(&file.rel, &mentions, &module.manifest, series) && !unlisted {
+        if !code_loaded(&file.rel, &mentions, module, series) && !unlisted {
             out.push(
                 &file.path,
                 "OD502",

@@ -1,0 +1,5 @@
+<odoo>
+    <record id="badge_lent" model="lent.badge">
+        <field name="code">lent</field>
+    </record>
+</odoo>

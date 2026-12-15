@@ -1,0 +1,5 @@
+<odoo>
+    <record id="plate_notes" model="lent.plate">
+        <field name="code">notes</field>
+    </record>
+</odoo>

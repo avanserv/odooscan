@@ -992,6 +992,9 @@ pub struct PyFacts {
     pub tour_names: Vec<Spanned<String>>,
     /// Base names of `.xml` and `.csv` files named in string literals, which Python code may load.
     pub file_mentions: Vec<String>,
+    /// The `.xml` and `.csv` files the code names as `<module>/<path>`, whole in one literal or
+    /// over the consecutive literal arguments of a call, which it may load from another module.
+    pub path_mentions: Vec<String>,
     /// Functions whose parameters or calls carry data a caller or callee may have from a user.
     pub flows: Vec<FlowSummary>,
     /// The qualified columns of the queries `SQL()` spells out, and of those an Odoo cursor runs.

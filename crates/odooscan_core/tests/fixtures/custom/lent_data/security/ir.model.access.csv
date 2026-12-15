@@ -1,0 +1,4 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_lent_plate,plate,model_lent_plate,base.group_user,1,0,0,0
+access_lent_badge,badge,model_lent_badge,base.group_user,1,0,0,0
+access_lent_tag,tag,model_lent_tag,base.group_user,1,0,0,0

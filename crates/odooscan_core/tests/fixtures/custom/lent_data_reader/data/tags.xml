@@ -1,0 +1,5 @@
+<odoo>
+    <record id="tag_lent" model="lent.tag">
+        <field name="plate_id" ref="lent_data.badge_lent_lent_plate"/>
+    </record>
+</odoo>
