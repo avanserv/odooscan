@@ -947,14 +947,21 @@ fn left_beside(dir: &Path, kept: &[&str]) -> Vec<String> {
 
 #[cfg(unix)]
 #[test]
-fn a_failed_write_exits_2_and_leaves_the_file_whole() {
+fn a_failed_write_exits_2_leaves_the_file_whole_and_stays_in_the_diff() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("fix_unwritable");
     let models = module(&dir, "unwritable", "18.0", &[("x.py", AVERAGED.as_bytes())]);
     // The file can be written, but nothing can be created beside it.
     fs::set_permissions(&models, fs::Permissions::from_mode(0o555)).unwrap();
     let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    let (diffed, diff, diff_err) = run(check_in(&dir, &["mods", "--diff"]));
     fs::set_permissions(&models, fs::Permissions::from_mode(0o755)).unwrap();
+    // `--fix` meets the directory as an error, not a skip, so the diff keeps the file.
+    assert_eq!(diffed, Some(1), "{diff_err}");
+    assert!(
+        diff.contains("+    x = fields.Float(aggregator='avg')\n"),
+        "{diff}{diff_err}"
+    );
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
     assert!(stderr.contains("error: ") && stderr.contains("x.py: "), "{stderr}");
     assert_eq!(fs::read_to_string(models.join("x.py")).unwrap(), AVERAGED);
@@ -1002,6 +1009,12 @@ fn a_fix_keeps_the_group_of_the_file() {
     let models = module(&dir, "group", "18.0", &[("x.py", AVERAGED.as_bytes())]);
     let file = models.join("x.py");
     std::os::unix::fs::chown(&file, None, Some(gid)).unwrap();
+    let (code, diff, stderr) = run(check_in(&dir, &["mods", "--diff"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        diff.contains("+    x = fields.Float(aggregator='avg')\n"),
+        "{diff}{stderr}"
+    );
     let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(fs::metadata(&file).unwrap().gid(), gid);
@@ -1046,6 +1059,29 @@ fn a_file_with_other_hard_links_is_left_alone_with_a_notice() {
         run(check_in(&dir, &["mods", "--diff"])),
         "x.py has other hard links; not fixed",
     );
+}
+
+/// The group may write the file but not its owner, the user running the tests. The mode alone does
+/// not say so, since it has a write bit, so only the ids `--diff` reads from `/proc` leave it out.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_its_owner_may_not_write_is_left_out_of_the_diff() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = scratch("fix_owner_class");
+    let models = module(&dir, "owner_class", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let file = models.join("x.py");
+    if fs::metadata(&file).unwrap().uid() == 0 {
+        eprintln!("skipped: root writes a file whatever its mode");
+        return;
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o464)).unwrap();
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    let diffed = run(check_in(&dir, &["mods", "--diff"]));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("x.py is not writable; not fixed"), "{stderr}");
+    assert_skipped_by_diff(diffed, "x.py is not writable; not fixed");
+    assert_eq!(fs::read_to_string(&file).unwrap(), AVERAGED);
 }
 
 /// `--diff` left out the one file it checked, with the `notice` that `--fix` gives.

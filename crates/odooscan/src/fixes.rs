@@ -14,6 +14,22 @@ use odooscan_core::fix::{self, Fix, Outcome};
 
 use crate::output::count;
 
+/// The notice of a file the user running the check may not write. Each notice is a constant so that
+/// `--diff` foresees a skip in the words `--fix` gives.
+const NOT_WRITABLE: &str = "is not writable";
+/// The notice of a file that the rename would split from its other hard links.
+#[cfg(unix)]
+const LINKED: &str = "has other hard links";
+/// The notice of a file that the rename would hand to the user running the check.
+#[cfg(unix)]
+const OWNED_APART: &str = "belongs to another user";
+/// The notice of a file whose group `fchown` refuses with EPERM.
+#[cfg(unix)]
+const NOT_IN_GROUP: &str = "belongs to a group its owner is not in";
+/// The notice of a file whose group the user namespace does not map, so `fchown` gives EINVAL.
+#[cfg(unix)]
+const UNGIVEABLE: &str = "belongs to a group the rewrite cannot be given";
+
 /// A file as the fixes of its findings rewrite it.
 struct Rewrite<'d> {
     path: &'d Path,
@@ -66,9 +82,9 @@ fn rewrite<'d>(path: &'d Path, found: Vec<&'d Diagnostic>, rel: &dyn Fn(&Path) -
 }
 
 /// Prints the rewrites of the fixes of `diags` as unified diffs, and writes nothing. Leaves out a
-/// file that `--fix` would leave alone, as far as its text and its metadata tell. Exits 1 when
-/// anything is reported, as a check does, so that a diff that leaves findings fails, and 2 when a
-/// file to rewrite cannot be resolved or its metadata read.
+/// file that `--fix` would leave alone, as far as its text, its metadata and the ids of the user
+/// running the check tell. Exits 1 when anything is reported, as a check does, so that a diff that
+/// leaves findings fails, and 2 when a file to rewrite cannot be resolved or its metadata read.
 pub fn diff(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> ExitCode {
     show(rewrites(diags, rel), diags, rel)
 }
@@ -130,14 +146,19 @@ fn counted(diags: &[&Diagnostic], shown: usize) -> String {
     )
 }
 
-/// The rewrites that `--fix` would write, as far as the metadata of their files tells without
-/// opening them for write, which could wake a file watcher, and whether resolving or reading the
-/// metadata of one failed, which `--fix` reports as an error. The others get the notice or the
-/// error that `write` gives.
+/// The rewrites that `--fix` would write, as far as the metadata of their files and the ids of the
+/// user tell without opening them for write, which could wake a file watcher, and whether resolving
+/// or reading the metadata of one failed, which `--fix` reports as an error. The others get the
+/// notice or the error that `write` gives.
 fn foreseen<'d>(rewrites: Vec<Rewrite<'d>>, rel: &dyn Fn(&Path) -> String) -> (Vec<Rewrite<'d>>, bool) {
+    let ids = Ids::read();
     let (mut shown, mut failed) = (Vec::new(), false);
     for r in rewrites {
-        match target(r.path).map(|(_, original)| kept_unopened(&original)) {
+        let refusal = target(r.path).and_then(|(path, original)| match &ids {
+            Some(ids) => ids.refusal(&path, &original),
+            None => Ok(kept_unopened(&original)),
+        });
+        match refusal {
             Ok(None) => shown.push(r),
             Ok(Some(why)) => eprintln!("notice: {} {why}; not fixed", rel(r.path)),
             Err(e) => {
@@ -210,26 +231,214 @@ fn put(path: &Path, temp: &Path, file: File, original: &Metadata, bytes: &[u8]) 
 /// temporary file, which Windows refuses to remove.
 fn kept(path: &Path, original: &Metadata) -> Option<&'static str> {
     if OpenOptions::new().write(true).open(path).is_err() {
-        return Some("is not writable");
+        return Some(NOT_WRITABLE);
     }
     linked(original)
 }
 
-/// What `kept` says, from the mode and the link count of `original` alone. Neither tells who runs
-/// the check nor what else refuses the write, so the diff still shows, for example, a file that
-/// others may write but not the user, or that an ACL or a read-only mount protects, and leaves out
-/// a read-only file even for root, which `--fix` run as root writes.
+/// What `kept` says, from the mode and the link count of `original` alone, where `Ids` cannot be
+/// read. Neither tells who runs the check nor what else refuses the write, so the diff still shows,
+/// for example, a file that others may write but not the user, or that an ACL or a read-only mount
+/// protects, and leaves out a read-only file even for root, which `--fix` run as root writes.
 fn kept_unopened(original: &Metadata) -> Option<&'static str> {
     if original.permissions().readonly() {
-        return Some("is not writable");
+        return Some(NOT_WRITABLE);
     }
     linked(original)
+}
+
+/// Who runs the check, as Linux sees them when it checks a write and a `fchown`: the filesystem ids,
+/// the supplementary groups, the capabilities that bypass both checks, and the groups the user
+/// namespace maps. The standard library reads none of them, and the crates that do (`libc`, `nix`,
+/// `rustix`) call `geteuid` and `getgroups` through `unsafe`, so they come from `/proc`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct Ids {
+    uid: u32,
+    gid: u32,
+    groups: Vec<u32>,
+    chown: bool,
+    dac_override: bool,
+    /// The first gid and the count of each range that the user namespace maps.
+    mapped: Vec<(u64, u64)>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Ids {
+    /// The ids of this process, or `None` when `/proc` does not give them.
+    fn read() -> Option<Self> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        // A kernel built without user namespaces has no `gid_map`, and maps every group.
+        let gid_map = match std::fs::read_to_string("/proc/self/gid_map") {
+            Ok(map) => Some(map),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        Self::parse(&status, gid_map.as_deref())
+    }
+
+    /// The ids `status` and `gid_map` give, in the formats of `/proc/self/status` and
+    /// `/proc/self/gid_map`, or `None` when a line is missing or malformed.
+    fn parse(status: &str, gid_map: Option<&str>) -> Option<Self> {
+        // The fourth id of `Uid:` and `Gid:` is the one the kernel checks file access against.
+        let fs_id = |key| field(status, key)?.split_whitespace().nth(3)?.parse().ok();
+        let caps = u64::from_str_radix(field(status, "CapEff")?.trim(), 16).ok()?;
+        Some(Self {
+            uid: fs_id("Uid")?,
+            gid: fs_id("Gid")?,
+            groups: groups(field(status, "Groups")?)?,
+            // Bits 0 and 1 of the effective set: CAP_CHOWN and CAP_DAC_OVERRIDE.
+            chown: caps & 1 != 0,
+            dac_override: caps & 2 != 0,
+            mapped: mapped(gid_map)?,
+        })
+    }
+
+    fn is_in(&self, gid: u32) -> bool {
+        gid == self.gid || self.groups.contains(&gid)
+    }
+
+    fn maps(&self, gid: u32) -> bool {
+        let gid = u64::from(gid);
+        self.mapped
+            .iter()
+            .any(|&(first, count)| (first..first + count).contains(&gid))
+    }
+
+    /// Whether the mode of `of` grants the user every one of `bits` (`0o2` write, `0o1` search) in
+    /// the class they fall in, or CAP_DAC_OVERRIDE bypasses the check, as it does for both.
+    fn may(&self, of: Owned, bits: u32) -> bool {
+        let shift = if of.uid == self.uid {
+            6
+        } else if self.is_in(of.gid) {
+            3
+        } else {
+            0
+        };
+        self.dac_override || (of.mode >> shift) & bits == bits
+    }
+
+    /// What `refused` says of the file at the canonical `path`, whose directory takes the rewrite.
+    fn refusal(&self, path: &Path, original: &Metadata) -> io::Result<Option<&'static str>> {
+        use std::os::unix::fs::MetadataExt;
+        let owned = |m: &Metadata| Owned {
+            uid: m.uid(),
+            gid: m.gid(),
+            mode: m.mode(),
+        };
+        let dir = std::fs::metadata(path.parent().unwrap_or(path))?;
+        // Linux gives a new file the user's group, or the directory's under setgid. A `grpid` mount
+        // gives it the directory's too, but the mount option is not read, so there `--diff` may
+        // leave out a file that `--fix` writes, as docs/fixing.md says.
+        let made_gid = if dir.mode() & 0o2000 == 0 { self.gid } else { dir.gid() };
+        let facts = Facts {
+            file: owned(original),
+            links: original.nlink(),
+            dir: owned(&dir),
+            made_gid,
+        };
+        Ok(refused(self, &facts))
+    }
+}
+
+/// The value after `key:` on its line of `status`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn field<'s>(status: &'s str, key: &str) -> Option<&'s str> {
+    status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+}
+
+/// The gids of the value of a `Groups:` line, which is empty for a user in no supplementary group.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn groups(line: &str) -> Option<Vec<u32>> {
+    line.split_whitespace().map(|g| g.parse().ok()).collect()
+}
+
+/// The ranges `gid_map` maps, every gid when there is none.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn mapped(gid_map: Option<&str>) -> Option<Vec<(u64, u64)>> {
+    match gid_map {
+        None => Some(vec![(0, 1 << 32)]),
+        Some(map) => map.lines().map(range).collect(),
+    }
+}
+
+/// The first gid and the count of an `inside outside count` line of `gid_map`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn range(line: &str) -> Option<(u64, u64)> {
+    let mut ids = line.split_whitespace().map(str::parse::<u64>);
+    let first = ids.next()?.ok()?;
+    ids.next()?.ok()?;
+    Some((first, ids.next()?.ok()?))
+}
+
+/// Off Linux, `--diff` keeps to the metadata: macOS has no `/proc`, the ids FreeBSD's `linprocfs`
+/// gives are checked by other rules than the Linux ones `Ids` encodes, and `--fix` checks no owner
+/// or group on Windows.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+enum Ids {}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+impl Ids {
+    fn read() -> Option<Self> {
+        None
+    }
+
+    fn refusal(&self, _: &Path, _: &Metadata) -> io::Result<Option<&'static str>> {
+        match *self {}
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[derive(Clone, Copy)]
+struct Owned {
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+/// What `refused` needs of a file: its owner, group, mode and link count, those of its directory,
+/// and the group a new file there takes.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct Facts {
+    file: Owned,
+    links: u64,
+    dir: Owned,
+    made_gid: u32,
+}
+
+/// The notice `--fix` gives the file of `facts` when `ids` run it, in the order `kept`,
+/// `create_beside`, `owned_apart` and `regroup` check: the write bits of the file, the hard links,
+/// the directory, the owner, then a group the rewrite does not take on its own. An unmapped group
+/// gives EINVAL before CAP_CHOWN or membership is weighed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn refused(ids: &Ids, facts: &Facts) -> Option<&'static str> {
+    let file = facts.file;
+    if !ids.may(file, 0o2) {
+        return Some(NOT_WRITABLE);
+    }
+    if facts.links > 1 {
+        return Some(LINKED);
+    }
+    // `--fix` fails with an error, not a notice, where it cannot create the rewrite, and before it
+    // weighs the owner or the group, so the diff keeps the file.
+    if !ids.may(facts.dir, 0o3) {
+        return None;
+    }
+    if file.uid != ids.uid {
+        return Some(OWNED_APART);
+    }
+    if file.gid == facts.made_gid {
+        return None;
+    }
+    if !ids.maps(file.gid) {
+        return Some(UNGIVEABLE);
+    }
+    (!ids.chown && !ids.is_in(file.gid)).then_some(NOT_IN_GROUP)
 }
 
 #[cfg(unix)]
 fn linked(original: &Metadata) -> Option<&'static str> {
     use std::os::unix::fs::MetadataExt;
-    (original.nlink() > 1).then_some("has other hard links")
+    (original.nlink() > 1).then_some(LINKED)
 }
 
 #[cfg(not(unix))]
@@ -296,7 +505,7 @@ fn fill(mut file: File, original: &Metadata, bytes: &[u8]) -> io::Result<Option<
 #[cfg(unix)]
 fn owned_apart(original: &Metadata, temp: &Metadata) -> Option<&'static str> {
     use std::os::unix::fs::MetadataExt;
-    (original.uid() != temp.uid()).then_some("belongs to another user")
+    (original.uid() != temp.uid()).then_some(OWNED_APART)
 }
 
 #[cfg(not(unix))]
@@ -305,9 +514,9 @@ fn owned_apart(_: &Metadata, _: &Metadata) -> Option<&'static str> {
 }
 
 /// Gives `file` the group of `original`, since a new file takes the user's primary group, or the
-/// directory's under setgid or on BSD and macOS. The user may give it only a group they are in
-/// (EPERM otherwise), and a user namespace only a group it maps (EINVAL otherwise), so a file of
-/// such a group is left alone rather than handed over.
+/// directory's under setgid, on a Linux `grpid` mount, or on BSD and macOS. The user may give it
+/// only a group they are in (EPERM otherwise), and a user namespace only a group it maps (EINVAL
+/// otherwise), so a file of such a group is left alone rather than handed over.
 #[cfg(unix)]
 fn regroup(file: &File, made: &Metadata, original: &Metadata) -> io::Result<Option<&'static str>> {
     use std::os::unix::fs::MetadataExt;
@@ -328,8 +537,8 @@ fn ungiven(e: io::Error) -> io::Result<Option<&'static str>> {
     // EPERM and EINVAL have these numbers on Linux, macOS and the BSDs. Matching the number rather
     // than the kind sends EACCES, which a security module may give, back as an error.
     match e.raw_os_error() {
-        Some(1) => Ok(Some("belongs to a group its owner is not in")),
-        Some(22) => Ok(Some("belongs to a group the rewrite cannot be given")),
+        Some(1) => Ok(Some(NOT_IN_GROUP)),
+        Some(22) => Ok(Some(UNGIVEABLE)),
         _ => Err(e),
     }
 }
@@ -539,6 +748,162 @@ mod tests {
         assert_eq!(
             (opened, read.0.as_str(), read.1.as_str()),
             ((false, false), "export A=1\n", "mine\n")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const STATUS: &str = "Name:\toscn\nUid:\t1000\t1001\t1002\t1003\nGid:\t2000\t2001\t2002\t2003\nGroups:\t10 993 2003 \nCapEff:\t0000000000000003\n";
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_filesystem_ids_groups_capabilities_and_mapped_groups_are_parsed() {
+        let ids = Ids::parse(STATUS, Some("         0          0 4294967295\n")).unwrap();
+        let read = (ids.uid, ids.gid, ids.groups.clone(), ids.chown, ids.dac_override);
+        assert_eq!(read, (1003, 2003, vec![10, 993, 2003], true, true));
+        assert!(ids.maps(0) && ids.maps(u32::MAX - 1) && !ids.maps(u32::MAX));
+        let alone = STATUS.replace("10 993 2003 ", "").replace("0003\n", "0000\n");
+        let ids = Ids::parse(&alone, None).unwrap();
+        assert_eq!((ids.groups, ids.chown, ids.dac_override), (vec![], false, false));
+        assert!(Ids::parse(&STATUS.replace("Uid:", "Uids:"), None).is_none());
+    }
+
+    /// A user 1000 of group 1000, in group 20 too, under a namespace mapping gids 0 to 9999.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn user(chown: bool, dac_override: bool) -> Ids {
+        Ids {
+            uid: 1000,
+            gid: 1000,
+            groups: vec![20, 1000],
+            chown,
+            dac_override,
+            mapped: vec![(0, 10_000)],
+        }
+    }
+
+    /// A file in a `0o755` directory of the user of `user`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn file(uid: u32, gid: u32, mode: u32, links: u64) -> Facts {
+        let dir = Owned {
+            uid: 1000,
+            gid: 1000,
+            mode: 0o40755,
+        };
+        Facts {
+            file: Owned { uid, gid, mode },
+            links,
+            dir,
+            made_gid: 1000,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_skips_of_fix_are_foreseen_from_the_ids_and_the_metadata() {
+        let plain = user(false, false);
+        assert_eq!(
+            [
+                refused(&plain, &file(0, 0, 0o644, 1)),
+                refused(&plain, &file(0, 0, 0o666, 1)),
+                refused(&plain, &file(0, 0, 0o666, 2)),
+                refused(&plain, &file(1000, 1000, 0o444, 1)),
+                refused(&user(false, true), &file(1000, 1000, 0o444, 1)),
+                refused(&plain, &file(0, 20, 0o664, 1)),
+                refused(&plain, &file(1000, 1000, 0o644, 1)),
+            ],
+            [
+                Some("is not writable"),
+                Some("belongs to another user"),
+                Some("has other hard links"),
+                Some("is not writable"),
+                None,
+                Some("belongs to another user"),
+                None,
+            ]
+        );
+    }
+
+    /// `--fix` fails on a directory it cannot create the rewrite in before it weighs the owner.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_directory_the_rewrite_cannot_be_made_in_keeps_the_file_in_the_diff() {
+        let in_dir = |mode| Facts {
+            dir: Owned { uid: 0, gid: 0, mode },
+            ..file(0, 0, 0o666, 1)
+        };
+        let (plain, root) = (user(false, false), user(true, true));
+        assert_eq!(
+            [
+                refused(&plain, &in_dir(0o40755)),
+                refused(&plain, &in_dir(0o40776)),
+                refused(&plain, &in_dir(0o40777)),
+                refused(&root, &in_dir(0o40755)),
+            ],
+            [
+                None,
+                None,
+                Some("belongs to another user"),
+                Some("belongs to another user")
+            ]
+        );
+    }
+
+    /// The group of a setgid directory is the one the rewrite takes, whatever the user's is.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_setgid_directory_gives_the_rewrite_its_group() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = scratch("setgid");
+        let path = dir.join("x.py");
+        std::fs::write(&path, "a = 1\n").unwrap();
+        let original = std::fs::metadata(&path).unwrap();
+        let ids = Ids {
+            uid: original.uid(),
+            gid: original.gid().wrapping_add(1),
+            groups: vec![],
+            chown: false,
+            dac_override: false,
+            mapped: vec![(0, 1 << 32)],
+        };
+        let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits)).unwrap();
+        // A directory made under a setgid one is setgid already.
+        mode(0o775);
+        let plain = ids.refusal(&path, &original).unwrap();
+        mode(0o2775);
+        let setgid = std::fs::metadata(&dir).unwrap().mode() & 0o2000 != 0;
+        let under_setgid = ids.refusal(&path, &original).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(setgid, "the directory did not take the setgid bit");
+        assert_eq!(
+            (plain, under_setgid),
+            (Some("belongs to a group its owner is not in"), None)
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_group_the_rewrite_does_not_take_is_foreseen() {
+        let (plain, chown) = (user(false, false), user(true, false));
+        let made_foreign = Facts {
+            made_gid: 50,
+            ..file(1000, 50, 0o644, 1)
+        };
+        assert_eq!(
+            [
+                refused(&plain, &file(1000, 50, 0o644, 1)),
+                refused(&plain, &file(1000, 20, 0o644, 1)),
+                refused(&chown, &file(1000, 50, 0o644, 1)),
+                refused(&plain, &made_foreign),
+                refused(&plain, &file(1000, 65_534, 0o644, 1)),
+                refused(&chown, &file(1000, 65_534, 0o644, 1)),
+            ],
+            [
+                Some("belongs to a group its owner is not in"),
+                None,
+                None,
+                None,
+                Some("belongs to a group the rewrite cannot be given"),
+                Some("belongs to a group the rewrite cannot be given"),
+            ]
         );
     }
 
