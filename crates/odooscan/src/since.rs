@@ -26,8 +26,9 @@ pub struct Changed {
 /// The first line and the count of each changed run of a file.
 type Runs = Vec<(u32, u32)>;
 
+#[derive(Debug, PartialEq)]
 enum Lines {
-    /// An untracked file, whose every line is new.
+    /// An untracked file, or one git shows as binary, whose every line counts as new.
     All,
     Runs(Runs),
 }
@@ -53,7 +54,8 @@ impl Base {
     /// The working tree against the base, so that uncommitted edits count, and every untracked
     /// file that git does not ignore. The options undo each setting that would change the shape
     /// of the diff: prefixes, colour, an external or textconv driver, a relative or merged hunk,
-    /// and a submodule's inline diff, whose context lines ignore `-U0`.
+    /// and a submodule's inline diff, whose context lines ignore `-U0`. Without rename detection,
+    /// a file moved in from outside the scanned paths counts as added, so its findings are reported.
     pub fn changed(&self) -> Result<Changed, String> {
         let fail = |e: String| format!("--since {}: {e}", self.name);
         let diff = git(
@@ -68,7 +70,7 @@ impl Base {
                 "--no-textconv",
                 "--no-relative",
                 "--submodule=short",
-                "--find-renames",
+                "--no-renames",
                 "-U0",
                 "--inter-hunk-context=0",
                 "--src-prefix=a/",
@@ -87,7 +89,7 @@ impl Base {
         let mut files: HashMap<PathBuf, Lines> = parse(&diff)
             .map_err(fail)?
             .into_iter()
-            .map(|(path, runs)| (join(&self.top, &path), Lines::Runs(runs)))
+            .map(|(path, lines)| (join(&self.top, &path), lines))
             .collect();
         for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
             files.insert(join(&self.top, path), Lines::All);
@@ -179,15 +181,27 @@ fn os_str(bytes: &[u8]) -> std::ffi::OsString {
     String::from_utf8_lossy(bytes).into_owned().into()
 }
 
-/// The changed runs of each file a `-U0` diff names, by its path in the diff. Each hunk's lines
+/// The changed lines of each file a `-U0` diff names, by its path in the diff. Each hunk's lines
 /// are skipped by the counts of its header, so that no content line reads as a header.
-fn parse(diff: &[u8]) -> Result<Vec<(Vec<u8>, Runs)>, String> {
+fn parse(diff: &[u8]) -> Result<Vec<(Vec<u8>, Lines)>, String> {
     // A deleted file's `None` keeps its hunks from landing on the file before it.
-    let mut files: Vec<(Option<Vec<u8>>, Runs)> = Vec::new();
+    let mut files: Vec<(Option<Vec<u8>>, Lines)> = Vec::new();
     let mut lines = diff.split(|&b| b == b'\n').peekable();
     while let Some(line) = lines.next() {
         if let Some(name) = line.strip_prefix(b"+++ ") {
-            files.push((target(name), Vec::new()));
+            files.push((target(name), Lines::Runs(Vec::new())));
+            continue;
+        }
+        if let Some(sides) = line.strip_prefix(b"Binary files ") {
+            // `.gitattributes` belongs to the tree under review and can mark any file `-diff`, so
+            // a file whose lines git does not show counts as changed on every line.
+            let path = binary(sides).ok_or_else(|| {
+                format!(
+                    "git diff printed an unreadable binary file line: {}",
+                    String::from_utf8_lossy(line)
+                )
+            })?;
+            files.push((path, Lines::All));
             continue;
         }
         if !line.starts_with(b"@@ ") {
@@ -200,7 +214,7 @@ fn parse(diff: &[u8]) -> Result<Vec<(Vec<u8>, Runs)>, String> {
             )
         })?;
         if count > 0
-            && let Some((Some(_), runs)) = files.last_mut()
+            && let Some((Some(_), Lines::Runs(runs))) = files.last_mut()
         {
             runs.push((start, count));
         }
@@ -208,8 +222,32 @@ fn parse(diff: &[u8]) -> Result<Vec<(Vec<u8>, Runs)>, String> {
     }
     Ok(files
         .into_iter()
-        .filter_map(|(path, runs)| path.map(|p| (p, runs)))
+        .filter_map(|(path, lines)| path.map(|p| (p, lines)))
         .collect())
+}
+
+/// The new path of `a/x and b/x differ`, or `None` for a deleted file. Without rename detection
+/// both sides name the same path, so they split at the middle even when the path holds ` and `.
+fn binary(sides: &[u8]) -> Option<Option<Vec<u8>>> {
+    let sides = sides.strip_suffix(b" differ")?;
+    let half = sides.len().saturating_sub(5) / 2;
+    let (old, new) = sides.split_at(half);
+    if let Some(new) = new.strip_prefix(b" and ") {
+        let quote = usize::from(old.starts_with(b"\""));
+        if old.len() == new.len()
+            && old[..quote] == new[..quote]
+            && old.get(quote..quote + 2) == Some(b"a/")
+            && new.get(quote..quote + 2) == Some(b"b/")
+            && old[quote + 2..] == new[quote + 2..]
+        {
+            return Some(target(new));
+        }
+    }
+    // Checked after a changed file, since its path could end in ` and /dev/null`.
+    if let Some(new) = sides.strip_prefix(b"/dev/null and ") {
+        return Some(target(new));
+    }
+    sides.ends_with(b" and /dev/null").then_some(None)
 }
 
 /// Consumes the `count` lines of a hunk. `\ No newline at end of file` follows a line without
@@ -292,11 +330,11 @@ fn range(text: &str) -> Option<(u32, u32)> {
 mod tests {
     use super::*;
 
-    fn parsed(diff: &str) -> Vec<(String, Runs)> {
+    fn parsed(diff: &str) -> Vec<(String, Lines)> {
         parse(diff.as_bytes())
             .unwrap()
             .into_iter()
-            .map(|(p, runs)| (String::from_utf8(p).unwrap(), runs))
+            .map(|(p, lines)| (String::from_utf8(p).unwrap(), lines))
             .collect()
     }
 
@@ -304,14 +342,14 @@ mod tests {
     fn counts_default_to_one_and_a_zero_count_marks_nothing() {
         let diff = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n\
                     @@ -3 +3 @@\n-x\n+y\n@@ -7,2 +6,0 @@\n-a\n-b\n@@ -9,0 +9,3 @@ def f():\n+1\n+2\n+3\n";
-        assert_eq!(parsed(diff), [("m.py".to_owned(), vec![(3, 1), (9, 3)])]);
+        assert_eq!(parsed(diff), [("m.py".to_owned(), Lines::Runs(vec![(3, 1), (9, 3)]))]);
     }
 
     #[test]
     fn content_that_looks_like_a_header_is_skipped() {
         let diff = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n\
                     @@ -1,0 +1,3 @@\n++++ x\n+diff --git a/o.py b/o.py\n+@@ -1 +1 @@\n";
-        assert_eq!(parsed(diff), [("m.py".to_owned(), vec![(1, 3)])]);
+        assert_eq!(parsed(diff), [("m.py".to_owned(), Lines::Runs(vec![(1, 3)]))]);
     }
 
     #[test]
@@ -319,7 +357,7 @@ mod tests {
         let diff = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n\
                     @@ -2 +2,2 @@\n-b\n\\ No newline at end of file\n+B\n+c\n\\ No newline at end of file\n\
                     @@ -5 +6 @@\n-e\n+E\n";
-        assert_eq!(parsed(diff), [("m.py".to_owned(), vec![(2, 2), (6, 1)])]);
+        assert_eq!(parsed(diff), [("m.py".to_owned(), Lines::Runs(vec![(2, 2), (6, 1)]))]);
     }
 
     #[test]
@@ -330,8 +368,8 @@ mod tests {
         assert_eq!(
             parsed(diff),
             [
-                ("t\tz\u{1}.py".to_owned(), vec![(1, 1)]),
-                ("x y.py".to_owned(), vec![(1, 1)])
+                ("t\tz\u{1}.py".to_owned(), Lines::Runs(vec![(1, 1)])),
+                ("x y.py".to_owned(), Lines::Runs(vec![(1, 1)]))
             ]
         );
     }
@@ -345,21 +383,37 @@ mod tests {
         assert_eq!(
             parsed(diff),
             [
-                ("x \"y.py".to_owned(), vec![(1, 1)]),
-                ("b\\s z.py".to_owned(), vec![(2, 1)])
+                ("x \"y.py".to_owned(), Lines::Runs(vec![(1, 1)])),
+                ("b\\s z.py".to_owned(), Lines::Runs(vec![(2, 1)]))
             ]
         );
     }
 
     #[test]
-    fn a_binary_file_marks_nothing_and_leaves_the_file_before_it_alone() {
+    fn a_binary_file_counts_whole_and_leaves_the_file_before_it_alone() {
         let diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-a\n+b\n\
-                    diff --git a/b.dat b/b.dat\nindex 1..2 100644\nBinary files a/b.dat and b/b.dat differ\n\
+                    diff --git a/b and c.py b/b and c.py\nindex 1..2 100644\n\
+                    Binary files a/b and c.py and b/b and c.py differ\n\
+                    diff --git \"a/q\\tz.py\" \"b/q\\tz.py\"\nBinary files \"a/q\\tz.py\" and \"b/q\\tz.py\" differ\n\
+                    diff --git a/n.py b/n.py\nnew file mode 100644\nBinary files /dev/null and b/n.py differ\n\
+                    diff --git a/d.py b/d.py\ndeleted file mode 100644\nBinary files a/d.py and /dev/null differ\n\
                     diff --git a/c.py b/c.py\n--- a/c.py\n+++ b/c.py\n@@ -4 +4 @@\n-a\n+b\n";
         assert_eq!(
             parsed(diff),
-            [("a.py".to_owned(), vec![(1, 1)]), ("c.py".to_owned(), vec![(4, 1)])]
+            [
+                ("a.py".to_owned(), Lines::Runs(vec![(1, 1)])),
+                ("b and c.py".to_owned(), Lines::All),
+                ("q\tz.py".to_owned(), Lines::All),
+                ("n.py".to_owned(), Lines::All),
+                ("c.py".to_owned(), Lines::Runs(vec![(4, 1)]))
+            ]
         );
+    }
+
+    #[test]
+    fn an_unreadable_binary_file_line_is_an_error() {
+        let diff = "diff --git a/x b/y\nBinary files a/x and b/y differ\n";
+        assert!(parse(diff.as_bytes()).unwrap_err().contains("Binary files a/x"));
     }
 
     #[test]
@@ -371,7 +425,10 @@ mod tests {
                     @@ -0,0 +1,2 @@\n+x\n+y\n";
         assert_eq!(
             parsed(diff),
-            [("a.py".to_owned(), vec![(1, 1)]), ("n.py".to_owned(), vec![(1, 2)])]
+            [
+                ("a.py".to_owned(), Lines::Runs(vec![(1, 1)])),
+                ("n.py".to_owned(), Lines::Runs(vec![(1, 2)]))
+            ]
         );
     }
 

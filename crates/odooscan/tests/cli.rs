@@ -1963,6 +1963,46 @@ fn since_reports_untracked_files_and_spends_the_baseline_on_unchanged_findings()
 }
 
 #[test]
+fn since_counts_a_file_the_branch_marks_binary_as_changed() {
+    let dir = scratch("since_binary");
+    let ten = averaged_fields((0..10).map(|i| format!("x{i}")));
+    let models = module(&dir, "averaged", "18.0", &[("ten.py", ten.as_bytes())]);
+    committed_on_main(&dir);
+    git(&dir, &["switch", "-q", "-c", "feature"]);
+    fs::write(dir.join(".gitattributes"), "*.py -diff\n").unwrap();
+    fs::write(models.join("ten.py"), averaged_fields((0..11).map(|i| format!("x{i}")))).unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "hide the eleventh"]);
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    let reported = od108_lines(&stdout);
+    assert_eq!(reported.len(), 11, "{stdout}");
+    assert!(
+        reported.contains(&"mods/averaged/models/ten.py:17:24: OD108 group_operator is renamed aggregator"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn since_reports_a_file_moved_into_a_scanned_module() {
+    let dir = scratch("since_moved");
+    module(&dir, "averaged", "18.0", &[]);
+    let attic = dir.join("attic");
+    fs::create_dir_all(&attic).unwrap();
+    fs::write(attic.join("x.py"), AVERAGED).unwrap();
+    committed_on_main(&dir);
+    git(&dir, &["switch", "-q", "-c", "feature"]);
+    git(&dir, &["mv", "attic/x.py", "mods/averaged/models/x.py"]);
+    git(&dir, &["commit", "-q", "-m", "move"]);
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        od108_lines(&stdout),
+        ["mods/averaged/models/x.py:7:22: OD108 group_operator is renamed aggregator"]
+    );
+}
+
+#[test]
 fn since_exits_2_before_a_scan_on_a_ref_it_cannot_use() {
     let dir = scratch("since_errors");
     let outside = dir.join("outside");
