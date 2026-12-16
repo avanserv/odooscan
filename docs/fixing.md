@@ -32,7 +32,7 @@ and sets the exit status by them.
 
 | Rule | Rewrite | Left alone when |
 | --- | --- | --- |
-| [OD107](rules/OD107.md) | removes `@api.multi` with its line | anything else is on the line, a comment included; `@api.one` returned a list, so it is never removed |
+| [OD107](rules/OD107.md) | removes `@api.multi` with its line, and the `api` import once nothing else names `api` | anything else is on the line, a comment included; `@api.one` returned a list, so it is never removed |
 | [OD108](rules/OD108.md) | `group_operator=` becomes `aggregator=` | the call also passes `aggregator=`, or unpacks a dict with `**` |
 | [OD109](rules/OD109.md) | `self._cr`, `self._uid` and `self._context` become `self.env.cr`, `self.env.uid` and `self.env.context` | the attribute is assigned or deleted |
 | [OD125](rules/OD125.md), [OD126](rules/OD126.md) | `sudo(user)` becomes `with_user(user)` | `sudo()` is given anything beside the user |
@@ -43,7 +43,17 @@ and sets the exit status by them.
 | [OD306](rules/OD306.md) | the `mode="tree"` of a field in an arch becomes `mode="list"` | the value holds an entity; the field comes from a DOCTYPE entity |
 | [OD325](rules/OD325.md) | `t-esc` becomes `t-out` | the element also has `t-out`, `t-field` or `t-raw`; an `<attribute>` sets the `t-esc`; the view is not QWeb, and the element is not in a kanban, activity, gantt or hierarchy arch; a view in its inheritance tree locates an element by its `t-esc`, through a spec or an xpath, or with `<attribute>` sets `t-esc` or `t-field`, or adds to, removes from or empties `t-out`; the attribute comes from a DOCTYPE entity |
 
-Removing the last `@api.multi` of a file can leave `api` imported and unused; the import stays.
+Removing the last `@api.multi` of a file also removes `api` from its `from odoo import`, when that
+import binds it once, without `as`, nothing else in the file names `api`, a string that spells
+`api.` as a word included, and the file binds no `__all__`. It stays when another file may take
+`api` from the file: a file of the module imports `api` or `*` from it, a file of another module
+imports it or anything from it, or the scan cannot read the imports of a file of the module or of a
+module that depends on it, directly or not. It stays too when a suppression, the baseline or `--since` hides an
+`@api.multi`, since that one still needs `api`. An import of `api` alone stays when it spans several
+lines, or a comment or another statement shares its line. In an import of several names only a
+comment keeps it: one from the name before `api`, or the start of the import when `api` is first,
+to the name after it, or to the end of the statement when `api` is last.
+
 On a model that does not inherit `mail.thread`, [OD219](rules/OD219.md) reports `track_visibility=`
 before the fix and the `tracking=True` it becomes after it.
 
@@ -104,10 +114,13 @@ has other hard links, and shows one that only an ACL keeps from the user.
 `--format json` and `--format sarif` carry the fix of each reported finding that has one, as
 [What has a fix](#what-has-a-fix) lists, so that another tool can show or apply it. A JSON finding
 gains a `fix` whose `edits` each hold a `start`, an `end`, the `expected` text and its
-`replacement`. A SARIF result gains a `fixes` entry with one replacement per edit: its
-`deletedRegion` holds a `byteOffset`, a `byteLength` and the expected text as its `snippet`, and
-its `insertedContent` holds the replacement. A finding without a fix has neither, and the text,
-`github`, `gitlab`, `markdown` and `junit` formats carry no fix.
+`replacement`. A fix that shares edits with other findings, such as the `api` import of OD107, also
+holds a `shared`, whose `edits` are the shared ones and whose `among` is the number of findings
+that carry them: apply those only once all of these findings are fixed. SARIF has no way to make a
+change wait on others, so a SARIF fix leaves them out. A SARIF result gains a `fixes` entry with
+one replacement per edit: its `deletedRegion` holds a `byteOffset`, a `byteLength` and the expected
+text as its `snippet`, and its `insertedContent` holds the replacement. A finding without a fix has
+neither, and the text, `github`, `gitlab`, `markdown` and `junit` formats carry no fix.
 
 The offsets count bytes into the file as read, a byte order mark included. The column of a finding
 counts characters in Python and bytes in XML, so only a byte region is exact for both. The SARIF

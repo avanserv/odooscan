@@ -1150,7 +1150,7 @@ fn a_fix_keeps_the_bom_and_the_crlf_line_ends() {
     let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains("fixed 2 diagnostics in 1 file\n"), "{stderr}");
-    let expected = "\u{feff}from odoo import api, fields, models\r\n\r\n\r\nclass X(models.Model):\r\n    _inherit = 'res.partner'\r\n\r\n    x = fields.Float(aggregator='avg')\r\n\r\n    def f(self):\r\n        return self\r\n";
+    let expected = "\u{feff}from odoo import fields, models\r\n\r\n\r\nclass X(models.Model):\r\n    _inherit = 'res.partner'\r\n\r\n    x = fields.Float(aggregator='avg')\r\n\r\n    def f(self):\r\n        return self\r\n";
     assert_eq!(
         String::from_utf8(fs::read(models.join("x.py")).unwrap()).unwrap(),
         expected
@@ -1289,6 +1289,99 @@ fn baselined_and_suppressed_findings_stay_unfixed() {
     let (code, _, stderr) = run(check_in(&dir, &["mods", baseline, "--fix"]));
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stderr.matches("the baseline hid").count(), 1, "{stderr}");
+}
+
+#[test]
+fn a_hidden_api_multi_keeps_the_api_import() {
+    let dir = scratch("fix_shared");
+    let multi = |name: &str| format!("\n    @api.multi\n    def {name}(self):\n        return self\n");
+    let class = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n";
+    let once = format!("{class}{}", multi("f"));
+    let models = module(&dir, "shared", "18.0", &[("baselined.py", once.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let twice = format!("{once}{}", multi("g"));
+    let suppressed = twice.replace(
+        "    @api.multi\n    def g",
+        "    # odooscan: ignore[OD107]\n    @api.multi\n    def g",
+    );
+    for (file, text) in [
+        ("baselined.py", &twice),
+        ("suppressed.py", &suppressed),
+        ("reported.py", &twice),
+    ] {
+        fs::write(models.join(file), text).unwrap();
+    }
+    let baseline = "--baseline=odooscan-baseline.json";
+    let (code, diff, stderr) = run(check_in(&dir, &["mods", baseline, "--diff"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        diff.matches("-from odoo import api, models\n+from odoo import models\n")
+            .count(),
+        1,
+        "{diff}"
+    );
+    let (code, _, stderr) = run(check_in(&dir, &["mods", baseline, "--fix"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("fixed 4 diagnostics in 3 files\n"), "{stderr}");
+    let read = |file: &str| fs::read_to_string(models.join(file)).unwrap();
+    let dropped =
+        |text: &str, name: &str| text.replace(&format!("    @api.multi\n    def {name}"), &format!("    def {name}"));
+    assert_eq!(read("baselined.py"), dropped(&twice, "g"));
+    assert_eq!(read("suppressed.py"), dropped(&suppressed, "f"));
+    let unused = dropped(&dropped(&twice, "f"), "g").replace("api, ", "");
+    assert_eq!(read("reported.py"), unused);
+}
+
+#[test]
+fn an_api_import_another_file_may_take_stays() {
+    let dir = scratch("fix_taken");
+    let src = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    @api.multi\n    def f(self):\n        return self\n";
+    let starred = "from .a import *\n\n\nclass Y(models.Model):\n    _inherit = 'res.users'\n\n    @api.depends('name')\n    def g(self):\n        pass\n";
+    let named = "from .c import X\n";
+    let files: [(&str, &[u8]); 4] = [
+        ("a.py", src.as_bytes()),
+        ("b.py", starred.as_bytes()),
+        ("c.py", src.as_bytes()),
+        ("d.py", named.as_bytes()),
+    ];
+    let models = module(&dir, "taken", "18.0", &files);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let dropped = src.replace("    @api.multi\n", "");
+    assert_eq!(fs::read_to_string(models.join("a.py")).unwrap(), dropped);
+    assert_eq!(
+        fs::read_to_string(models.join("c.py")).unwrap(),
+        dropped.replace("api, ", "")
+    );
+}
+
+#[test]
+fn an_api_import_a_dependent_addon_may_take_stays() {
+    let dir = scratch("fix_dependent");
+    let src = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    @api.multi\n    def f(self):\n        return self\n";
+    let models = module(&dir, "lib", "18.0", &[("x.py", src.as_bytes())]);
+    let dynamic = "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n";
+    let user = module(&dir, "user", "18.0", &[("load.py", dynamic.as_bytes())]);
+    let manifest = user.parent().unwrap().join("__manifest__.py");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("[\"base\"]", "[\"lib\"]")).unwrap();
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(models.join("x.py")).unwrap(),
+        src.replace("    @api.multi\n", "")
+    );
+}
+
+#[test]
+fn an_api_multi_of_12_0_keeps_the_api_import() {
+    let dir = scratch("fix_shared_12");
+    let src = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    @api.multi\n    def f(self):\n        return self\n";
+    let models = module(&dir, "early", "12.0", &[("x.py", src.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(fs::read_to_string(models.join("x.py")).unwrap(), src);
 }
 
 #[test]

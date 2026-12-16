@@ -607,6 +607,34 @@ impl Graph {
         self.unread.contains(addon)
     }
 
+    /// Whether a file may take `name` from file `rel` of `addon`: another file of the addon imports
+    /// that name or `*` from it, a file of another addon imports anything through it, or the addon
+    /// has a file whose imports the scan cannot read.
+    pub fn may_take(&self, addon: &str, rel: &str, name: &str) -> bool {
+        let Some(found) = self.addons.get(addon).filter(|_| !self.unread(addon)) else {
+            return true;
+        };
+        if self.elsewhere(addon).any(|(file, _)| file == rel) {
+            return true;
+        }
+        let facts = found
+            .files
+            .iter()
+            .filter(|(other, _)| *other != rel)
+            .flat_map(|(other, imports)| imports.iter().flat_map(|i| &i.list).map(move |fact| (other, fact)));
+        facts
+            .filter(|(_, fact)| fact.from && fact.names.iter().any(|n| n.value == "*" || n.value == name))
+            .any(
+                |(other, fact)| match self.place(addon, other, fact.level, fact.module.as_deref()) {
+                    Some(Place::In(to, path)) if to == addon => {
+                        let located = self.locate(&to, &path);
+                        located.missing.is_none() && located.files.last().is_some_and(|f| f == rel)
+                    }
+                    _ => false,
+                },
+            )
+    }
+
     /// The files of `addon` that importing `starts` runs, those that exist among them included,
     /// none when one of them does not parse or may import any file.
     pub fn reached(&self, addon: &str, starts: &[&str]) -> Option<FxHashSet<String>> {
@@ -1887,5 +1915,46 @@ mod tests {
             reached(&g, "shop", &["__init__.py", "tests/__init__.py", "tests/gone.py"]).unwrap(),
             owned(&["__init__.py", "tests/__init__.py", "tests/test_a.py"])
         );
+    }
+
+    #[test]
+    fn a_file_may_give_a_name_another_file_imports_from_it() {
+        let g = graph(&[
+            (
+                "shop",
+                false,
+                &[
+                    ("__init__.py", Some("from . import named, starred, plain, taken\n")),
+                    ("named.py", Some("")),
+                    ("starred.py", Some("")),
+                    ("plain.py", Some("")),
+                    ("taken.py", Some("")),
+                    (
+                        "importer.py",
+                        Some("from .named import api\nfrom .starred import *\nfrom .plain import X\n"),
+                    ),
+                ],
+            ),
+            (
+                "other",
+                false,
+                &[("__init__.py", Some("from odoo.addons.shop import taken\n"))],
+            ),
+            (
+                "loose",
+                false,
+                &[
+                    ("__init__.py", Some("import importlib\nimportlib.import_module(name)\n")),
+                    ("a.py", Some("")),
+                ],
+            ),
+        ]);
+        let take = |addon: &str, rel: &str| g.may_take(addon, rel, "api");
+        assert!(take("shop", "named.py"));
+        assert!(take("shop", "starred.py"));
+        assert!(!take("shop", "plain.py"));
+        assert!(take("shop", "taken.py"));
+        assert!(!take("shop", "importer.py"));
+        assert!(take("loose", "a.py"));
     }
 }

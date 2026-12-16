@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use ruff_python_ast::comparable::ComparableArguments;
 use ruff_python_ast::helpers::any_over_expr;
 use ruff_python_ast::statement_visitor::{self, StatementVisitor};
-use ruff_python_ast::token::{Token, TokenKind};
+use ruff_python_ast::token::{Token, TokenKind, Tokens};
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, BoolOp, CmpOp, Expr, Operator, Stmt, UnaryOp};
 use ruff_python_parser::{Mode, parse_expression_range, parse_module, parse_unchecked};
@@ -3214,6 +3214,7 @@ pub fn analyze_with(
     v.facts.controllers = routing::controllers(body, &loc);
     v.facts.inherits_routes = routing::inherits_routes(&v.facts.controllers);
     v.visit_body(body);
+    v.facts.api_import_removal = drop_api_import(src, body, &parsed.tokens, &mut v.facts.diags, &v.removed_multis);
     let (patches, diags) = module_state::check(body, &loc);
     v.facts.import_patches = patches;
     v.facts.diags.extend(diags);
@@ -3228,6 +3229,128 @@ pub fn analyze_with(
         v.facts.extracted = true;
     }
     v.facts
+}
+
+/// Has the OD107 fixes of `removed` drop the `api` import too, when nothing else in `src` names
+/// `api` and no `__all__` may export it, and returns that edit. A single fix takes it; several
+/// share it, since a finding hidden by a suppression, a baseline or `--since` keeps its decorator.
+fn drop_api_import(
+    src: &str,
+    body: &[Stmt],
+    tokens: &Tokens,
+    diags: &mut [RawDiag],
+    removed: &[(usize, TextRange)],
+) -> Option<Edit> {
+    let (import, at) = api_import(body).filter(|_| !removed.is_empty())?;
+    let alias = import.names[at].name.range();
+    let known = |range: TextRange| range == alias || removed.iter().any(|(_, r)| *r == range);
+    let unknown = tokens.iter().any(|t| match t.kind() {
+        TokenKind::Identifier => &src[t.range()] == "api" && !known(t.range()),
+        TokenKind::String | TokenKind::FStringMiddle | TokenKind::TStringMiddle => names_api(&src[t.range()]),
+        _ => false,
+    });
+    let edit = alias_removal(src, tokens, import, at).filter(|_| !unknown)?;
+    let shared = fix::Shared {
+        edits: vec![edit.clone()],
+        among: removed.len(),
+    };
+    for &(i, _) in removed {
+        let Some(fix) = diags[i].fix.as_mut() else { continue };
+        if shared.among == 1 {
+            fix.edits.extend(shared.edits.iter().cloned());
+        } else {
+            fix.shared = Some(shared.clone());
+        }
+    }
+    Some(edit)
+}
+
+/// The module-level `from odoo import` and the index of its alias that binds `api`, when it is the
+/// only alias there that does, it has no `as`, and no `__all__` is bound at import.
+fn api_import(body: &[Stmt]) -> Option<(&ast::StmtImportFrom, usize)> {
+    let top = module_state::top_level(body);
+    if top.iter().any(|s| module_state::binds(s, "__all__")) {
+        return None;
+    }
+    let binding: Vec<(&ast::StmtImportFrom, usize)> = body
+        .iter()
+        .filter_map(Stmt::as_import_from_stmt)
+        .filter(|i| i.level == 0 && i.module.as_ref().is_some_and(|m| m.as_str() == "odoo"))
+        .flat_map(|i| {
+            let binds_api = |a: &ast::Alias| a.asname.as_ref().unwrap_or(&a.name).as_str() == "api";
+            (0..i.names.len())
+                .filter(move |&at| binds_api(&i.names[at]))
+                .map(move |at| (i, at))
+        })
+        .collect();
+    match binding[..] {
+        [(import, at)] if import.names[at].asname.is_none() => Some((import, at)),
+        _ => None,
+    }
+}
+
+/// Whether string text spells `api.` as a whole word, as an annotation or an `eval()` may read it.
+fn names_api(text: &str) -> bool {
+    text.match_indices("api.").any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// The edit that removes the alias at `at` of `import`: the statement with its line when it is
+/// alone there, else the alias with the comma and the blanks that part it from the next one, or
+/// from the one before when it is last. None when a comment stands in that span, before the alias
+/// since the name before it (or the `(` before a first alias), or after a last alias up to the end
+/// of the statement, where the comment would move onto another name.
+fn alias_removal(src: &str, tokens: &Tokens, import: &ast::StmtImportFrom, at: usize) -> Option<Edit> {
+    let names = &import.names;
+    if names.len() == 1 {
+        return fix::remove_line(src, import.start().to_usize(), import.end().to_usize());
+    }
+    let alias = names[at].range();
+    let (range, gap) = match names.get(at + 1) {
+        Some(next) => {
+            let since = at.checked_sub(1).map_or(import.start(), |p| names[p].end());
+            let noted = tokens
+                .iter()
+                .skip_while(|t| t.start() < since)
+                .take_while(|t| t.start() < alias.start())
+                .any(|t| t.kind() == TokenKind::Comment);
+            if noted {
+                return None;
+            }
+            (
+                TextRange::new(alias.start(), next.start()),
+                TextRange::new(alias.end(), next.start()),
+            )
+        }
+        None => {
+            let commented = tokens
+                .iter()
+                .skip_while(|t| t.start() < alias.end())
+                .take_while(|t| !matches!(t.kind(), TokenKind::Newline | TokenKind::Semi | TokenKind::EndOfFile))
+                .any(|t| t.kind() == TokenKind::Comment);
+            if commented {
+                return None;
+            }
+            let before = names[at - 1].end();
+            (
+                TextRange::new(before, alias.end()),
+                TextRange::new(before, alias.start()),
+            )
+        }
+    };
+    let blank = src[gap]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'\\'));
+    blank.then(|| Edit {
+        start: range.start().to_usize(),
+        end: range.end().to_usize(),
+        expected: src[range].to_owned(),
+        replacement: String::new(),
+    })
 }
 
 /// The parameters of a `def`, its first positional one taken as bound unless `unbound`.
@@ -4208,6 +4331,9 @@ struct PyVisitor<'a, 'ast> {
     /// override that the visitor reports through an `Override` row of `api_table`. `api_calls` skips
     /// the `Method` row of the same name at those calls, since it would report the same form again.
     covered_supers: FxHashSet<TextSize>,
+    /// The index of each OD107 finding whose fix removes an `@api.multi` on a bare `api`, with the
+    /// range of that name, which `drop_api_import` reads.
+    removed_multis: Vec<(usize, TextRange)>,
 }
 
 impl<'a, 'ast> PyVisitor<'a, 'ast> {
@@ -4269,6 +4395,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             proven_models: FxHashSet::default(),
             naming_bases: FxHashSet::default(),
             covered_supers: FxHashSet::default(),
+            removed_multis: vec![],
         }
     }
 
@@ -5361,6 +5488,9 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
                     let fix = (a.attr.as_str() == "multi")
                         .then(|| self.loc.remove_line(decorator))
                         .flatten();
+                    if let (Some(_), Expr::Name(name)) = (&fix, &*a.value) {
+                        self.removed_multis.push((self.facts.diags.len(), name.range()));
+                    }
                     self.fixed_diag(
                         "OD107",
                         decorator,
@@ -12080,9 +12210,94 @@ env.cr.execute('SELECT a.module FROM t a')
     fn api_multi_alone_on_its_line_is_dropped() {
         let src = format!("{MODEL}\n    @api.multi\n    def f(self):\n        return self\n");
         let out = rewrites(&src, "13.0", "OD107");
-        assert_eq!(out, format!("{MODEL}\n    def f(self):\n        return self\n"));
+        let unused = MODEL.replace("api, ", "");
+        assert_eq!(out, format!("{unused}\n    def f(self):\n        return self\n"));
         let stacked = format!("{MODEL}\n    @api.depends('name')\n    @api.multi\n    def f(self):\n        pass\n");
         assert!(rewrites(&stacked, "13.0", "OD107").contains("    @api.depends('name')\n    def f"));
+    }
+
+    const MULTI: &str = "\n    @api.multi\n    def f(self):\n        return self\n";
+
+    #[test]
+    fn the_api_import_goes_with_the_last_api_multi() {
+        let class = "\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n";
+        let twice = format!("{MODEL}{MULTI}{}", MULTI.replace("f(", "g("));
+        let facts = analyze(&twice, Series::parse("13.0"));
+        let shared: Vec<_> = facts
+            .diags
+            .iter()
+            .filter_map(|d| d.fix.as_ref()?.shared.as_ref())
+            .collect();
+        assert!(matches!(shared[..], [a, b] if a == b && a.among == 2), "{shared:?}");
+        assert!(rewrites(&twice, "13.0", "OD107").starts_with("from odoo import fields, models\n"));
+        let alone = format!("from odoo import api\nfrom odoo import fields, models\n{class}{MULTI}");
+        assert!(rewrites(&alone, "13.0", "OD107").starts_with("from odoo import fields, models\n\n\nclass"));
+        let last = format!("from odoo import (\n    fields,\n    models,\n    api,\n)\n{class}{MULTI}");
+        let out = rewrites(&last, "13.0", "OD107");
+        assert!(
+            out.starts_with("from odoo import (\n    fields,\n    models,\n)\n\n\nclass"),
+            "{out}"
+        );
+        let inner = format!("from odoo import (\n    # odoo\n    fields,\n    api,\n    models,\n)\n{class}{MULTI}");
+        let out = rewrites(&inner, "13.0", "OD107");
+        assert!(
+            out.starts_with("from odoo import (\n    # odoo\n    fields,\n    models,\n)\n\n\nclass"),
+            "{out}"
+        );
+        let flat = format!("from odoo import fields, models, api\n{class}{MULTI}");
+        assert!(rewrites(&flat, "13.0", "OD107").starts_with("from odoo import fields, models\n\n\nclass"));
+        let beside = format!("from odoo import api, fields, models  # noqa: F401\n{class}{MULTI}");
+        let out = rewrites(&beside, "13.0", "OD107");
+        assert!(
+            out.starts_with("from odoo import fields, models  # noqa: F401\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_api_import_stays_while_anything_else_may_name_api() {
+        let class = "\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n";
+        let env = "\n    def g(self):\n        return api.Environment\n";
+        let commented = "\n    @api.multi  # batch\n    def g(self):\n        pass\n";
+        let one = "\n    @api.one\n    def g(self):\n        pass\n";
+        let param = "\n    def g(self, api):\n        return api\n";
+        let all = format!("from odoo import api, fields, models\n__all__ = ['X']\n{class}{MULTI}");
+        let renamed = format!("from odoo import api as api, fields, models\n{class}{MULTI}");
+        let both = format!("from odoo import api as a\n{MODEL}{MULTI}");
+        let noted = format!("from odoo import (\n    api,  # decorators\n    fields,\n    models,\n)\n{class}{MULTI}");
+        let noted_last =
+            format!("from odoo import (\n    fields,\n    models,\n    api,  # decorators\n)\n{class}{MULTI}");
+        let headed =
+            format!("from odoo import (\n    # decorators\n    api,\n    fields,\n    models,\n)\n{class}{MULTI}");
+        let headed_inner =
+            format!("from odoo import (\n    fields,\n    # decorators\n    api,\n    models,\n)\n{class}{MULTI}");
+        let headed_last =
+            format!("from odoo import (\n    fields,\n    models,\n    # decorators\n    api,\n)\n{class}{MULTI}");
+        let noqa_last = format!("from odoo import fields, models, api  # noqa: F401\n{class}{MULTI}");
+        let annotated = "\n    def g(self) -> \"api.Environment\":\n        pass\n";
+        let evaluated = "\n    def g(self):\n        return eval('api.Environment')\n";
+        for src in [
+            format!("{MODEL}{MULTI}\n    @api.depends('name')\n    def g(self):\n        pass\n"),
+            format!("{MODEL}{MULTI}{env}"),
+            format!("{MODEL}{MULTI}{commented}"),
+            format!("{MODEL}{MULTI}{one}"),
+            format!("{MODEL}{MULTI}{param}"),
+            all,
+            renamed,
+            both,
+            noted,
+            noted_last,
+            headed,
+            headed_inner,
+            headed_last,
+            noqa_last,
+            format!("{MODEL}{MULTI}{annotated}"),
+            format!("{MODEL}{MULTI}{evaluated}"),
+        ] {
+            let (out, _) = fixed(&src, "13.0", "OD107");
+            let import = &src[..src.find("\n\n\nclass").unwrap()];
+            assert!(out.starts_with(import) && !out.contains("@api.multi\n"), "{out}");
+        }
     }
 
     #[test]

@@ -2359,7 +2359,7 @@ fn rename_tag(node: Node, to: &str) -> Option<Fix> {
         let start = range.start + close.strip_suffix(name)?.strip_suffix("</")?.len() + 2;
         edits.push(renaming(text, start, name, to)?);
     }
-    Some(Fix { edits })
+    Some(Fix::new(edits))
 }
 
 /// Whether element `node` is named `name` in no namespace. lxml names a prefixed or default-namespaced
@@ -2428,7 +2428,7 @@ fn listed_modes(field: Node) -> Option<Fix> {
         }
         at += mode.len() + 1;
     }
-    (!edits.is_empty()).then_some(Fix { edits })
+    (!edits.is_empty()).then(|| Fix::new(edits))
 }
 
 /// The document's text and the range of the text of `field` in it, when that text is the field's

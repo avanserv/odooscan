@@ -871,6 +871,30 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
         assert!(json[1].get("fix").is_none());
     }
 
+    #[test]
+    fn json_carries_the_shared_edits_and_sarif_leaves_them_out() {
+        let mut shared = deprecated_cr();
+        let import = Edit {
+            start: 12,
+            end: 17,
+            expected: "api, ".to_owned(),
+            replacement: String::new(),
+        };
+        shared.fix.as_mut().unwrap().shared = Some(odooscan_core::fix::Shared {
+            edits: vec![import],
+            among: 2,
+        });
+        let json = serde_json::to_value(json(&[&shared], false)).unwrap();
+        assert_eq!(
+            json[0]["fix"]["shared"],
+            json!({"edits": [{"start": 12, "end": 17, "expected": "api, ", "replacement": ""}], "among": 2})
+        );
+        let report = sarif(&[&shared], &rel, false);
+        let replacements = &report["runs"][0]["results"][0]["fixes"][0]["artifactChanges"][0]["replacements"];
+        assert_eq!(replacements.as_array().unwrap().len(), 1, "{replacements}");
+        assert_eq!(replacements[0]["deletedRegion"]["byteOffset"], 34);
+    }
+
     /// Applies the replacements of a SARIF result one after the other, each to the text the one
     /// before it left.
     fn replaced(text: &str, result: &serde_json::Value) -> String {
@@ -896,9 +920,7 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
             expected: "tree".to_owned(),
             replacement: "list".to_owned(),
         };
-        let fix = Fix {
-            edits: vec![tag(1), tag(arch.rfind("tree").unwrap())],
-        };
+        let fix = Fix::new(vec![tag(1), tag(arch.rfind("tree").unwrap())]);
         let mut renamed = deprecated_cr();
         renamed.code = "OD306";
         renamed.path = PathBuf::from("bad_sale/views/views.xml");
