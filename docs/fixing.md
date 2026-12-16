@@ -14,10 +14,11 @@ one of another user, and under root it misses a read-only file, which `--diff` l
 `--fix` writes. [What is fixed](#what-is-fixed) lists the skips.
 
 The diff names each file as the check reports it, relative to the current directory, so `patch
--p1` applies it from that directory when every path checked is under it. A file outside it gets a
-name that climbs out with `..`, as `a/../mods/x.py`, or an absolute one, and `patch` refuses both
-as dangerous. Unlike `patch`, `--fix` then reports the findings left and sets the exit status by
-them.
+-p1` applies it from that directory when every path checked is under it. The diff joins the
+components of a name with `/` on every platform, so the same `patch -p1` applies on Windows. A file
+outside the directory gets a name that climbs out with `..`, as `a/../mods/x.py`, or an absolute
+one, and `patch` refuses both as dangerous. Unlike `patch`, `--fix` then reports the findings left
+and sets the exit status by them.
 
 ## What has a fix
 

@@ -77,11 +77,11 @@ fn show(rewrites: Vec<Rewrite<'_>>, diags: &[&Diagnostic], rel: &dyn Fn(&Path) -
     let (shown, failed) = foreseen(rewrites, rel);
     let mut stdout = io::stdout().lock();
     for r in &shown {
-        let name = rel(r.path);
+        let (old, new) = headers(&rel(r.path), std::path::MAIN_SEPARATOR);
         let (before, after) = (String::from_utf8_lossy(&r.before), String::from_utf8_lossy(&r.after));
         let text = similar::TextDiff::from_lines(&before, &after)
             .unified_diff()
-            .header(&format!("a/{name}"), &format!("b/{name}"))
+            .header(&old, &new)
             .to_string();
         let _ = stdout.write_all(text.as_bytes());
     }
@@ -93,6 +93,14 @@ fn show(rewrites: Vec<Rewrite<'_>>, diags: &[&Diagnostic], rel: &dyn Fn(&Path) -
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The `a/` and `b/` headers of the diff of `name`, with each `separator` in it turned into `/`
+/// so that `patch -p1` takes the diff on Windows too. Keying on the separator, not on `\`, keeps
+/// a backslash that a Unix file name holds.
+fn headers(name: &str, separator: char) -> (String, String) {
+    let name = name.replace(separator, "/");
+    (format!("a/{name}"), format!("b/{name}"))
 }
 
 /// The line that sums up a diff showing `shown` files. It counts every finding with a fix and
@@ -531,6 +539,22 @@ mod tests {
         assert_eq!(
             (opened, read.0.as_str(), read.1.as_str()),
             ((false, false), "export A=1\n", "mine\n")
+        );
+    }
+
+    #[test]
+    fn a_backslash_separator_gives_slashes_in_the_headers() {
+        assert_eq!(
+            headers("mods\\m\\x.py", '\\'),
+            ("a/mods/m/x.py".to_owned(), "b/mods/m/x.py".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_backslash_in_a_unix_name_stays() {
+        assert_eq!(
+            headers("mods/a\\b.py", '/'),
+            ("a/mods/a\\b.py".to_owned(), "b/mods/a\\b.py".to_owned())
         );
     }
 }
