@@ -44,8 +44,8 @@ and sets the exit status by them.
 | [OD325](rules/OD325.md) | `t-esc` becomes `t-out` | the element also has `t-out`, `t-field` or `t-raw`; an `<attribute>` sets the `t-esc`; the view is not QWeb, and the element is not in a kanban, activity, gantt or hierarchy arch; a view in its inheritance tree locates an element by its `t-esc`, through a spec or an xpath, or with `<attribute>` sets `t-esc` or `t-field`, or adds to, removes from or empties `t-out`; the attribute comes from a DOCTYPE entity |
 
 Removing the last `@api.multi` of a file can leave `api` imported and unused; the import stays.
-`tracking=True` on a model that does not inherit `mail.thread` is then reported by
-[OD219](rules/OD219.md), which `track_visibility=` needed just as much.
+On a model that does not inherit `mail.thread`, [OD219](rules/OD219.md) reports `track_visibility=`
+before the fix and the `tracking=True` it becomes after it.
 
 A `<tree>` or a `t-esc` is left alone while another view in its inheritance tree finds the element
 by its old name, sets `t-esc` or `t-field` on it, or adds to, removes from or empties its `t-out`:
