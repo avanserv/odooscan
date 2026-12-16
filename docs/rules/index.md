@@ -18,6 +18,9 @@ The series of a rule is the range of Odoo versions it applies to. Each module is
 the series its manifest version names, and a module whose series is unknown gets only the rules
 that apply to every series.
 
+A rule marked as having a fix rewrites some of its findings under `--fix`, and its Fixing section
+names the forms it leaves alone. [Fixing findings](../fixing.md) lists every rewrite.
+
 ## Load failures
 
 Rule pages say a failure stops the install, which holds for a file of `data`. Before saas~11.5 a

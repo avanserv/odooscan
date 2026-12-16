@@ -55,6 +55,10 @@ const UPSTREAM: &[&str] = &[
     "OD604", "OD605", "OD606", "OD608", "OD614", "OD615", "OD616",
 ];
 
+/// Rules some of whose findings carry a rewrite that `--fix` applies, each listed in the table of
+/// `docs/fixing.md`.
+const FIXABLE: &[&str] = &["OD107", "OD108", "OD109", "OD125", "OD126", "OD306", "OD325"];
+
 /// Info-level security rules are hotspots: code to review, not a confirmed flaw.
 pub struct Rule {
     pub code: &'static str,
@@ -139,6 +143,11 @@ impl Rule {
             _ if UPSTREAM.contains(&self.code) => Kind::Upstream,
             _ => Kind::Other,
         }
+    }
+
+    /// Whether some findings of this rule carry a rewrite; its page then has a Fixing section.
+    pub fn fixable(&self) -> bool {
+        FIXABLE.contains(&self.code)
     }
 
     /// A module of unknown series gets only the rules that carry no range.
@@ -690,8 +699,9 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/rules")
     }
 
-    /// The row a rule's page must carry under its heading, rendered from the registry.
-    fn facts_row(r: &Rule) -> String {
+    /// The facts table a rule's page must carry under its heading, as its header, divider and row,
+    /// rendered from the registry.
+    fn facts_table(r: &Rule) -> [String; 3] {
         let since = |spec: &str| spec.strip_prefix(">=").unwrap_or(spec).to_owned();
         let mut severity = format!("{:?}", r.severity);
         for (_, spec, s, condition) in SEVERITY_BY_FINDING.iter().filter(|(code, ..)| *code == r.code) {
@@ -707,7 +717,15 @@ mod tests {
         };
         let series = r.series.map_or_else(|| "all".to_owned(), range);
         let index = if r.needs_index { "yes" } else { "no" };
-        format!("| {:?} | {severity} | {series} | {index} |", r.category)
+        let mut header = "| Category | Severity | Series | Needs the index |".to_owned();
+        let mut divider = "| --- | --- | --- | --- |".to_owned();
+        let mut row = format!("| {:?} | {severity} | {series} | {index} |", r.category);
+        if r.fixable() {
+            header += " Has a fix |";
+            divider += " --- |";
+            row += " yes |";
+        }
+        [header, divider, row]
     }
 
     fn page_errors(r: &Rule, text: &str) -> Vec<String> {
@@ -716,23 +734,88 @@ mod tests {
         if text.lines().next() != Some(heading.as_str()) {
             errors.push(format!("{}: the page must open with `{heading}`", r.code));
         }
-        let row = text.lines().skip_while(|l| !l.starts_with("| Category |")).nth(2);
-        let expected = facts_row(r);
-        if row != Some(expected.as_str()) {
-            errors.push(format!("{}: the facts row must read `{expected}`, not {row:?}", r.code));
+        let table: Vec<_> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("| Category |"))
+            .take(3)
+            .collect();
+        let expected = facts_table(r);
+        if table != expected {
+            errors.push(format!(
+                "{}: the facts table must read {expected:?}, not {table:?}",
+                r.code
+            ));
+        }
+        let fixing = text.lines().any(|l| l == "## Fixing");
+        if fixing != r.fixable() {
+            let wanted = if r.fixable() { "needs" } else { "must not have" };
+            errors.push(format!("{}: the page {wanted} a `## Fixing` section", r.code));
         }
         errors
+    }
+
+    /// A page of `r` with the given table lines and, when `fixing`, a Fixing section.
+    fn page(r: &Rule, table: &[&str], fixing: bool) -> String {
+        let fixing = if fixing { "\n## Fixing\n\nRewrite it.\n" } else { "" };
+        format!("# {} {}\n\n{}\n{fixing}", r.code, r.name, table.join("\n"))
     }
 
     #[test]
     fn the_company_check_row_names_the_error_a_finding_carries() {
         let od222 = rule("OD222");
+        let header = "| Category | Severity | Series | Needs the index |";
+        let divider = "| --- | --- | --- | --- |";
         let row = "| Correctness | Warning, Error with no domain or a false one from saas~12.5, Error from saas~16.4 | saas~12.5 and later | yes |";
-        assert_eq!(facts_row(od222), row);
-        let page = |row: &str| format!("# OD222 check-company-without-company\n\n| Category |\n| --- |\n{row}\n");
-        assert!(page_errors(od222, &page(row)).is_empty());
+        assert_eq!(facts_table(od222), [header, divider, row]);
+        assert!(page_errors(od222, &page(od222, &[header, divider, row], false)).is_empty());
         let old = "| Correctness | Warning, Error from saas~16.4 | saas~12.5 and later | yes |";
-        assert!(!page_errors(od222, &page(old)).is_empty());
+        assert!(!page_errors(od222, &page(od222, &[header, divider, old], false)).is_empty());
+    }
+
+    #[test]
+    fn a_fixable_rule_has_a_fix_column_and_a_fixing_section() {
+        let od107 = rule("OD107");
+        let header = "| Category | Severity | Series | Needs the index | Has a fix |";
+        let divider = "| --- | --- | --- | --- | --- |";
+        let row = "| Deprecation | Error | 13.0 and later | no | yes |";
+        assert_eq!(facts_table(od107), [header, divider, row]);
+        assert!(page_errors(od107, &page(od107, &[header, divider, row], true)).is_empty());
+        let four = [
+            "| Category | Severity | Series | Needs the index |",
+            "| --- | --- | --- | --- |",
+        ];
+        let bare = "| Deprecation | Error | 13.0 and later | no |";
+        assert!(!page_errors(od107, &page(od107, &[four[0], four[1], bare], true)).is_empty());
+        assert!(!page_errors(od107, &page(od107, &[header, divider, row], false)).is_empty());
+
+        let od101 = rule("OD101");
+        let row = "| Security | Error | all | no |";
+        assert_eq!(facts_table(od101), [four[0], four[1], row]);
+        assert!(page_errors(od101, &page(od101, &[four[0], four[1], row], false)).is_empty());
+        let fixed = "| Security | Error | all | no | yes |";
+        assert!(!page_errors(od101, &page(od101, &[header, divider, fixed], false)).is_empty());
+        assert!(!page_errors(od101, &page(od101, &[four[0], four[1], row], true)).is_empty());
+    }
+
+    #[test]
+    fn the_fix_table_lists_the_fixable_rules() {
+        let text = std::fs::read_to_string(pages().join("../fixing.md")).expect("docs/fixing.md");
+        let mut linked: Vec<&str> = text
+            .lines()
+            .skip_while(|l| *l != "## What has a fix")
+            .skip(1)
+            .skip_while(|l| !l.starts_with('|'))
+            .take_while(|l| l.starts_with('|'))
+            .skip(2)
+            .filter_map(|l| l.split('|').nth(1))
+            .flat_map(|cell| cell.split("](rules/").skip(1))
+            .filter_map(|link| link.split_once(".md)").map(|(code, _)| code))
+            .collect();
+        linked.sort_unstable();
+        linked.dedup();
+        let mut fixable = FIXABLE.to_vec();
+        fixable.sort_unstable();
+        assert_eq!(linked, fixable);
     }
 
     #[test]

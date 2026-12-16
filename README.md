@@ -44,8 +44,8 @@ page in the terminal.
   - `bundles.rs` fills each asset bundle as Odoo does, in module load order, applying `append`,
     `prepend`, `before`, `after`, `replace`, `remove` and `include`.
 - `checks.rs` holds the cross-file rules.
-- `rules.rs` is the registry: code, series range, severity and category. `docs/rules/` has a page
-  per rule.
+- `rules.rs` is the registry: code, series range, severity, category, and whether the rule has a
+  fix. `docs/rules/` has a page per rule.
 - `crates/odooscan` is the CLI.
 
 ## Testing

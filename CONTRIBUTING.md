@@ -76,9 +76,12 @@ every custom module depends on, since a checked module wins over a same-named in
 be called `base` because OD324 exempts base's bootstrap records by that name.
 
 A rule with a fix attaches it where it raises the finding, guarded against every form the rewrite
-could change the meaning of. The fix gets a row in the table of `docs/fixing.md`, a Fixing section
-on the rule's page, and tests that rewrite each fixed form, re-analyze it clean, and leave each
-guarded form unfixed.
+could change the meaning of. The fix gets a row in the `What has a fix` table of `docs/fixing.md`,
+a Fixing section and a `Has a fix` column on the rule's page, and tests that rewrite each fixed
+form, re-analyze it clean, and leave each guarded form unfixed. Its code goes in `FIXABLE` in
+`rules.rs`, which `oscn rules` reads. The table and the page column are written by hand: the page
+test and `the_fix_table_lists_the_fixable_rules` hold them to `FIXABLE`, and the fix test helpers
+and the fixture test hold the fixes to it.
 
 Fixtures are written by hand. Nothing is copied from Odoo, Odoo Enterprise or a customer module.
 

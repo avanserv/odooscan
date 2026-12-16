@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use odooscan_core::rules::{Kind, Severity, rule};
+use odooscan_core::rules::{Kind, RULES, Severity, rule};
 use odooscan_core::series::Series;
 use odooscan_core::{ScanOptions, TaintTable, scan};
 
@@ -382,6 +382,28 @@ fn tree_severity_is_an_error() {
         ("window_actions", Severity::Error),
     ];
     assert_eq!(severities("OD306"), expected.map(|(m, s)| (m.to_owned(), s)));
+}
+
+#[test]
+fn fixes_come_from_the_fixable_rules() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let report = scan(&ScanOptions {
+        paths: vec![root.join("custom")],
+        addons_paths: vec![root.join("core")],
+        default_series: None,
+        target_series: None,
+        ..Default::default()
+    });
+    let mut fixed: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.fix.is_some())
+        .map(|d| d.code)
+        .collect();
+    fixed.sort_unstable();
+    fixed.dedup();
+    let fixable: Vec<&str> = RULES.iter().filter(|r| r.fixable()).map(|r| r.code).collect();
+    assert_eq!(fixed, fixable);
 }
 
 #[test]

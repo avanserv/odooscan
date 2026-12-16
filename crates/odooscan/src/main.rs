@@ -314,11 +314,13 @@ fn rules(odoo_version: Option<Series>) -> ExitCode {
         .filter(|r| odoo_version.is_none_or(|s| r.applies_to(Some(s))))
     {
         println!(
-            "{}  {:<30} {:<12} {}",
+            "{}  {:<30} {:<12} {}{}",
             r.code,
             r.name,
             format!("{:?}", r.category).to_lowercase(),
-            r.summary
+            r.summary,
+            // Last on the line, so that the columns before it stay where scripts expect them.
+            if r.fixable() { " (fixable)" } else { "" }
         );
     }
     ExitCode::SUCCESS
