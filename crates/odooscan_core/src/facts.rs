@@ -1012,6 +1012,14 @@ pub struct PyFacts {
     /// The edit the OD107 fixes of `diags` make to drop the `api` import, which `lib.rs` takes out
     /// of them when another file may import `api` from this one.
     pub api_import_removal: Option<Edit>,
+    /// The OD125 and OD126 fixes of `diags` that rename a method the file does not bind, each as
+    /// the old name and an edit of the fix: `lib.rs` drops the fix when another file of the scan
+    /// binds that name, as a call on a receiver of unknown model may reach it there.
+    pub method_renames: Vec<(&'static str, Edit)>,
+    /// Every method name an OD125 or OD126 fix may rename that the file binds, in a class body or
+    /// as an attribute, whether or not the file holds such a fix: `lib.rs` checks the
+    /// `method_renames` of the other files against it.
+    pub renamed_definitions: Vec<&'static str>,
     /// Where the file stops parsing as Python 3, in a module of a series on Python 2 where it parses
     /// once its Python 2 forms are read: such a file gets a notice instead of OD000.
     pub python2: Option<Pos>,

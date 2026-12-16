@@ -3181,12 +3181,10 @@ impl Flows<'_> {
     /// an access check on records that do not run as superuser, as `runs_as_superuser` reads their
     /// path: the check skips superuser records (18.0 `odoo/models.py:4456`, `:4464`), and so does
     /// `check_access_rule()`, which calls it (`:4531`).
-    /// `check_access_rights()` checks the model only (18.0 `odoo/models.py:4516`).
+    /// `check_access_rights()` checks the model only (18.0 `odoo/models.py:4516`), and so does a
+    /// check on the empty records of `browse()`, the form the OD125 and OD126 fixes give it.
     fn checked_by(&self, call: &ast::ExprCall) -> Vec<String> {
-        let receiver = match &*call.func {
-            Expr::Attribute(a) => Some(&*a.value),
-            _ => None,
-        };
+        let receiver = checked_records(call);
         // A field or an item of sudo records keeps their environment (18.0 `odoo/fields.py:3341`),
         // so a `sudo()` anywhere on the path skips the check.
         // So does a `sudo(flag)`, whose flag may be true.
@@ -3537,6 +3535,17 @@ fn passing(test: &Expr, op: CmpOp) -> Vec<&ast::ExprCall> {
             _ => vec![],
         })
         .collect()
+}
+
+/// The receiver of a method call, but for a `browse()` given no argument, which holds none of the
+/// records of its own receiver.
+fn checked_records(call: &ast::ExprCall) -> Option<&Expr> {
+    let empty =
+        |expr: &Expr| matches!(expr, Expr::Call(c) if tail_name(&c.func) == Some("browse") && c.arguments.is_empty());
+    match &*call.func {
+        Expr::Attribute(a) if !empty(&a.value) => Some(&*a.value),
+        _ => None,
+    }
 }
 
 /// Whether `call` returns whether a check passes rather than raising when it fails: `consteq()`
@@ -6671,6 +6680,27 @@ mod tests {
                 "OD716 route parameter 'order_id' reaches the id of browse() through 'order', whose records the route returns read as superuser"
             ]
         );
+    }
+
+    #[test]
+    fn an_access_check_of_the_model_vouches_for_no_record() {
+        let codes = |check: &str| {
+            let src = format!(
+                "def f(self, order_id):\n    order = request.env['sale.order'].browse(order_id)\n    {check}\n    return order.sudo()\n"
+            );
+            route_codes_in(Some("18.0"), &src)
+        };
+        // `browse()` given nothing holds none of the records: the form the OD125 and OD126 fixes
+        // give `check_access_rights()`, which checks the model only.
+        for check in [
+            "order.check_access_rights('read')",
+            "order.browse().check_access('read')",
+            "if not order.browse().has_access('read'):\n        raise NotFound()",
+        ] {
+            assert_eq!(codes(check), ["OD716"], "{check}");
+            let records = check.replace("browse()", "browse(order_id)");
+            assert!(records == check || codes(&records).is_empty(), "{records}");
+        }
     }
 
     #[test]

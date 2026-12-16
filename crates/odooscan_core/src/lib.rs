@@ -46,6 +46,7 @@ use serde::Serialize;
 use crate::facts::{RawDiag, Step};
 use crate::fix::Fix;
 pub use crate::project::Analysed;
+use crate::project::Loading;
 use crate::rules::{SUPERSEDED, Severity, rule};
 use crate::series::Series;
 pub use crate::taint::TaintTable;
@@ -183,9 +184,15 @@ pub fn has_core(opts: &ScanOptions) -> bool {
     project::has_core(&opts.paths, &opts.addons_paths)
 }
 
-/// `d`, its fix short of `kept` when another file may still need what that edit removes.
-fn keeping<'d>(d: &'d RawDiag, kept: Option<&fix::Edit>) -> Cow<'d, RawDiag> {
+/// `d`, its fix short of `kept` when another file may still need what that edit removes, and
+/// without its fix when that holds one of `withheld`, which another file may make wrong.
+fn keeping<'d>(d: &'d RawDiag, kept: Option<&fix::Edit>, withheld: &[&fix::Edit]) -> Cow<'d, RawDiag> {
     match (kept, &d.fix) {
+        (_, Some(fix)) if withheld.iter().any(|edit| fix.holds(edit)) => {
+            let mut d = d.clone();
+            d.fix = None;
+            Cow::Owned(d)
+        }
         (Some(edit), Some(fix)) if fix.holds(edit) => {
             let mut d = d.clone();
             d.fix = Some(fix.without(edit));
@@ -193,6 +200,15 @@ fn keeping<'d>(d: &'d RawDiag, kept: Option<&fix::Edit>) -> Cow<'d, RawDiag> {
         }
         _ => Cow::Borrowed(d),
     }
+}
+
+/// The `renamed_definitions` of the Python files of `module` that Odoo imports as `loading` says.
+fn renamed_definitions(module: &project::Module, loading: Loading) -> impl Iterator<Item = &'static str> + '_ {
+    let files = module
+        .python
+        .iter()
+        .filter(move |f| project::loading(&f.rel) == loading);
+    files.flat_map(|f| f.facts.renamed_definitions.iter().copied())
 }
 
 pub fn scan(opts: &ScanOptions) -> Report {
@@ -217,12 +233,28 @@ pub fn scan(opts: &ScanOptions) -> Report {
         );
     }
     notices.extend(deep_gap_notices(&index));
+    // By module: its series, what its code binds, and what its tests bind. One test run imports the
+    // tests of every module it installs, so a test binding counts for the test files of the scan.
+    let bindings: Vec<(Option<Series>, Vec<&str>, Vec<&str>)> = modules
+        .iter()
+        .map(|m| {
+            let code = renamed_definitions(m, Loading::Module).chain(m.lost_renames.iter().copied());
+            let tests = renamed_definitions(m, Loading::Tests);
+            (m.series.or(default_series), code.collect(), tests.collect())
+        })
+        .collect();
     let mut diagnostics: Vec<Diagnostic> = modules
         .par_iter()
         .enumerate()
         .filter(|(_, m)| m.checked)
         .flat_map_iter(|(mi, module)| {
             let series = module.series.or(default_series);
+            // A module of another series cannot share a database with this one.
+            let sharing = bindings
+                .iter()
+                .filter(|(other, _, _)| series.is_none() || other.is_none() || *other == series);
+            let defined: Vec<&str> = sharing.clone().flat_map(|(_, code, _)| code.iter().copied()).collect();
+            let test_defined: Vec<&str> = sharing.flat_map(|(_, _, tests)| tests.iter().copied()).collect();
             let local = module
                 .python
                 .iter()
@@ -231,10 +263,20 @@ pub fn scan(opts: &ScanOptions) -> Report {
                     let taken = f.facts.api_import_removal.as_ref().filter(|_| {
                         index.has_unread_dependent(mi) || index.imports.may_take(&module.name, &f.rel, "api")
                     });
+                    // A call on a receiver of unknown model may reach an override in any file that
+                    // loads with it: module code, and for a test file the other tests too.
+                    let tests = project::loading(&f.rel) == Loading::Tests;
+                    let overridden: Vec<&fix::Edit> = f
+                        .facts
+                        .method_renames
+                        .iter()
+                        .filter(|(method, _)| defined.contains(method) || (tests && test_defined.contains(method)))
+                        .map(|(_, edit)| edit)
+                        .collect();
                     f.facts
                         .diags
                         .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, keeping(d, taken)))
+                        .map(move |d| (f.path.as_path(), &f.suppressions, keeping(d, taken, &overridden)))
                 })
                 .chain(module.data.iter().flat_map(|f| {
                     f.facts
