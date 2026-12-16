@@ -83,8 +83,8 @@ form, re-analyze it clean, and leave each guarded form unfixed. Its code goes in
 test and `the_fix_table_lists_the_fixable_rules` hold them to `FIXABLE`, and the fix test helpers
 and the fixture test hold the fixes to it. An edit that is right only once several fixes apply
 goes in their `fix::Shared`. One that facts from other files can invalidate is recorded in its
-own `PyFacts` field, which the `taken` filter of `scan` in `lib.rs` checks before `keeping` strips
-the edit.
+own `PyFacts` field, which a filter of `scan` in `lib.rs`, as `taken` or `overridden`, checks before
+`keeping` strips the edit, or drops its whole fix when the fix is wrong without it.
 
 Fixtures are written by hand. Nothing is copied from Odoo, Odoo Enterprise or a customer module.
 

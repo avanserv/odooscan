@@ -50,7 +50,7 @@ pub(crate) struct Row {
     /// The advice that ends the message, such as `use tracking=`.
     instead: &'static str,
     /// The series from which `instead` exists, and the advice for the series before it.
-    instead_before: Option<(Series, &'static str)>,
+    pub instead_before: Option<(Series, &'static str)>,
     /// The argument whose `False` changes what the call does, and the advice for such a call.
     pub if_false: Option<IfFalse>,
     /// The advice for a written field given a negative number.

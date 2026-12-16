@@ -119,6 +119,10 @@ pub struct Module {
     /// The hook names of the files of `lost_text` that do not decode, scripts under a test path
     /// aside, as `Loss::undecoded` reads them. A script only a test bundle loads still counts.
     pub lost_mentions: Vec<Mentions>,
+    /// The methods of `python::RENAMED_METHODS` that a Python file of the module that does not
+    /// decode spells, or all of them for one that cannot be read: either may bind such a method,
+    /// so `lib.rs` keeps its calls under their old name.
+    pub lost_renames: Vec<&'static str>,
     /// The words of every file of a checked module read with text, the manifest included; none
     /// for an indexed one.
     pub words: Words,
@@ -199,6 +203,7 @@ pub(crate) fn module(name: &str, manifest: &str) -> Module {
         lost_text: false,
         unread_text: false,
         lost_mentions: vec![],
+        lost_renames: vec![],
         words: Words::default(),
         named_elsewhere: FxHashSet::default(),
     }
@@ -1038,6 +1043,7 @@ fn read_module(
         lost_text: false,
         unread_text: false,
         lost_mentions: vec![],
+        lost_renames: vec![],
         words: Words::default(),
         named_elsewhere: FxHashSet::default(),
     }))
@@ -1062,6 +1068,8 @@ struct Loss {
     unread: bool,
     /// The hook names of those that do not decode, as `Loss::undecoded` reads them.
     mentions: Vec<Mentions>,
+    /// What `Module::lost_renames` takes from them.
+    renames: Vec<&'static str>,
 }
 
 impl Loss {
@@ -1069,19 +1077,33 @@ impl Loss {
         Self {
             text: true,
             unread: true,
-            mentions: vec![],
+            ..Self::default()
         }
     }
 
-    /// A file that does not decode, read as UTF-16 or UTF-32 when `decode::wide_text` takes it, and
-    /// otherwise with each byte that is not UTF-8 replaced, which keeps every ASCII byte, so every
-    /// hook name, in place.
+    /// `unread` of a Python file, which may bind any name.
+    fn unread_python() -> Self {
+        Self {
+            renames: python::RENAMED_METHODS.to_vec(),
+            ..Self::unread()
+        }
+    }
+
+    /// A file that does not decode, read as `lossy_text` reads it, which keeps every ASCII byte, so
+    /// every hook name, in place.
     fn undecoded(bytes: &[u8]) -> Self {
-        let text = decode::wide_text(bytes).map_or_else(|| String::from_utf8_lossy(bytes), Cow::Owned);
         Self {
             text: true,
-            unread: false,
-            mentions: vec![Mentions::scan(&text)],
+            mentions: vec![Mentions::scan(&lossy_text(bytes))],
+            ..Self::default()
+        }
+    }
+
+    /// `undecoded` of a Python file, whose ASCII bytes keep every name it may bind.
+    fn undecoded_python(bytes: &[u8]) -> Self {
+        Self {
+            renames: python::spelled_renames(&lossy_text(bytes)),
+            ..Self::undecoded(bytes)
         }
     }
 
@@ -1089,12 +1111,16 @@ impl Loss {
         self.text |= other.text;
         self.unread |= other.unread;
         self.mentions.extend(other.mentions);
+        self.renames.extend(other.renames);
     }
 
-    fn into_module(self, module: &mut Module) {
+    fn into_module(mut self, module: &mut Module) {
         module.lost_text |= self.text;
         module.unread_text |= self.unread;
         module.lost_mentions.extend(self.mentions);
+        self.renames.sort_unstable();
+        self.renames.dedup();
+        module.lost_renames.extend(self.renames);
     }
 }
 
@@ -1122,11 +1148,21 @@ impl ModuleContext<'_> {
     /// not decode stays, since what it may define matters to the rules; one that decodes but does
     /// not parse keeps its text.
     fn file(&self, path: PathBuf) -> (Option<ParsedFile>, Loss, Words) {
+        // Odoo evaluates a manifest, which binds no method.
+        let manifest = path.parent() == Some(self.dir)
+            && MANIFESTS.contains(&path.file_name().and_then(|n| n.to_str()).unwrap_or_default());
+        let python = is_python(&path) && !manifest;
         let Ok(bytes) = std::fs::read(&path) else {
-            return (None, Loss::unread(), Words::default());
+            let loss = if python { Loss::unread_python() } else { Loss::unread() };
+            return (None, loss, Words::default());
         };
         let Some(text) = decoded(&path, &bytes, self.series) else {
-            return (self.undecoded(path, &bytes), Loss::undecoded(&bytes), Words::default());
+            let loss = if python {
+                Loss::undecoded_python(&bytes)
+            } else {
+                Loss::undecoded(&bytes)
+            };
+            return (self.undecoded(path, &bytes), loss, Words::default());
         };
         let words = if self.checked {
             Words::scan(&text)
@@ -1226,6 +1262,12 @@ impl ModuleContext<'_> {
         };
         csvdata::analyze_on(text, &loads_into(path), lines, self.database)
     }
+}
+
+/// The text of `bytes` that do not decode, as UTF-16 or UTF-32 when `decode::wide_text` takes it,
+/// and otherwise with each byte that is not UTF-8 replaced.
+fn lossy_text(bytes: &[u8]) -> Cow<'_, str> {
+    decode::wide_text(bytes).map_or_else(|| String::from_utf8_lossy(bytes), Cow::Owned)
 }
 
 fn is_python(path: &Path) -> bool {
@@ -1689,6 +1731,20 @@ mod tests {
         let modules = load(&[module], &[], None, None, &TaintTable::default()).modules;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(modules[0].lost_text && modules[0].unread_text);
+    }
+
+    #[test]
+    fn an_undecoded_manifest_binds_no_renamed_method() {
+        let dir = scratch("undecoded-manifest");
+        let module = dir.join("undecoded_manifest");
+        std::fs::create_dir_all(module.join("models")).unwrap();
+        // Python 2 series read a manifest that is not UTF-8.
+        let manifest = b"{'version': '10.0.1.0.0', 'summary': 'refresh \xe9'}\n";
+        std::fs::write(module.join("__manifest__.py"), manifest).unwrap();
+        std::fs::write(module.join("models/a.py"), b"# flush \xe9\n").unwrap();
+        let modules = load(&[module], &[], None, None, &TaintTable::default()).modules;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(modules[0].lost_renames, ["flush"]);
     }
 
     #[test]

@@ -1052,21 +1052,38 @@ const FIXED: &[&str] = &[
     "view type 'tree' is renamed",
     "the server no longer knows t-esc",
     "Odoo refuses t-esc",
+    "OD125 flush()",
+    "OD126 flush()",
+    "OD125 invalidate_cache()",
+    "OD126 invalidate_cache()",
+    "OD125 refresh()",
+    "OD126 refresh()",
+    "OD125 check_access_r",
+    "OD126 check_access_r",
+    "OD126 user_has_groups()",
+    "OD126 message_post(subtype=)",
+    "OD125 type='json'",
 ];
 
 /// The findings of `FIXED` that a view of their tree keeps unfixed, that an `<attribute>` or an
-/// arch without templates holds, or that are on a field a class with `_inherit` may redefine, by
-/// their path and position.
+/// arch without templates holds, that are on a field a class with `_inherit` may redefine, or that
+/// rename a method a class of the scan binds, by their path and position.
 const GUARDED: &[&str] = &[
     "custom/arch_directives191/views/views.xml:33:17: OD325",
     "custom/arch_directives191/views/views.xml:56:17: OD325",
     "custom/legacy14/models/upgrade.py:7:49: OD125",
+    "custom/legacy17/models/upgrade.py:11:14: OD126",
     "custom/modern20/views/pages.xml:5:13: OD325",
     "custom/modern20/views/pages.xml:18:21: OD325",
     "custom/modern20/views/pages.xml:42:9: OD325",
     "custom/modern20/views/pages.xml:47:13: OD325",
     "custom/modern20/views/pages.xml:52:9: OD325",
+    "custom/orm_overrides/models/branch_defs.py:106:28: OD126",
+    "custom/orm_overrides/models/branch_defs.py:109:21: OD126",
+    "custom/orm_overrides/models/loop_defs.py:123:32: OD126",
+    "custom/orm_overrides/models/loop_defs.py:126:21: OD126",
     "custom/saas181/models/upgrade.py:7:49: OD125",
+    "custom/saas181/models/upgrade.py:14:21: OD126",
     "custom/tree_paths/views/partner.xml:8:21: OD306",
     "custom/tree_paths/views/partner.xml:29:13: OD306",
     "custom/tree_paths/views/partner.xml:48:13: OD306",
@@ -1086,7 +1103,7 @@ fn a_diff_writes_nothing_and_a_second_fix_changes_nothing() {
 
     let (code, _, stderr) = run(check_in(&dir, &[&checked[..], &["--fix"]].concat()));
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("fixed 28 diagnostics in 12 files"), "{stderr}");
+    assert!(stderr.contains("fixed 41 diagnostics in 17 files"), "{stderr}");
     let fixed = contents(&dir);
     let (_, _, stderr) = run(check_in(&dir, &[&checked[..], &["--fix"]].concat()));
     assert!(stderr.contains("fixed 0 diagnostics in 0 files"), "{stderr}");
@@ -1375,6 +1392,99 @@ fn an_api_import_a_dependent_addon_may_take_stays() {
         fs::read_to_string(models.join("x.py")).unwrap(),
         src.replace("    @api.multi\n", "")
     );
+}
+
+#[test]
+fn a_method_rename_a_class_of_another_module_may_override_stays() {
+    let call = "from odoo import http\nfrom odoo.http import request\n\n\nclass C(http.Controller):\n    @http.route('/p', auth='user')\n    def p(self, i):\n        return request.env['res.partner'].browse(i).check_access_rule('read')\n";
+    let fixed = call.replace("check_access_rule(", "check_access(");
+    let mixin = "class Guarded:\n    def check_access_rule(self, operation):\n        return None\n";
+    let latin = |text: &str| [b"# -*- coding: latin-1 -*-\n# \xe9\n".as_slice(), text.as_bytes()].concat();
+    let (unread, unread_other) = (latin(mixin), latin(&mixin.replace("_rule", "_other")));
+    // Odoo imports a test file only for a test run, and an upgrade script on its own.
+    for (name, over, expected) in [
+        ("fix_renamed", None, &fixed),
+        (
+            "fix_overridden",
+            Some(("models/guard.py", mixin.as_bytes())),
+            &call.to_owned(),
+        ),
+        (
+            "fix_unread_override",
+            Some(("models/guard.py", &unread[..])),
+            &call.to_owned(),
+        ),
+        ("fix_unread_other", Some(("models/guard.py", &unread_other[..])), &fixed),
+        (
+            "fix_test_override",
+            Some(("tests/test_guard.py", mixin.as_bytes())),
+            &fixed,
+        ),
+        (
+            "fix_upgrade_override",
+            Some(("migrations/18.0.1.0.0/post-a.py", mixin.as_bytes())),
+            &fixed,
+        ),
+    ] {
+        let dir = scratch(name);
+        let models = module(&dir, "shop", "18.0", &[("main.py", call.as_bytes())]);
+        let guard = dir.join("core/guard");
+        fs::create_dir_all(&guard).unwrap();
+        if let Some((rel, bytes)) = over {
+            fs::create_dir_all(guard.join(rel).parent().unwrap()).unwrap();
+            fs::write(guard.join(rel), bytes).unwrap();
+        }
+        let manifest = "{'name': 'guard', 'version': '18.0.1.0.0', 'depends': ['base'], 'license': 'LGPL-3'}\n";
+        fs::write(guard.join("__manifest__.py"), manifest).unwrap();
+        let (_, _, stderr) = run(check_in(&dir, &["mods", "--addons-path", "core", "--fix"]));
+        assert_eq!(
+            &fs::read_to_string(models.join("main.py")).unwrap(),
+            expected,
+            "{name}: {stderr}"
+        );
+    }
+    // One test run imports the tests of every module it installs, so a call in a test file may
+    // reach a class of a test file of another module, which module code never reaches.
+    let dir = scratch("fix_test_beside_override");
+    let models = module(&dir, "shop", "18.0", &[("main.py", call.as_bytes())]);
+    let tests = models.parent().unwrap().join("tests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(tests.join("test_call.py"), call).unwrap();
+    let guard = module(&dir, "guard", "18.0", &[]).parent().unwrap().join("tests");
+    fs::create_dir_all(&guard).unwrap();
+    fs::write(guard.join("test_guard.py"), mixin).unwrap();
+    let (_, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+    assert_eq!(read(tests.join("test_call.py")), call, "{stderr}");
+    assert_eq!(read(models.join("main.py")), fixed, "{stderr}");
+    // A module of another series cannot share a database with the caller.
+    let dir = scratch("fix_other_series_override");
+    let models = module(&dir, "shop", "18.0", &[("main.py", call.as_bytes())]);
+    module(&dir, "guard", "17.0", &[("guard.py", mixin.as_bytes())]);
+    let (_, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    assert_eq!(read(models.join("main.py")), fixed, "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_method_rename_beside_a_python_file_the_scan_cannot_open_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let call = "from odoo import http\nfrom odoo.http import request\n\n\nclass C(http.Controller):\n    @http.route('/p', auth='user')\n    def p(self, i):\n        return request.env['res.partner'].browse(i).check_access_rule('read')\n";
+    let dir = scratch("fix_unopened_override");
+    let models = module(
+        &dir,
+        "shop",
+        "18.0",
+        &[("main.py", call.as_bytes()), ("guard.py", b"X = 1\n")],
+    );
+    fs::set_permissions(models.join("guard.py"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(models.join("guard.py")).is_ok() {
+        eprintln!("skipped: this user reads a file without permissions, as root does");
+        return;
+    }
+    let (_, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    fs::set_permissions(models.join("guard.py"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(fs::read_to_string(models.join("main.py")).unwrap(), call, "{stderr}");
 }
 
 #[test]
@@ -1702,7 +1812,7 @@ fn baseline_prune_without_a_readable_baseline_file_fails() {
 }
 
 /// Dropping `@api.multi` moves the lines below it, and `with_user` the columns after it.
-const MOVED: &str = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    @api.multi\n    def f(self, q, user):\n        self._cr.execute('SELECT %s' % q)\n        return self.sudo(user).flush()\n";
+const MOVED: &str = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    @api.multi\n    def f(self, q, user):\n        self._cr.execute('SELECT %s' % q)\n        return self.sudo(user).recompute()\n";
 
 #[test]
 fn a_fix_reports_the_findings_left_where_they_now_are() {
@@ -1710,7 +1820,7 @@ fn a_fix_reports_the_findings_left_where_they_now_are() {
     module(&dir, "moved", "19.0", &[("x.py", MOVED.as_bytes())]);
     let (code, fixed, stderr) = run(check_in(&dir, &["mods", "--fix"]));
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(fixed.contains("x.py:9:37: OD126 flush()"), "{fixed}");
+    assert!(fixed.contains("x.py:9:37: OD126 recompute()"), "{fixed}");
     let (_, checked, _) = run(check_in(&dir, &["mods"]));
     assert_eq!(fixed, checked);
 }

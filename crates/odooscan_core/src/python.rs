@@ -163,6 +163,16 @@ pub fn str_lit(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// The quote of a string literal written as its value between one pair of quotes, so that an edit
+/// of the text is one of the value: no prefix, escape, triple quote or second part.
+fn plain_quote(loc: &Locator, expr: &Expr) -> Option<char> {
+    let value = str_lit(expr)?;
+    let text = loc.text(expr);
+    let quote = text.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let plain = text.len() == value.len() + 2 && text.ends_with(quote) && &text[1..text.len() - 1] == value;
+    plain.then_some(quote)
+}
+
 fn names_data_file(text: &str) -> bool {
     text.ends_with(".xml") || text.ends_with(".csv")
 }
@@ -246,24 +256,70 @@ fn renamed_keyword(call: &ast::ExprCall, k: &ast::Keyword, to: &str) -> Option<T
         .flatten()
 }
 
-/// The edit that removes keyword `k` of `call` with the comma after it, up to the next argument,
-/// or else the comma before it, from the argument before, or else up to the `)`. None when the gap
-/// before or after `k` holds anything but blanks, commas and `\`, as a comment that may be about
-/// it, or when `k` itself may hold one.
+/// The method that `flush()` or `invalidate_cache()` becomes: `whole`, on the environment, given no
+/// argument, and `model` given only field names. A `None` for them meant the whole environment too,
+/// so only a list or tuple literal shows the call acts on the model.
+fn cache_method(call: &ast::ExprCall, whole: &'static str, model: &'static str) -> Option<&'static str> {
+    let fields = match (&*call.arguments.args, &*call.arguments.keywords) {
+        ([], []) => return Some(whole),
+        ([fields], []) => fields,
+        ([], [k]) if k.arg.as_ref().is_some_and(|n| n.as_str() == "fnames") => &k.value,
+        _ => return None,
+    };
+    matches!(fields, Expr::List(_) | Expr::Tuple(_)).then_some(model)
+}
+
+/// The method that a call matching the row becomes with the same arguments, when its arguments say
+/// which.
+fn renamed_method(row: &api_table::Row, call: &ast::ExprCall, series: Option<Series>) -> Option<&'static str> {
+    match row.kind {
+        Kind::RecordsetMethod("flush") => cache_method(call, "env.flush_all", "flush_model"),
+        Kind::RecordsetMethod("invalidate_cache") => cache_method(call, "env.invalidate_all", "invalidate_model"),
+        Kind::RecordsetMethod("refresh") if call.arguments.is_empty() => Some(refresh_method(row, series)),
+        Kind::Method("user_has_groups") => one_positional(call).then_some("env.user.has_groups"),
+        Kind::Method("check_access_rule") => Some("check_access"),
+        _ => None,
+    }
+}
+
+/// What `refresh()` becomes: `invalidate_cache()`, which it ran, before the series from which the
+/// row advises `env.invalidate_all()`.
+fn refresh_method(row: &api_table::Row, series: Option<Series>) -> &'static str {
+    match (row.instead_before, series) {
+        (Some((bound, _)), Some(series)) if series < bound => "invalidate_cache",
+        _ => "env.invalidate_all",
+    }
+}
+
+/// Whether `call` passes one positional argument that it does not unpack, and nothing else.
+fn one_positional(call: &ast::ExprCall) -> bool {
+    matches!(&*call.arguments.args, [arg] if !arg.is_starred_expr()) && call.arguments.keywords.is_empty()
+}
+
+/// `argument_removal` of keyword `k`, unless `k` itself may hold a comment.
 fn keyword_removal(src: &str, call: &ast::ExprCall, k: &ast::Keyword) -> Option<Edit> {
+    (!keyword_comment(src, k))
+        .then(|| argument_removal(src, call, k.range()))
+        .flatten()
+}
+
+/// The edit that removes the argument of `call` at `arg` with the comma after it, up to the next
+/// argument, or else the comma before it, from the argument before, or else up to the `)`. None
+/// when the gap before or after it holds anything but blanks, commas and `\`, as a comment that may
+/// be about it, or the parentheses around a positional one.
+fn argument_removal(src: &str, call: &ast::ExprCall, arg: TextRange) -> Option<Edit> {
     let args: Vec<TextRange> = call.arguments.iter_source_order().map(|a| a.range()).collect();
-    let at = args.iter().position(|r| *r == k.range())?;
+    let at = args.iter().position(|r| *r == arg)?;
     let open = call.arguments.start() + TextSize::new(1);
     let close = call.arguments.end() - TextSize::new(1);
     let before = at.checked_sub(1).map_or(open, |p| args[p].end());
     let after = args.get(at + 1).map_or(close, |n| n.start());
-    let clean = blank_but(src, TextRange::new(before, k.start()), b",")
-        && blank_but(src, TextRange::new(k.end(), after), b",")
-        && !keyword_comment(src, k);
+    let clean = blank_but(src, TextRange::new(before, arg.start()), b",")
+        && blank_but(src, TextRange::new(arg.end(), after), b",");
     let range = match args.get(at + 1) {
-        Some(_) => TextRange::new(k.start(), after),
-        None if at > 0 => TextRange::new(before, k.end()),
-        None => TextRange::new(k.start(), close),
+        Some(_) => TextRange::new(arg.start(), after),
+        None if at > 0 => TextRange::new(before, arg.end()),
+        None => TextRange::new(arg.start(), close),
     };
     clean.then(|| Edit {
         start: range.start().to_usize(),
@@ -3404,6 +3460,8 @@ pub fn analyze_with(
     v.facts.controllers = routing::controllers(body, &loc);
     v.facts.inherits_routes = routing::inherits_routes(&v.facts.controllers);
     v.visit_body(body);
+    let renames = std::mem::take(&mut v.method_renames);
+    withhold_overridden(src, body, &mut v.facts, renames);
     v.facts.api_import_removal = drop_api_import(src, body, &parsed.tokens, &mut v.facts.diags, &v.removed_multis);
     let (patches, diags) = module_state::check(body, &loc);
     v.facts.import_patches = patches;
@@ -3419,6 +3477,117 @@ pub fn analyze_with(
         v.facts.extracted = true;
     }
     v.facts
+}
+
+/// The methods whose OD125 and OD126 fixes rename them. A call on a receiver of unknown class may
+/// reach an override of one in any class, which the new name would skip.
+pub(crate) const RENAMED_METHODS: [&str; 6] = [
+    "flush",
+    "invalidate_cache",
+    "refresh",
+    "check_access_rule",
+    "check_access_rights",
+    "user_has_groups",
+];
+
+/// The methods of `RENAMED_METHODS` that `text` spells as a whole word, the only ones its code can
+/// bind but by a name it builds.
+pub(crate) fn spelled_renames(text: &str) -> Vec<&'static str> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let spells = |method: &str| {
+        text.match_indices(method).any(|(at, _)| {
+            !text[..at].chars().next_back().is_some_and(word)
+                && !text[at + method.len()..].chars().next().is_some_and(word)
+        })
+    };
+    RENAMED_METHODS.into_iter().filter(|m| spells(m)).collect()
+}
+
+/// The method of `RENAMED_METHODS` that a row's call names.
+fn renamed_from(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Method(m) | Kind::RecordsetMethod(m) => RENAMED_METHODS.iter().copied().find(|r| *r == m),
+        _ => None,
+    }
+}
+
+/// Drops the fixes of `renames` whose method the file binds, and records the others, with the
+/// methods the file binds, for `lib.rs` to check against the other files of the scan.
+fn withhold_overridden(src: &str, body: &[Stmt], facts: &mut PyFacts, renames: Vec<(usize, &'static str, Edit)>) {
+    let mut bound = RenamedBindings::default();
+    bound.visit_body(body);
+    if bound.built_name {
+        for method in spelled_renames(src) {
+            bound.bind(method);
+        }
+    }
+    for (i, method, edit) in renames {
+        if bound.names.contains(&method) {
+            facts.diags[i].fix = None;
+        } else {
+            facts.method_renames.push((method, edit));
+        }
+    }
+    facts.renamed_definitions = bound.names;
+}
+
+/// The methods of `RENAMED_METHODS` that the file binds where a call may reach them: in the body
+/// of a class or a block there, nested classes included, by anything that binds a name there, or
+/// anywhere as an attribute, by an assignment or `setattr()`, which may replace a method of every
+/// model.
+#[derive(Default)]
+struct RenamedBindings {
+    names: Vec<&'static str>,
+    in_class: bool,
+    /// A `setattr()` takes a name that is not a string literal, which may be any name the file spells.
+    built_name: bool,
+}
+
+impl RenamedBindings {
+    fn bind(&mut self, name: &str) {
+        if let Some(method) = RENAMED_METHODS.iter().find(|m| **m == name)
+            && !self.names.contains(method)
+        {
+            self.names.push(method);
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for RenamedBindings {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if self.in_class {
+            for method in RENAMED_METHODS {
+                if module_state::binds(stmt, method) {
+                    self.bind(method);
+                }
+            }
+        }
+        let in_class = self.in_class;
+        match stmt {
+            Stmt::ClassDef(_) => self.in_class = true,
+            Stmt::FunctionDef(_) => self.in_class = false,
+            _ => {}
+        }
+        visitor::walk_stmt(self, stmt);
+        self.in_class = in_class;
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Attribute(a) if a.ctx.is_store() => self.bind(a.attr.as_str()),
+            Expr::Named(n) if self.in_class => {
+                if let Expr::Name(name) = &*n.target {
+                    self.bind(name.id.as_str());
+                }
+            }
+            Expr::Call(c) if tail_name(&c.func) == Some("setattr") => match c.arguments.args.get(1).and_then(str_lit) {
+                Some(name) => self.bind(name),
+                None => self.built_name = true,
+            },
+            _ => {}
+        }
+        visitor::walk_expr(self, expr);
+    }
 }
 
 /// Has the OD107 fixes of `removed` drop the `api` import too, when nothing else in `src` names
@@ -4537,6 +4706,9 @@ struct PyVisitor<'a, 'ast> {
     /// The index of each OD107 finding whose fix removes an `@api.multi` on a bare `api`, with the
     /// range of that name, which `drop_api_import` reads.
     removed_multis: Vec<(usize, TextRange)>,
+    /// The index of each finding whose fix renames a method of `RENAMED_METHODS`, with that method
+    /// and an edit of the fix, which `withhold_overridden` reads.
+    method_renames: Vec<(usize, &'static str, Edit)>,
     /// What the `track_visibility` fix may assume of the class whose fields the visitor reads.
     track_scope: TrackScope,
     /// Whether the visitor is in a method named `sudo`, which may forward its own user.
@@ -4605,6 +4777,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             naming_bases: FxHashSet::default(),
             covered_supers: FxHashSet::default(),
             removed_multis: vec![],
+            method_renames: vec![],
             track_scope: TrackScope {
                 binds_bool: binds_in(body, "bool", true),
                 redefines: true,
@@ -5865,7 +6038,9 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
     /// which decides whether it checks a CSRF token.
     fn route_type(&mut self, call: &ast::ExprCall, routing: Option<&Routing>) {
         if let Some(k) = keyword_arg(call, "type").filter(|k| str_lit(&k.value) == Some("json")) {
-            self.api_use(Kind::RouteType("json"), k);
+            let fix = plain_quote(self.loc, &k.value)
+                .map(|quote| self.loc.replace(k.value.range(), &format!("{quote}jsonrpc{quote}")));
+            self.fixed_api_use(Kind::RouteType("json"), k, fix);
         }
         if merged_type(call, routing).is_none_or(|kind| kind == "http") {
             self.route_csrf(call);
@@ -6237,9 +6412,84 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             if let Some(range) = self.api_call_range(row.kind, call, a)
                 && let Some((code, message)) = self.row_stage(row, call, a)
             {
-                self.diag(code, &range, message);
+                let fix = self.api_fix(row, call, a);
+                if let (Some(fix), Some(method)) = (&fix, renamed_from(row.kind)) {
+                    self.method_renames
+                        .push((self.facts.diags.len(), method, fix.edits[0].clone()));
+                }
+                self.fixed_diag(code, &range, message, fix);
             }
         }
+    }
+
+    /// The rewrite of a call matching the row, where the form has one that does what the removed
+    /// API did. A method renamed on `super()` would skip the overrides of the old method, and so
+    /// would one that a class defines, which `withhold_overridden` and `lib.rs` see to.
+    fn api_fix(&self, row: &api_table::Row, call: &ast::ExprCall, a: &ast::ExprAttribute) -> Option<Fix> {
+        if matches!(row.kind, Kind::Keywords("message_post", _)) {
+            return self.subtype_fix(call);
+        }
+        if matches!(&*a.value, Expr::Call(c) if is_super(&c.func)) {
+            return None;
+        }
+        if row.kind == Kind::Method("check_access_rights") {
+            return self.access_rights_fix(call, a);
+        }
+        renamed_method(row, call, self.series).map(|to| self.loc.replace(a.attr.range(), to))
+    }
+
+    /// The fix of `check_access_rights()`, which 18.0 runs as `check_access()` or, with a false
+    /// `raise_exception`, `has_access()`, on an empty recordset (`odoo/models.py:4502-4519`). Only a
+    /// literal flag says which, and the fix removes it with the argument. More than two arguments
+    /// pass the flag twice or one the method does not take, so such a call stays.
+    fn access_rights_fix(&self, call: &ast::ExprCall, a: &ast::ExprAttribute) -> Option<Fix> {
+        let args = &call.arguments;
+        let named = |k: &ast::Keyword| {
+            k.arg
+                .as_ref()
+                .is_some_and(|n| matches!(n.as_str(), "operation" | "raise_exception"))
+        };
+        if args.args.iter().any(Expr::is_starred_expr) || !args.keywords.iter().all(named) || args.len() > 2 {
+            return None;
+        }
+        let (flag, removal) = match (keyword_arg(call, "raise_exception"), args.args.get(1)) {
+            (None, None) => return Some(self.loc.replace(a.attr.range(), "browse().check_access")),
+            (Some(k), _) => (&k.value, keyword_removal(self.loc.src, call, k)),
+            (None, Some(value)) => (value, argument_removal(self.loc.src, call, value.range())),
+        };
+        let (Expr::BooleanLiteral(raises), Some(removal)) = (flag, removal) else {
+            return None;
+        };
+        let method = if raises.value {
+            "browse().check_access"
+        } else {
+            "browse().has_access"
+        };
+        let mut edits = self.loc.replace(a.attr.range(), method).edits;
+        edits.push(removal);
+        Some(Fix::new(edits))
+    }
+
+    /// The fix of `message_post(subtype=)`, which 13.0 read as the XML id `subtype_xmlid=` takes,
+    /// with `mail.` before one without a dot, and ignored beside `subtype_id=`, which loses to
+    /// `subtype_xmlid=` in 18.0 (`addons/mail/models/mail_thread.py:2256-2259`). Only a literal
+    /// shows whether it has a dot. Odoo's `message_post()` takes no positional argument, so a call
+    /// passing one is to another method.
+    fn subtype_fix(&self, call: &ast::ExprCall) -> Option<Fix> {
+        let k = keyword_arg(call, "subtype")?;
+        if !call.arguments.args.is_empty() || keyword_arg(call, "subtype_id").is_some() {
+            return None;
+        }
+        let name = renamed_keyword(call, k, "subtype_xmlid")?;
+        let value = str_lit(&k.value)?;
+        let mut edits = self.loc.replace(name, "subtype_xmlid").edits;
+        if !value.contains('.') {
+            // 13.0 read an empty value as `mt_note`, so `mail.` alone would name no subtype.
+            plain_quote(self.loc, &k.value).filter(|_| !value.is_empty())?;
+            let quoted = k.value.start() + TextSize::new(1);
+            edits.extend(self.loc.replace(TextRange::empty(quoted), "mail.").edits);
+        }
+        Some(Fix::new(edits))
     }
 
     /// The stage of a call matching the row, with the advice for the argument it passes.
@@ -12753,6 +13003,308 @@ env.cr.execute('SELECT a.module FROM t a')
         let src = "def sudo(records, user):\n    return records.sudo(user)\n";
         let out = rewrites(src, "saas~12.5", "OD125");
         assert!(out.ends_with("return records.with_user(user)\n"), "{out}");
+    }
+
+    /// `MODEL` with a method `f` whose body is `body`.
+    fn method(body: &str) -> String {
+        format!("{MODEL}\n    def f(self, records, names, flag, specs):\n        {body}\n")
+    }
+
+    /// `body` of `method` as `rewrites` leaves it.
+    fn rewritten(body: &str, series: &str, code: &str) -> String {
+        let out = rewrites(&method(body), series, code);
+        out[method("").len() - 1..].trim_end().to_owned()
+    }
+
+    #[test]
+    fn a_cache_method_becomes_the_one_its_arguments_pick() {
+        let cases = [
+            ("self.flush()", "self.env.flush_all()"),
+            ("self.flush(['name'])", "self.flush_model(['name'])"),
+            ("self.flush(fnames=('name',))", "self.flush_model(fnames=('name',))"),
+            ("self.invalidate_cache()", "self.env.invalidate_all()"),
+            ("self.invalidate_cache(['name'])", "self.invalidate_model(['name'])"),
+            (
+                "self.env['res.partner'].invalidate_cache(fnames=[])",
+                "self.env['res.partner'].invalidate_model(fnames=[])",
+            ),
+            ("self.refresh()", "self.env.invalidate_all()"),
+        ];
+        for (series, code) in [("16.0", "OD125"), ("17.0", "OD126")] {
+            for (call, fixed) in cases {
+                assert_eq!(rewritten(call, series, code), fixed, "{call} on {series}");
+            }
+        }
+        assert_eq!(
+            rewritten("self.refresh()", "saas~15.2", "OD125"),
+            "self.invalidate_cache()"
+        );
+    }
+
+    #[test]
+    fn a_cache_method_whose_arguments_may_name_records_or_none_stays() {
+        for call in [
+            "self.flush(names)",
+            "self.flush(['name'], records)",
+            "self.flush(fnames=['name'], records=records)",
+            "self.flush(None)",
+            "self.flush(*names)",
+            "self.invalidate_cache(ids=[1])",
+            "self.invalidate_cache(['name'], [1])",
+            "self.refresh(names)",
+            "self.recompute()",
+        ] {
+            unfixed(&method(call), "16.0", "OD125");
+        }
+    }
+
+    #[test]
+    fn a_method_renamed_on_super_stays() {
+        for (call, series) in [
+            ("super().check_access_rule('read')", "20.0"),
+            ("super().check_access_rights('read')", "20.0"),
+            ("super(X, self).user_has_groups('base.group_user')", "18.0"),
+        ] {
+            unfixed(&method(call), series, "OD126");
+        }
+    }
+
+    #[test]
+    fn a_method_renamed_that_a_class_of_the_file_binds_stays_on_any_receiver() {
+        let calls = [
+            ("flush", "()", "17.0"),
+            ("invalidate_cache", "(['name'])", "17.0"),
+            ("refresh", "()", "17.0"),
+            ("check_access_rule", "('read')", "20.0"),
+            ("check_access_rights", "('read', False)", "20.0"),
+            ("user_has_groups", "('base.group_user')", "18.0"),
+        ];
+        for (name, args, series) in calls {
+            let receivers = [
+                "self",
+                "self.sudo()",
+                "self.browse(names)",
+                "self[0]",
+                "self.env[self._name]",
+                "self.env['res.users']",
+            ];
+            let lines: Vec<String> = receivers.iter().map(|r| format!("{r}.{name}{args}")).collect();
+            let body = format!(
+                "for rec in self:\n            rec.{name}{args}\n        {}",
+                lines.join("\n        ")
+            );
+            let overrides = [
+                format!("\n    def {name}(self, *args):\n        return super().{name}(*args)\n"),
+                format!("\n    def {name}(self, *args):\n        return records\n"),
+                format!("\n\nclass Mixin:\n    def {name}(self, *args):\n        return None\n"),
+                format!("\n\nclass Mixin:\n    if records:\n        {name} = len\n"),
+            ];
+            for over in overrides {
+                let src = format!("{}{over}", method(&body));
+                assert_eq!(fixed(&src, series, "OD126").0, src, "{name} beside {over}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_method_renamed_that_the_file_binds_in_a_class_or_as_an_attribute_stays() {
+        for binding in [
+            "\n\nclass Mixin:\n    from helpers import flush\n",
+            "\n\nclass Mixin:\n    flush, other = len, len\n",
+            "\n\nclass Mixin:\n    [*flush] = [len]\n",
+            "\n\nclass Mixin:\n    flush: object = len\n",
+            "\n\nclass Mixin:\n    class flush:\n        pass\n",
+            "\n\nclass Mixin:\n    for flush in [len]:\n        pass\n",
+            "\n\nclass Mixin:\n    with records as flush:\n        pass\n",
+            "\n\nclass Mixin:\n    if records:\n        try:\n            pass\n        except Exception as flush:\n            pass\n",
+            "\n\nclass Mixin:\n    (flush := len)\n",
+            "\n\nmodels.BaseModel.flush = len\n",
+            "\n\ndef patch():\n    models.BaseModel.flush, other = len, len\n",
+            "\n\nsetattr(models.BaseModel, 'flush', len)\n",
+            "\n\nfor name in ('flush', 'refresh'):\n    setattr(models.BaseModel, name, len)\n",
+            "\n\nsetattr(*patch)\n",
+        ] {
+            let src = format!("{}{binding}", method("self.flush()"));
+            assert_eq!(fixed(&src, "17.0", "OD126").0, src, "{binding}");
+        }
+        let built = "for name in ('refresh', 'flush_all'):\n    setattr(models.BaseModel, name, len)\n";
+        assert_eq!(analyze(built, None).renamed_definitions, ["refresh"]);
+    }
+
+    #[test]
+    fn spelled_renames_are_the_renamed_methods_a_text_spells_whole() {
+        let text = "x.flush()\ndef refresh(self):\n# check_access_rules flush_all _invalidate_cache é";
+        assert_eq!(spelled_renames(text), ["flush", "refresh"]);
+    }
+
+    #[test]
+    fn a_method_renamed_that_the_file_binds_outside_a_class_or_its_attributes_is_fixed() {
+        for binding in [
+            "\n\ndef flush():\n    pass\n",
+            "\n\nflush = len\n",
+            "\n\nclass Mixin:\n    def g(self, records):\n        flush = records.flush\n        return flush\n",
+        ] {
+            let src = format!("{}{binding}", method("self.flush()"));
+            assert!(
+                rewrites(&src, "17.0", "OD126").contains("self.env.flush_all()"),
+                "{binding}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_has_groups_becomes_has_groups_of_the_user() {
+        let fixed = rewritten("return self.user_has_groups('base.group_user')", "18.0", "OD126");
+        assert_eq!(fixed, "return self.env.user.has_groups('base.group_user')");
+        for args in ["groups='base.group_user'", "*specs", "'base.group_user', names"] {
+            unfixed(&method(&format!("self.user_has_groups({args})")), "18.0", "OD126");
+        }
+    }
+
+    #[test]
+    fn an_access_check_becomes_check_access_or_has_access() {
+        let cases = [
+            ("self.check_access_rule('write')", "self.check_access('write')"),
+            (
+                "records.check_access_rights('read')",
+                "records.browse().check_access('read')",
+            ),
+            (
+                "self.check_access_rights(operation='read')",
+                "self.browse().check_access(operation='read')",
+            ),
+            (
+                "self.check_access_rights('read', True)",
+                "self.browse().check_access('read')",
+            ),
+            (
+                "self.check_access_rights('read', False)",
+                "self.browse().has_access('read')",
+            ),
+            (
+                "self.check_access_rights('read', raise_exception=False)",
+                "self.browse().has_access('read')",
+            ),
+            (
+                "self.check_access_rights('read', raise_exception=(False))",
+                "self.browse().has_access('read')",
+            ),
+            (
+                "self.check_access_rights(raise_exception=True, operation='read')",
+                "self.browse().check_access(operation='read')",
+            ),
+            (
+                "self.check_access_rights(\n            'read',\n            raise_exception=False,\n        )",
+                "self.browse().has_access(\n            'read',\n        )",
+            ),
+        ];
+        for (series, code) in [("18.0", "OD125"), ("20.0", "OD126")] {
+            for (call, fixed) in cases {
+                assert_eq!(rewritten(call, series, code), fixed, "{call} on {series}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_access_rights_fix_leaves_a_route_returning_records_it_does_not_check_reported() {
+        for (check, fixed_check) in [
+            (
+                "order.check_access_rights('read')",
+                "order.browse().check_access('read')",
+            ),
+            (
+                "if not order.check_access_rights('read', False):\n            raise NotFound()",
+                "if not order.browse().has_access('read'):\n            raise NotFound()",
+            ),
+        ] {
+            let src = format!(
+                "from odoo import http\nfrom odoo.http import request\n\n\nclass C(http.Controller):\n    @http.route('/o', auth='user')\n    def o(self, order_id):\n        order = request.env['sale.order'].browse(order_id)\n        {check}\n        return order.sudo()\n"
+            );
+            let out = rewrites(&src, "18.0", "OD125");
+            assert_eq!(out, src.replace(check, fixed_check));
+            for text in [&src, &out] {
+                let facts = analyze(text, Series::parse("18.0"));
+                assert!(facts.diags.iter().any(|d| d.code == "OD716"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_access_check_whose_flag_is_unknown_or_beside_a_comment_or_other_arguments_stays() {
+        for args in [
+            "'read', raise_exception=flag",
+            "'read', flag",
+            "'read', 0",
+            "'read', (False)",
+            "'read', False  # keep\n",
+            "'read', raise_exception=False  # keep\n",
+            "'read', raise_exception=(  # keep\n    False)",
+            "'read', foo=1",
+            "*names",
+            "'read', **specs",
+            "'read', False, raise_exception=False",
+        ] {
+            unfixed(&method(&format!("self.check_access_rights({args})")), "18.0", "OD125");
+        }
+    }
+
+    #[test]
+    fn message_post_given_subtype_becomes_subtype_xmlid() {
+        let cases = [
+            ("subtype='mt_note'", "subtype_xmlid='mail.mt_note'"),
+            (
+                "body=names, subtype=\"mt_comment\"",
+                "body=names, subtype_xmlid=\"mail.mt_comment\"",
+            ),
+            ("subtype='sale.mt_order'", "subtype_xmlid='sale.mt_order'"),
+            ("subtype=u'sale.' 'mt_order'", "subtype_xmlid=u'sale.' 'mt_order'"),
+        ];
+        for (args, fixed) in cases {
+            let out = rewritten(&format!("self.message_post({args})"), "14.0", "OD126");
+            assert_eq!(out, format!("self.message_post({fixed})"), "{args}");
+        }
+    }
+
+    #[test]
+    fn message_post_given_subtype_beside_another_subtype_or_an_unknown_value_stays() {
+        for args in [
+            "subtype=names",
+            "subtype='mt_note', subtype_id=1",
+            "subtype='mt_note', subtype_xmlid='mail.mt_note'",
+            "subtype='mt_note', **specs",
+            "names, subtype='mt_note'",
+            "subtype=''",
+            "subtype=u'mt_note'",
+            "subtype='mt_' 'note'",
+            "subtype='''mt_note'''",
+            "subtype='mt\\x5fnote'",
+        ] {
+            unfixed(&method(&format!("self.message_post({args})")), "14.0", "OD126");
+        }
+    }
+
+    /// A controller whose route passes `options`.
+    fn json_route(options: &str) -> String {
+        format!(
+            "from odoo import http\n\n\nclass C(http.Controller):\n    @http.route('/a', {options})\n    def f(self):\n        pass\n"
+        )
+    }
+
+    #[test]
+    fn a_json_route_becomes_jsonrpc_in_the_same_quote() {
+        for series in ["saas~18.1", "20.0"] {
+            for (kind, fixed) in [("'json'", "'jsonrpc'"), ("\"json\"", "\"jsonrpc\"")] {
+                let out = rewrites(&json_route(&format!("type={kind}, auth='user'")), series, "OD125");
+                assert_eq!(
+                    out,
+                    json_route(&format!("type={fixed}, auth='user'")),
+                    "{kind} on {series}"
+                );
+            }
+        }
+        for kind in ["u'json'", "'js' 'on'", "'''json'''", "'js\\x6fn'"] {
+            unfixed(&json_route(&format!("type={kind}")), "20.0", "OD125");
+        }
     }
 
     /// A new model, whose fields no other class may define, which the `track_visibility` fix needs.

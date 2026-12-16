@@ -96,6 +96,17 @@ expression: diff
 +        <field name="view_mode">list</field>
      </record>
  </odoo>
+--- a/custom/cursor_state/models/sql_writes.py
++++ b/custom/cursor_state/models/sql_writes.py
+@@ -53,7 +53,7 @@
+ 
+     def x_rank_legacy(self):
+         self.env.cr.execute("UPDATE res_partner SET x_rank = 7 WHERE x_rank = 6")
+-        self.invalidate_cache(["x_rank"])
++        self.invalidate_model(["x_rank"])
+ 
+     def x_rank_private(self):
+         self.env.cr.execute("UPDATE res_partner SET x_rank = 8 WHERE x_rank = 7")
 --- a/custom/legacy14/models/ledger.py
 +++ b/custom/legacy14/models/ledger.py
 @@ -22,7 +22,7 @@
@@ -109,15 +120,34 @@ expression: diff
  class LedgerStamp:
 --- a/custom/legacy154/models/upgrade.py
 +++ b/custom/legacy154/models/upgrade.py
-@@ -6,7 +6,7 @@
+@@ -6,10 +6,10 @@
      _inherit = "res.company"
  
      def _x_as_manager(self, user):
 -        self.sudo(user).flush()
-+        self.with_user(user).flush()
++        self.with_user(user).env.flush_all()
          self.env["res.company"].recompute()
-         self.invalidate_cache()
+-        self.invalidate_cache()
+-        self.refresh()
++        self.env.invalidate_all()
++        self.env.invalidate_all()
+         return self.sudo(self.env.su)
+ 
+ 
+--- a/custom/legacy17/models/upgrade.py
++++ b/custom/legacy17/models/upgrade.py
+@@ -5,9 +5,9 @@
+     _inherit = "res.partner"
+ 
+     def _x_sync(self):
+-        self.flush()
++        self.env.flush_all()
+         self.env["res.partner"].recompute()
+-        self.invalidate_cache()
++        self.env.invalidate_all()
          self.refresh()
+         self.env.cr.flush()
+         return self.user_has_groups("base.group_user")
 --- a/custom/modern19/models/heirs.py
 +++ b/custom/modern19/models/heirs.py
 @@ -4,7 +4,7 @@
@@ -210,6 +240,54 @@ expression: diff
      def _x_as_root(self):
 -        return self.sudo(SUPERUSER_ID)
 +        return self.with_user(SUPERUSER_ID)
+--- a/custom/saas131/models/upgrade.py
++++ b/custom/saas131/models/upgrade.py
+@@ -5,8 +5,8 @@
+     _inherit = "res.partner"
+ 
+     def _x_note(self):
+-        self.message_post(body="Moved", subtype="mail.mt_note")
+         self.message_post(body="Moved", subtype_xmlid="mail.mt_note")
++        self.message_post(body="Moved", subtype_xmlid="mail.mt_note")
+ 
+     def _x_in_company(self, company):
+         if self.env.context.get("force_company"):
+--- a/custom/saas181/models/upgrade.py
++++ b/custom/saas181/models/upgrade.py
+@@ -7,9 +7,9 @@
+     x_manager_id = fields.Many2one("res.users", track_visibility="onchange")
+ 
+     def _x_check(self):
+-        self.check_access_rights("write")
+-        self.check_access_rights("read", raise_exception=False)
+-        self.check_access_rule("write")
++        self.browse().check_access("write")
++        self.browse().has_access("read")
++        self.check_access("write")
+         self.env["res.partner"].read_group([], fields=["name"], groupby=["country_id"])
+         return self.user_has_groups("base.group_user")
+ 
+@@ -37,6 +37,6 @@
+ 
+ 
+ class UpgradeController(http.Controller):
+-    @http.route("/saas181/upgrade", type="json", auth="user")
++    @http.route("/saas181/upgrade", type="jsonrpc", auth="user")
+     def upgrade(self):
+         return {}
+--- a/custom/saas192/models/upgrade.py
++++ b/custom/saas192/models/upgrade.py
+@@ -11,8 +11,8 @@
+     _inherit = "res.partner"
+ 
+     def _x_check(self):
+-        self.check_access_rights("read")
+-        self.check_access_rule("read")
++        self.browse().check_access("read")
++        self.check_access("read")
+         self.env["res.partner"].read_group([], fields=["name"], groupby=["country_id"])
+         return expression, query, normalize_domain
+ 
 --- a/custom/tree_paths/views/names.xml
 +++ b/custom/tree_paths/views/names.xml
 @@ -2,7 +2,7 @@
