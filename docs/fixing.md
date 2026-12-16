@@ -16,9 +16,8 @@ with `gid=` or WSL drvfs, it may also leave out a file that `--fix` writes. On m
 the BSDs, where only `unsafe` code reaches the ids, and on Linux in a sandbox without `/proc`,
 `--diff` reads only the metadata of the file: it then shows a file that `--fix` leaves alone, as
 one of another user, and under root leaves out a read-only file that `--fix` writes. On Windows,
-`--fix` checks no owner, group or hard link, so `--diff` misses only a refusal that the write
-reveals, as from an ACL. [What is fixed](#what-is-fixed) lists the skips and where `--diff` misses
-them.
+`--fix` checks no owner or group, so `--diff` misses only a refusal that the write reveals, as from
+an ACL. [What is fixed](#what-is-fixed) lists the skips and where `--diff` misses them.
 
 The diff names each file as the check reports it, relative to the current directory, so `patch
 -p1` applies it from that directory when every path checked is under it. The diff joins the
@@ -73,10 +72,11 @@ finding stays reported. A second `--fix` changes nothing the first one fixed.
 A file is left alone with a notice when its text changed between the check reading it and the
 fix, or when putting the rewrite in its place would change more than its text: when the user cannot
 write it, when it has other hard links, when it belongs to another user, or when its group cannot be
-given to the rewrite. The last three are checked on Unix only. The group is in question only when
-the directory does not give it to a new file, as a setgid directory does, any directory on BSD and
-macOS, and any directory of a Linux mount with `grpid`: when the user running the fix is not in it,
-or a user namespace, as in a rootless container, does not map it.
+given to the rewrite. The hard links are checked on Unix and Windows, the owner and the group on
+Unix only. The group is in question only when the directory does not give it to a new file, as a
+setgid directory does, any directory on BSD and macOS, and any directory of a Linux mount with
+`grpid`: when the user running the fix is not in it, or a user namespace, as in a rootless
+container, does not map it.
 
 `--diff` gives the same notice and leaves the file out of the diff when its text changed, which
 both find by comparing it with what the check read. On Linux it foresees the other skips without
@@ -93,15 +93,16 @@ On macOS and the BSDs, and on Linux where `/proc` gives no ids, `--diff` leaves 
 when its mode lets no one write it or it has other hard links. It then also prints the rewrite of,
 for example, a file of another user or of a group the rewrite cannot be given, or one that its mode
 lets others write but not the user running it, and under root it leaves out a read-only file that
-`--fix` writes. On Windows, `--diff` leaves a file out when its read-only attribute is set, and
-shows one that only an ACL keeps from the user.
+`--fix` writes. On Windows, `--diff` leaves a file out when its read-only attribute is set or it
+has other hard links, and shows one that only an ACL keeps from the user.
 
 ## Exit status and flags
 
 With `--fix`, the exit status is 1 when findings are left, those of a file left alone included, 0
 when none are, and 2 when a write fails; the other files are still written. With `--diff` it is 1
 when anything is reported, whether it has a fix or not, so a CI job running `--diff` fails until
-the code is clean, and 2, as with `--fix`, when the metadata of a file to rewrite cannot be read.
+the code is clean, and 2, as with `--fix`, when the metadata or the link count of a file to rewrite
+cannot be read.
 
 `--fix` and `--diff` cannot be combined, and neither can be combined with `--write-baseline`.
 `--diff` prints only the diff, so it also refuses `--format` and `--statistics`; `--fix` reports

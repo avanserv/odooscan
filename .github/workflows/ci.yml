@@ -69,6 +69,28 @@ jobs:
       - name: Run the tests
         run: make test
 
+  # Only the hard-link tests run on Windows: the link count there comes from winapi-util, which no
+  # Linux job compiles. The rest of the suite, Windows-specific routes included, is held to Linux.
+  windows-tests:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same step as in release.yml, which says why.
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run the hard-link tests
+        run: cargo test --locked -p odooscan -- hard_link
+
   # Odoo core is correct code, so its findings are recorded in tests/oracle/ and any change to them,
   # new or fixed, fails here until the pull request records and explains it.
   oracle:
@@ -221,6 +243,7 @@ jobs:
     needs:
       - pre-commit
       - tests
+      - windows-tests
       - oracle
       - site
       - deps
