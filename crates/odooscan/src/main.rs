@@ -441,6 +441,8 @@ fn fix(
 
 fn print(args: &CheckArgs, diags: &[&Diagnostic], cwd: &Path) {
     let rel = |p: &Path| relative(cwd, p);
+    // The kind is what the upgrade summary counts, so it appears only beside one.
+    let with_kind = args.scan.target_series.is_some();
     let mut stdout = std::io::stdout().lock();
     match args.format {
         // The upgrade summary carries the same counts.
@@ -448,14 +450,14 @@ fn print(args: &CheckArgs, diags: &[&Diagnostic], cwd: &Path) {
         Format::Text if args.statistics => output::print_statistics(&mut stdout, diags),
         Format::Text => output::print_text(&mut stdout, diags, &rel, std::io::stdout().is_terminal()),
         Format::Json => {
-            let _ = serde_json::to_writer_pretty(&mut stdout, diags);
+            let _ = serde_json::to_writer_pretty(&mut stdout, &output::json(diags, with_kind));
         }
         Format::Sarif => {
-            let _ = serde_json::to_writer_pretty(&mut stdout, &output::sarif(diags, &rel));
+            let _ = serde_json::to_writer_pretty(&mut stdout, &output::sarif(diags, &rel, with_kind));
         }
         Format::Github => output::print_github(&mut stdout, diags, &rel),
         Format::Gitlab => {
-            let _ = serde_json::to_writer_pretty(&mut stdout, &output::gitlab(diags, &rel));
+            let _ = serde_json::to_writer_pretty(&mut stdout, &output::gitlab(diags, &rel, with_kind));
         }
     }
 }

@@ -307,6 +307,79 @@ fn a_target_series_summary_goes_to_stderr_beside_json() {
     assert!(String::from_utf8(out.stderr).unwrap().contains(PORT_SUMMARY));
 }
 
+/// Each finding of port17 as `--format format` writes it, by code, with its kind if it has one:
+/// under `--target-series 18.0` when `target`, otherwise as its own 17.0.
+fn kinds(format: &str, target: bool) -> Vec<(String, Option<String>)> {
+    let out = if target {
+        port(&["--format", format])
+    } else {
+        check_in(
+            &fixtures(),
+            &["target/port17", "--addons-path", "core", "--format", format],
+        )
+        .output()
+        .unwrap()
+    };
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let (findings, code, kind) = match format {
+        "json" => (&report, "/code", "/kind"),
+        "sarif" => (&report["runs"][0]["results"], "/ruleId", "/properties/kind"),
+        _ => (&report, "/check_name", "/kind"),
+    };
+    let mut kinds: Vec<_> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            if format == "sarif" && !target {
+                assert!(f.get("properties").is_none(), "{f}");
+            }
+            let text = |at| {
+                f.pointer(at)
+                    .map(|v: &serde_json::Value| v.as_str().unwrap().to_owned())
+            };
+            (text(code).unwrap(), text(kind))
+        })
+        .collect();
+    kinds.sort();
+    kinds
+}
+
+fn assert_kinds(format: &str) {
+    let expected = |pairs: &[(&str, Option<&str>)]| {
+        pairs
+            .iter()
+            .map(|(c, k)| ((*c).to_owned(), k.map(str::to_owned)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(format, true),
+        expected(&[
+            ("OD103", Some("other")),
+            ("OD108", Some("deprecated")),
+            ("OD126", Some("removed")),
+            ("OD201", Some("upstream")),
+            ("OD509", Some("other")),
+        ])
+    );
+    assert_eq!(kinds(format, false), expected(&[("OD103", None), ("OD201", None)]));
+}
+
+#[test]
+fn json_findings_carry_their_kind_under_a_target_series() {
+    assert_kinds("json");
+}
+
+#[test]
+fn sarif_results_carry_their_kind_under_a_target_series() {
+    assert_kinds("sarif");
+}
+
+#[test]
+fn gitlab_issues_carry_their_kind_under_a_target_series() {
+    assert_kinds("gitlab");
+}
+
 #[test]
 fn a_target_series_conflicts_with_a_default_series() {
     let out = port(&["--odoo-version", "17.0"]);
