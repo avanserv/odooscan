@@ -5,6 +5,7 @@ use std::path::Path;
 use odooscan_core::Diagnostic;
 use odooscan_core::rules::{Kind, RULES, Severity, rule};
 use odooscan_core::series::Series;
+use serde::Serialize;
 use serde_json::json;
 
 /// Where the release workflow publishes `docs/`.
@@ -126,7 +127,34 @@ fn ansi(severity: Severity) -> (&'static str, &'static str) {
     }
 }
 
-pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> serde_json::Value {
+/// The kind of a finding, as the upgrade summary counts it.
+fn kind(d: &Diagnostic) -> Kind {
+    rule(d.code).kind(d.severity)
+}
+
+/// A finding of the JSON report, which gains `kind` under `--target-series`. A struct rather than a
+/// `serde_json::Value`, whose map would sort the diagnostic's keys.
+#[derive(Serialize)]
+pub struct Finding<'d> {
+    #[serde(flatten)]
+    diagnostic: &'d Diagnostic,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Kind>,
+}
+
+pub fn json<'d>(diags: &[&'d Diagnostic], with_kind: bool) -> Vec<Finding<'d>> {
+    diags
+        .iter()
+        .map(|d| Finding {
+            diagnostic: d,
+            kind: with_kind.then(|| kind(d)),
+        })
+        .collect()
+}
+
+/// With `with_kind`, each result carries the finding's kind in its property bag, which cannot clash
+/// with SARIF's own `result.kind` (pass, fail, review and the like).
+pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String, with_kind: bool) -> serde_json::Value {
     let rules: Vec<_> = RULES
         .iter()
         .map(|r| {
@@ -148,6 +176,10 @@ pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> serde_json
                 Severity::Warning => "warning",
                 Severity::Info => "note",
             };
+            let mut properties = serde_json::Map::new();
+            if with_kind {
+                properties.insert("kind".to_owned(), json!(kind(d)));
+            }
             let mut result = json!({
                 "ruleId": d.code,
                 "level": level,
@@ -171,7 +203,7 @@ pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> serde_json
                 result["relatedLocations"] = json!(related);
                 let omitted = d.related.len() - related.len();
                 if omitted > 0 {
-                    result["properties"] = json!({"relatedLocationsOmitted": omitted});
+                    properties.insert("relatedLocationsOmitted".to_owned(), json!(omitted));
                 }
             }
             if !d.flow.is_empty() {
@@ -186,6 +218,9 @@ pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> serde_json
                     })
                     .collect();
                 result["codeFlows"] = json!([{"threadFlows": [{"locations": steps}]}]);
+            }
+            if !properties.is_empty() {
+                result["properties"] = serde_json::Value::Object(properties);
             }
             result
         })
@@ -258,8 +293,9 @@ fn escape_property(s: &str) -> String {
 }
 
 /// GitLab's Code Quality report, shown in the merge request widget and diff. `content.body` is the
-/// Code Climate field for a finding's documentation.
-pub fn gitlab(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> serde_json::Value {
+/// Code Climate field for a finding's documentation. GitLab reads only the keys it knows, so the
+/// `kind` that `with_kind` adds is for other readers of the report.
+pub fn gitlab(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String, with_kind: bool) -> serde_json::Value {
     let mut seen: HashMap<u64, u32> = HashMap::new();
     let issues: Vec<_> = diags
         .iter()
@@ -275,14 +311,18 @@ pub fn gitlab(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> serde_jso
                 Severity::Warning => "major",
                 Severity::Info => "info",
             };
-            json!({
+            let mut issue = json!({
                 "description": format!("{}: {}", d.code, d.message),
                 "check_name": d.code,
                 "fingerprint": format!("{:016x}", fnv1a(&[&base.to_string(), &nth.to_string()])),
                 "severity": severity,
                 "location": {"path": path, "lines": {"begin": d.line}},
                 "content": {"body": format!("[{} {}]({}){}{}", d.code, rule(d.code).name, help_url(d.code), flow_lines(d, rel, "- "), related_paragraph(d))},
-            })
+            });
+            if with_kind {
+                issue["kind"] = json!(kind(d));
+            }
+            issue
         })
         .collect();
     json!(issues)
@@ -439,14 +479,14 @@ mod tests {
     #[test]
     fn gitlab_issues_link_the_page() {
         let diags = diags();
-        let report = gitlab(&diags.iter().collect::<Vec<_>>(), &rel);
+        let report = gitlab(&diags.iter().collect::<Vec<_>>(), &rel, false);
         insta::assert_snapshot!(serde_json::to_string_pretty(&report).unwrap());
     }
 
     #[test]
     fn sarif_rules_carry_their_page() {
         let diags = diags();
-        let mut report = sarif(&diags.iter().collect::<Vec<_>>(), &rel);
+        let mut report = sarif(&diags.iter().collect::<Vec<_>>(), &rel, false);
         let rules = &mut report["runs"][0]["tool"]["driver"]["rules"];
         let mut od203 = rules
             .as_array()
@@ -514,7 +554,7 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
                 .unwrap()
                 .contains("source language%0A%0ALines 10, 20%0A%0ASee ")
         );
-        let report = gitlab(&diags, &rel);
+        let report = gitlab(&diags, &rel, false);
         assert_eq!(
             report[0]["content"]["body"],
             "[OD803 translation-empty](https://avanserv.github.io/odooscan/rules/OD803/)\n\nLines 10, 20"
@@ -530,7 +570,7 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
     #[test]
     fn sarif_and_json_list_every_related_line_under_the_cap() {
         let diags = [untranslated(22), untranslated(0)];
-        let report = sarif(&diags.iter().collect::<Vec<_>>(), &rel);
+        let report = sarif(&diags.iter().collect::<Vec<_>>(), &rel, false);
         let results = &report["runs"][0]["results"];
         let related = results[0]["relatedLocations"].as_array().unwrap();
         assert_eq!(related.len(), 22);
@@ -553,7 +593,7 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
     #[test]
     fn sarif_lists_the_first_thousand_related_lines_and_counts_the_rest() {
         let diags = [untranslated(1000), untranslated(1003)];
-        let report = sarif(&diags.iter().collect::<Vec<_>>(), &rel);
+        let report = sarif(&diags.iter().collect::<Vec<_>>(), &rel, false);
         let results = &report["runs"][0]["results"];
         assert_eq!(results[0]["relatedLocations"].as_array().unwrap().len(), 1000);
         assert!(results[0].get("properties").is_none());
@@ -567,6 +607,40 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
         assert_eq!(capped["message"]["text"], diags[1].message);
         let json = serde_json::to_value(&diags).unwrap();
         assert_eq!(json[1]["related"].as_array().unwrap().len(), 1003);
+    }
+
+    #[test]
+    fn json_is_the_diagnostics_as_they_serialize_plus_the_kind_when_asked() {
+        let diags = diags();
+        let diags: Vec<_> = diags.iter().collect();
+        assert_eq!(
+            serde_json::to_string_pretty(&json(&diags, false)).unwrap(),
+            serde_json::to_string_pretty(&diags).unwrap()
+        );
+        let with_kind = serde_json::to_value(json(&diags, true)).unwrap();
+        assert_eq!(with_kind[0]["kind"], "upstream");
+        assert_eq!(with_kind[1]["kind"], "other");
+        assert_eq!(with_kind[2]["code"], "OD701");
+    }
+
+    #[test]
+    fn sarif_merges_the_kind_with_the_omitted_count() {
+        let diags = [untranslated(1003), untranslated(2)];
+        let report = sarif(&diags.iter().collect::<Vec<_>>(), &rel, true);
+        let results = &report["runs"][0]["results"];
+        assert_eq!(
+            results[0]["properties"],
+            json!({"kind": "other", "relatedLocationsOmitted": 3})
+        );
+        assert_eq!(results[1]["properties"], json!({"kind": "other"}));
+    }
+
+    #[test]
+    fn gitlab_issues_carry_the_kind_only_when_asked() {
+        let diags = diags();
+        let diags: Vec<_> = diags.iter().collect();
+        assert_eq!(gitlab(&diags, &rel, true)[0]["kind"], "upstream");
+        assert!(gitlab(&diags, &rel, false)[0].get("kind").is_none());
     }
 
     #[test]

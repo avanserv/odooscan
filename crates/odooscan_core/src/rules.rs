@@ -21,7 +21,8 @@ pub enum Category {
 }
 
 /// What a finding asks of a port to another series, in the order an upgrade summary lists them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Removed,
     Deprecated,
@@ -640,6 +641,14 @@ mod tests {
         assert_eq!(rule("OD230").kind(Severity::Info), Kind::Upstream);
         assert_eq!(rule("OD103").kind(Severity::Warning), Kind::Other);
         assert_eq!(rule("OD101").kind(Severity::Error), Kind::Other);
+    }
+
+    #[test]
+    fn a_kind_serializes_as_one_lowercase_word() {
+        assert_eq!(
+            serde_json::to_value(Kind::ALL).unwrap(),
+            serde_json::json!(["removed", "deprecated", "upstream", "other"])
+        );
     }
 
     #[test]
