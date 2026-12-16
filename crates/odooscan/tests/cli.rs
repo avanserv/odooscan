@@ -337,8 +337,16 @@ fn a_checkout_of_another_series_gets_a_notice() {
     );
 }
 
+/// The variables that would point git at another repository than `-C` names, such as those a git
+/// hook running the tests exports.
+const GIT_LOCAL: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    for var in GIT_LOCAL {
+        command.env_remove(var);
+    }
+    let out = command
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=odooscan", "-c", "user.email=odooscan@example.com"])
@@ -1827,4 +1835,293 @@ fn untranslated_entries_are_one_finding_naming_each_line() {
         .map(|s| s["line"].clone())
         .collect();
     assert_eq!(lines, [1, 7, 10]);
+}
+
+/// `oscn check` in `dir`, as `check_in` runs it, with git reading only the repository there.
+fn since_in(dir: &Path, args: &[&str]) -> Command {
+    let mut command = check_in(dir, args);
+    for var in GIT_LOCAL {
+        command.env_remove(var);
+    }
+    command
+}
+
+/// Commits everything under `dir` as the first commit of `main`.
+fn committed_on_main(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "base"]);
+}
+
+const PARTNER: &str = "from odoo import fields, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n";
+
+fn averaged_fields(names: impl IntoIterator<Item = String>) -> String {
+    let fields: String = names
+        .into_iter()
+        .map(|n| format!("    {n} = fields.Float(group_operator='avg')\n"))
+        .collect();
+    format!("{PARTNER}{fields}")
+}
+
+fn od108_lines(stdout: &str) -> Vec<&str> {
+    stdout.lines().filter(|l| l.contains(" OD108 ")).collect()
+}
+
+#[test]
+fn since_reports_the_one_finding_a_branch_adds() {
+    let dir = scratch("since_branch");
+    let ten = averaged_fields((0..10).map(|i| format!("x{i}")));
+    let models = module(&dir, "averaged", "18.0", &[("ten.py", ten.as_bytes())]);
+    committed_on_main(&dir);
+    git(&dir, &["switch", "-q", "-c", "feature"]);
+    let eleven = averaged_fields((0..11).map(|i| format!("x{i}")));
+    fs::write(models.join("ten.py"), &eleven).unwrap();
+    git(&dir, &["commit", "-q", "-am", "eleventh"]);
+    // The settings a user may have that would change the diff git prints.
+    let mut since = since_in(&dir, &["mods", "--since", "main"]);
+    since
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "diff.noprefix")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .env("GIT_CONFIG_KEY_1", "color.diff")
+        .env("GIT_CONFIG_VALUE_1", "always");
+    let (code, stdout, stderr) = run(since);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        od108_lines(&stdout),
+        ["mods/averaged/models/ten.py:17:24: OD108 group_operator is renamed aggregator"]
+    );
+    assert!(
+        stderr.contains("notice: --since left out 10 findings on unchanged lines"),
+        "{stderr}"
+    );
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(od108_lines(&stdout).len(), 11, "{stdout}");
+}
+
+const FLOW: &str = "from odoo import http\nfrom odoo.http import request\n\n\nclass Flow(http.Controller):\n    @http.route(\"/flow\", auth=\"user\")\n    def search(self, term):\n        where = \"name = '%s'\" % term\n        query = \"SELECT id FROM res_partner WHERE \" + where\n        request.env.cr.execute(query)\n        return request.env.cr.fetchall()\n";
+
+#[test]
+fn since_reports_a_flow_through_a_changed_line() {
+    let dir = scratch("since_flow");
+    let models = module(&dir, "flow", "18.0", &[("flow.py", FLOW.as_bytes())]);
+    committed_on_main(&dir);
+    let flow = models.join("flow.py");
+    fs::write(&flow, FLOW.replace("return request", "return  request")).unwrap();
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+    assert!(
+        stderr.contains("notice: --since left out 1 finding on unchanged lines"),
+        "{stderr}"
+    );
+    fs::write(&flow, FLOW.replace("name = '%s'", "login = '%s'")).unwrap();
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.starts_with("mods/flow/models/flow.py:10:9: OD701 "), "{stdout}");
+}
+
+#[test]
+fn since_reports_a_finding_whose_related_line_changed() {
+    let dir = scratch("since_related");
+    let models = module(&dir, "kiosk", "18.0", &[]);
+    let i18n = models.parent().unwrap().join("i18n");
+    fs::create_dir_all(&i18n).unwrap();
+    let catalog = "msgid \"Stand\"\nmsgstr \"\"\n\nmsgid \"Booth\"\nmsgstr \"\"\n";
+    fs::write(i18n.join("fr.po"), catalog).unwrap();
+    committed_on_main(&dir);
+    fs::write(i18n.join("fr.po"), catalog.replace("Booth", "Kiosk")).unwrap();
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--select", "OD803", "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.starts_with("mods/kiosk/i18n/fr.po:1:1: OD803 "), "{stdout}");
+}
+
+#[test]
+fn since_reports_untracked_files_and_spends_the_baseline_on_unchanged_findings() {
+    let dir = scratch("since_untracked");
+    let twice = averaged_fields(["a".to_owned(), "b".to_owned()]);
+    let models = module(&dir, "averaged", "18.0", &[("twice.py", twice.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    committed_on_main(&dir);
+    // The third copy comes first in the file, where the baseline would otherwise spend a count.
+    let thrice = averaged_fields(["c".to_owned(), "a".to_owned(), "b".to_owned()]);
+    fs::write(models.join("twice.py"), thrice).unwrap();
+    fs::write(models.join("fresh.py"), AVERAGED).unwrap();
+    let baseline = "--baseline=odooscan-baseline.json";
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", baseline, "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        od108_lines(&stdout),
+        [
+            "mods/averaged/models/fresh.py:7:22: OD108 group_operator is renamed aggregator",
+            "mods/averaged/models/twice.py:7:22: OD108 group_operator is renamed aggregator",
+        ]
+    );
+    assert!(stderr.contains("notice: the baseline hid 2 findings"), "{stderr}");
+    assert!(!stderr.contains("--since left out"), "{stderr}");
+}
+
+#[test]
+fn since_counts_a_file_the_branch_marks_binary_as_changed() {
+    let dir = scratch("since_binary");
+    let ten = averaged_fields((0..10).map(|i| format!("x{i}")));
+    let models = module(&dir, "averaged", "18.0", &[("ten.py", ten.as_bytes())]);
+    committed_on_main(&dir);
+    git(&dir, &["switch", "-q", "-c", "feature"]);
+    fs::write(dir.join(".gitattributes"), "*.py -diff\n").unwrap();
+    fs::write(models.join("ten.py"), averaged_fields((0..11).map(|i| format!("x{i}")))).unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "hide the eleventh"]);
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    let reported = od108_lines(&stdout);
+    assert_eq!(reported.len(), 11, "{stdout}");
+    assert!(
+        reported.contains(&"mods/averaged/models/ten.py:17:24: OD108 group_operator is renamed aggregator"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn since_reports_a_file_moved_into_a_scanned_module() {
+    let dir = scratch("since_moved");
+    module(&dir, "averaged", "18.0", &[]);
+    let attic = dir.join("attic");
+    fs::create_dir_all(&attic).unwrap();
+    fs::write(attic.join("x.py"), AVERAGED).unwrap();
+    committed_on_main(&dir);
+    git(&dir, &["switch", "-q", "-c", "feature"]);
+    git(&dir, &["mv", "attic/x.py", "mods/averaged/models/x.py"]);
+    git(&dir, &["commit", "-q", "-m", "move"]);
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        od108_lines(&stdout),
+        ["mods/averaged/models/x.py:7:22: OD108 group_operator is renamed aggregator"]
+    );
+}
+
+#[test]
+fn since_exits_2_before_a_scan_on_a_ref_it_cannot_use() {
+    let dir = scratch("since_errors");
+    let outside = dir.join("outside");
+    module(&outside, "averaged", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let repo = dir.join("repo");
+    module(&repo, "averaged", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    committed_on_main(&repo);
+    let cases: [(&Path, &[&str], &str); 4] = [
+        (
+            &repo,
+            &["--since", "nope"],
+            "--since nope: git merge-base failed: Not a valid object name nope",
+        ),
+        (&repo, &["--since=-x"], "'-x' is not a git ref"),
+        (&repo, &["--since", "main", "--write-baseline"], "cannot be used with"),
+        (
+            &outside,
+            &["--since", "main"],
+            "--since main: git rev-parse failed: not a git repository",
+        ),
+    ];
+    for (cwd, flags, error) in cases {
+        let mut command = since_in(cwd, &[&["mods"][..], flags].concat());
+        // Git would otherwise find the repository the scratch directory sits in.
+        command.env("GIT_CEILING_DIRECTORIES", &dir);
+        let (code, _, stderr) = run(command);
+        assert_eq!(code, Some(2), "{flags:?}: {stderr}");
+        assert!(stderr.contains(error), "{flags:?}: {stderr}");
+        assert!(!stderr.contains(" diagnostic"), "{flags:?}: {stderr}");
+    }
+    assert!(!repo.join("odooscan-baseline.json").exists());
+}
+
+#[test]
+fn since_reads_past_a_submodule_that_git_would_show_as_a_diff() {
+    let dir = scratch("since_submodule");
+    // `lib` sorts before `mods`, so its diff comes first and could swallow the module's.
+    let lib = dir.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    let eight: String = (1..=8).map(|i| format!("{i}\n")).collect();
+    fs::write(lib.join("f.py"), &eight).unwrap();
+    committed_on_main(&lib);
+    let one = averaged_fields(["a".to_owned()]);
+    let models = module(&dir, "averaged", "18.0", &[("x.py", one.as_bytes())]);
+    committed_on_main(&dir);
+    fs::write(lib.join("f.py"), eight.replace("4\n", "four\n")).unwrap();
+    git(&lib, &["commit", "-q", "-am", "four"]);
+    fs::write(models.join("x.py"), averaged_fields(["a".to_owned(), "b".to_owned()])).unwrap();
+    let mut since = since_in(&dir, &["mods", "--since", "main"]);
+    // An inline submodule diff keeps its context lines under -U0.
+    since
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "diff.submodule")
+        .env("GIT_CONFIG_VALUE_0", "diff");
+    let (code, stdout, stderr) = run(since);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        od108_lines(&stdout),
+        ["mods/averaged/models/x.py:8:22: OD108 group_operator is renamed aggregator"]
+    );
+}
+
+#[test]
+fn since_diffs_and_fixes_only_the_findings_on_changed_lines() {
+    let dir = scratch("since_fix");
+    let two = averaged_fields(["a".to_owned(), "b".to_owned()]);
+    let models = module(&dir, "averaged", "18.0", &[("x.py", two.as_bytes())]);
+    committed_on_main(&dir);
+    let three = averaged_fields(["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+    fs::write(models.join("x.py"), &three).unwrap();
+    let (code, diff, stderr) = run(since_in(&dir, &["mods", "--since", "main", "--diff"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    let added: Vec<&str> = diff
+        .lines()
+        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+        .collect();
+    assert_eq!(added, ["+    c = fields.Float(aggregator='avg')"], "{diff}");
+    // The rescan after the write keeps --since, so the unchanged findings stay left out.
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main", "--fix"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(models.join("x.py")).unwrap(),
+        three.replace("c = fields.Float(group_operator", "c = fields.Float(aggregator")
+    );
+}
+
+#[test]
+fn since_says_why_git_found_no_merge_base() {
+    let dir = scratch("since_no_base");
+    let repo = dir.join("repo");
+    module(&repo, "averaged", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    committed_on_main(&repo);
+    git(&repo, &["checkout", "-q", "--orphan", "other"]);
+    git(&repo, &["commit", "-q", "-m", "unrelated"]);
+    let (code, _, stderr) = run(since_in(&repo, &["mods", "--since", "main"]));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--since main: git merge-base failed: the ref shares no commit with HEAD"),
+        "{stderr}"
+    );
+    // A shallow clone of two branches that left `main` one commit apart each.
+    git(&repo, &["switch", "-q", "main"]);
+    git(&repo, &["switch", "-q", "-c", "feature"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "feature"]);
+    git(&repo, &["switch", "-q", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "main"]);
+    let clone = dir.join("clone");
+    let url = file_url(&repo);
+    let clone_arg = clone.display().to_string();
+    git(
+        &dir,
+        &["clone", "-q", "--depth", "1", "--branch", "feature", &url, &clone_arg],
+    );
+    git(
+        &clone,
+        &["fetch", "-q", "--depth", "1", "origin", "main:refs/remotes/origin/main"],
+    );
+    let (code, _, stderr) = run(since_in(&clone, &["mods", "--since", "origin/main"]));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("the clone is shallow"), "{stderr}");
+    assert!(stderr.contains("fetch-depth: 0"), "{stderr}");
 }

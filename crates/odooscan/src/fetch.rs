@@ -415,7 +415,7 @@ fn failed(step: &str, why: String) -> Failure {
 
 /// The first fatal line of standard error says why; the last is often advice such as "and the
 /// repository exists.".
-fn error_of(out: &Output) -> String {
+pub fn error_of(out: &Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let fatal = stderr.lines().find_map(|l| l.strip_prefix("fatal: "));
     let why = fatal.or_else(|| stderr.lines().rev().map(str::trim).find(|l| !l.is_empty()));

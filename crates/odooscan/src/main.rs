@@ -3,6 +3,7 @@ mod config;
 mod fetch;
 mod fixes;
 mod output;
+mod since;
 #[cfg(test)]
 mod testing;
 
@@ -18,6 +19,7 @@ use odooscan_core::{Analysed, Diagnostic, Report, ScanOptions, scan};
 
 use crate::baseline::Baseline;
 use crate::config::{Config, Exclude};
+use crate::since::Base;
 
 #[derive(Parser)]
 #[command(name = "oscn", version, about = "Quality and security scanner for Odoo modules")]
@@ -109,9 +111,26 @@ struct CheckArgs {
     /// Rewrite the reported findings that have a mechanical fix, then report the rest.
     #[arg(long, conflicts_with_all = ["diff", "write_baseline"])]
     fix: bool,
+    /// Report only findings on lines changed since the merge base of REF and HEAD, or whose data
+    /// flow or related location passes through such a line; uncommitted and untracked files count.
+    /// The whole project is still scanned.
+    #[arg(long, value_name = "REF", value_parser = parse_ref, conflicts_with = "write_baseline")]
+    since: Option<String>,
     /// Print the rewrites of --fix as a unified diff instead of the findings, and write nothing.
     #[arg(long, conflicts_with_all = ["format", "statistics", "write_baseline"])]
     diff: bool,
+}
+
+impl CheckArgs {
+    fn wanted(&self) -> Wanted {
+        if self.no_baseline {
+            Wanted::Ignored
+        } else if self.write_baseline {
+            Wanted::OrDefault
+        } else {
+            Wanted::Given
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -243,6 +262,17 @@ fn parse_series(s: &str) -> Result<Series, String> {
     })
 }
 
+/// A ref led by `-` would reach git as an option.
+fn parse_ref(s: &str) -> Result<String, String> {
+    if s.is_empty() {
+        Err("the ref is empty".to_owned())
+    } else if s.starts_with('-') {
+        Err(format!("'{s}' is not a git ref, as it starts with '-'"))
+    } else {
+        Ok(s.to_owned())
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Rules { odoo_version } => rules(odoo_version),
@@ -293,18 +323,14 @@ fn rules(odoo_version: Option<Series>) -> ExitCode {
 fn check(args: &CheckArgs) -> ExitCode {
     let started = Instant::now();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let wanted = if args.no_baseline {
-        Wanted::Ignored
-    } else if args.write_baseline {
-        Wanted::OrDefault
-    } else {
-        Wanted::Given
-    };
-    let settings = match Settings::resolve(&args.scan, wanted, &cwd).and_then(|mut s| {
+    // The base is found before a core fetch, so that a bad ref fails at once.
+    let resolved = Settings::resolve(&args.scan, args.wanted(), &cwd).and_then(|mut s| {
+        let base = args.since.as_deref().map(|r| Base::find(r, &cwd)).transpose()?;
         target_core(&mut s.scan)?;
-        Ok(s)
-    }) {
-        Ok(s) => s,
+        Ok((s, base))
+    });
+    let (settings, base) = match resolved {
+        Ok(resolved) => resolved,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::from(2);
@@ -318,7 +344,7 @@ fn check(args: &CheckArgs) -> ExitCode {
         let diags: Vec<&Diagnostic> = report.diagnostics.iter().filter(|d| settings.reports(d)).collect();
         return write_baseline(path, &diags);
     }
-    let diags = match reported(&settings, &report, true) {
+    let diags = match reported(&settings, &report, base.as_ref(), true) {
         Ok(diags) => diags,
         Err(exit) => return exit,
     };
@@ -326,7 +352,7 @@ fn check(args: &CheckArgs) -> ExitCode {
         return fixes::diff(&diags, &|p| relative(&cwd, p));
     }
     if args.fix {
-        return fix(args, &settings, &report, &diags, &cwd, started);
+        return fix(args, &settings, base.as_ref(), &report, &diags, &cwd, started);
     }
     finish(args, &report, &diags, &cwd, started)
 }
@@ -350,15 +376,41 @@ fn finish(args: &CheckArgs, report: &Report, diags: &[&Diagnostic], cwd: &Path, 
     }
 }
 
-/// The findings of `report` that the settings select and the baseline does not hold. `notify`
-/// prints what the baseline hid, which a scan after `--fix` would repeat.
-fn reported<'r>(settings: &Settings, report: &'r Report, notify: bool) -> Result<Vec<&'r Diagnostic>, ExitCode> {
-    let mut diags: Vec<&Diagnostic> = report.diagnostics.iter().filter(|d| settings.reports(d)).collect();
-    if let Some(path) = &settings.baseline
-        && let Err(e) = apply_baseline(path, &mut diags, notify)
-    {
+/// The findings of `report` that the settings select, the baseline does not hold and, given a
+/// base, that touch a line changed since it. `notify` prints what the baseline and the base left
+/// out, which a scan after `--fix` would repeat.
+fn reported<'r>(
+    settings: &Settings,
+    report: &'r Report,
+    base: Option<&Base>,
+    notify: bool,
+) -> Result<Vec<&'r Diagnostic>, ExitCode> {
+    let fail = |e: String| {
         eprintln!("error: {e}");
-        return Err(ExitCode::from(2));
+        ExitCode::from(2)
+    };
+    let mut diags: Vec<&Diagnostic> = report.diagnostics.iter().filter(|d| settings.reports(d)).collect();
+    let mut changed = base.map(Base::changed).transpose().map_err(fail)?;
+    if let Some(changed) = &mut changed {
+        // The baseline spends its counts in order: on the unchanged findings first, so that a
+        // third copy of a finding recorded twice is reported when it is the changed one.
+        let (on, off): (Vec<&Diagnostic>, Vec<&Diagnostic>) = diags.into_iter().partition(|d| changed.touches(d));
+        diags = off;
+        diags.extend(on);
+    }
+    if let Some(path) = &settings.baseline {
+        apply_baseline(path, &mut diags, notify).map_err(fail)?;
+    }
+    if let Some(mut changed) = changed {
+        let before = diags.len();
+        diags.retain(|d| changed.touches(d));
+        let left_out = before - diags.len();
+        if notify && left_out > 0 {
+            eprintln!(
+                "notice: --since left out {} on unchanged lines",
+                output::count(left_out, "finding")
+            );
+        }
     }
     Ok(diags)
 }
@@ -368,6 +420,7 @@ fn reported<'r>(settings: &Settings, report: &'r Report, notify: bool) -> Result
 fn fix(
     args: &CheckArgs,
     settings: &Settings,
+    base: Option<&Base>,
     report: &Report,
     diags: &[&Diagnostic],
     cwd: &Path,
@@ -378,7 +431,7 @@ fn fix(
         Ok(false) => finish(args, report, diags, cwd, started),
         Ok(true) => {
             let fresh = scan(&settings.scan);
-            match reported(settings, &fresh, false) {
+            match reported(settings, &fresh, base, false) {
                 Ok(left) => finish(args, &fresh, &left, cwd, started),
                 Err(exit) => exit,
             }

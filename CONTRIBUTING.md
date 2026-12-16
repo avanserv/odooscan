@@ -29,7 +29,8 @@ zizmor, schema and timeout checks).
   anything but the paths it is given.
 - `odooscan` is the CLI, built as the `oscn` executable: flags, output formats, the exit status,
   fetching the core of `--target-series` with git into the user cache, and rewriting files with the
-  fixes of `--fix` (`fixes.rs`). It holds no rule logic.
+  fixes of `--fix` (`fixes.rs`), and reading the lines `--since` changed from git (`since.rs`). It
+  holds no rule logic.
 
 A dependency is declared in the same change as the code that uses it, never ahead of it:
 cargo-machete fails otherwise.

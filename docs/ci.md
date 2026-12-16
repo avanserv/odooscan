@@ -44,4 +44,40 @@ odooscan:
       codequality: gl-code-quality-report.json
 ```
 
+To report only what a pull request changes, as [Checking what a branch
+changes](baseline.md#checking-what-a-branch-changes) describes, check out the full history so that
+git finds the merge base, and pass the target branch to `--since`:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+    persist-credentials: false
+# The Odoo checkout as above.
+- uses: astral-sh/setup-uv@v10
+- if: github.event_name == 'pull_request'
+  env:
+    BASE_REF: ${{ github.base_ref }}
+  run: uvx --from odooscan oscn check --addons-path .odoo --format github --since "origin/$BASE_REF"
+```
+
+On GitLab, in a merge request pipeline, fetch the target branch first:
+
+```yaml
+odooscan:
+  image: python:3.13
+  variables:
+    GIT_DEPTH: 0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # The Odoo checkout and install as above.
+    - oscn check --addons-path .odoo --format gitlab --since "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" > gl-code-quality-report.json
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
 Pin `odooscan` to a version, and the actions to commit SHAs, in a real pipeline.

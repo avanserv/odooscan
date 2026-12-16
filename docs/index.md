@@ -39,10 +39,12 @@ Other options:
   upgrade, as [Series](series.md) describes. Unless an addons path entry is an Odoo checkout or a
   `base` module is on the addons path or among the checked paths, it fetches the series' core from
   odoo/odoo with git.
+- `--since main` reports only the findings on lines changed since the branch left `main`, as
+  [Checking what a branch changes](baseline.md#checking-what-a-branch-changes) describes.
 
 The exit status is 1 when anything is reported or, with `--fix`, when anything is left, and 2
-when the settings are invalid, writing a file `--fix` rewrites fails, or the core of
-`--target-series` can be neither fetched nor found in the cache.
+when the settings are invalid, writing a file `--fix` rewrites fails, the core of
+`--target-series` can be neither fetched nor found in the cache, or git fails under `--since`.
 
 `oscn explain OD203`, or `oscn explain unresolved-field-path`, prints a rule's page: what it
 reports, why Odoo fails on it, and an example of the fix, its links pointing to the site.
