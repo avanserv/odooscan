@@ -1110,6 +1110,68 @@ fn a_fix_keeps_the_bom_and_the_crlf_line_ends() {
     );
 }
 
+/// `bytes` with each `(offset, length, text)` written over, last first, as every edit is an offset
+/// into the original.
+fn replace_all(bytes: &[u8], mut edits: Vec<(u64, u64, String)>) -> Vec<u8> {
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut out = bytes.to_vec();
+    for (at, len, text) in edits {
+        let at = usize::try_from(at).unwrap();
+        let end = at + usize::try_from(len).unwrap();
+        out.splice(at..end, text.into_bytes());
+    }
+    out
+}
+
+#[test]
+fn sarif_and_json_fixes_write_what_fix_writes() {
+    let dir = scratch("fix_in_output");
+    let src = format!("{AVERAGED}\n    def f(self):\n        return self._cr\n");
+    let models = module(&dir, "reported", "19.0", &[("x.py", src.as_bytes())]);
+    let report = |format: &str| -> serde_json::Value {
+        let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--format", format]));
+        assert_eq!(code, Some(1), "{stderr}");
+        serde_json::from_str(&stdout).unwrap()
+    };
+    let number = |v: &serde_json::Value| v.as_u64().unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+    let sarif = report("sarif");
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{sarif}");
+    let mut replacements = vec![];
+    for change in results
+        .iter()
+        .flat_map(|r| r["fixes"][0]["artifactChanges"].as_array().unwrap())
+    {
+        assert_eq!(change["artifactLocation"]["uri"], "mods/reported/models/x.py");
+        for r in change["replacements"].as_array().unwrap() {
+            let region = &r["deletedRegion"];
+            let (at, len) = (number(&region["byteOffset"]), number(&region["byteLength"]));
+            let span = usize::try_from(at).unwrap()..usize::try_from(at + len).unwrap();
+            assert_eq!(text(&region["snippet"]["text"]).as_bytes(), &src.as_bytes()[span]);
+            replacements.push((at, len, text(&r["insertedContent"]["text"])));
+        }
+    }
+    let json = report("json");
+    let edits: Vec<_> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["fix"]["edits"].as_array().unwrap())
+        .map(|e| {
+            let (start, end) = (number(&e["start"]), number(&e["end"]));
+            (start, end - start, text(&e["replacement"]))
+        })
+        .collect();
+    assert_eq!(edits.len(), 2, "{json}");
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let written = fs::read(models.join("x.py")).unwrap();
+    assert!(String::from_utf8_lossy(&written).contains("return self.env.cr\n"));
+    assert_eq!(replace_all(src.as_bytes(), replacements), written);
+    assert_eq!(replace_all(src.as_bytes(), edits), written);
+}
+
 /// A list view of `id` in an `<odoo>` document, its lines ended by `eol`.
 fn tree_view(id: &str, eol: &str) -> String {
     [

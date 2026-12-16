@@ -97,6 +97,25 @@ lets others write but not the user running it, and under root it leaves out a re
 `--fix` writes. On Windows, `--diff` leaves a file out when its read-only attribute is set or it
 has other hard links, and shows one that only an ACL keeps from the user.
 
+## Fixes in reports
+
+`--format json` and `--format sarif` carry the fix of each reported finding that has one, as
+[What has a fix](#what-has-a-fix) lists, so that another tool can show or apply it. A JSON finding
+gains a `fix` whose `edits` each hold a `start`, an `end`, the `expected` text and its
+`replacement`. A SARIF result gains a `fixes` entry with one replacement per edit: its
+`deletedRegion` holds a `byteOffset`, a `byteLength` and the expected text as its `snippet`, and
+its `insertedContent` holds the replacement. A finding without a fix has neither, and the text,
+`github` and `gitlab` formats carry no fix.
+
+The offsets count bytes into the file as read, a byte order mark included. The column of a finding
+counts characters in Python and bytes in XML, so only a byte region is exact for both. The SARIF
+replacements of a fix come last first, so applying them one after the other or each against the
+original gives the same text. `--fix` writes an edit only while the file still holds the expected
+text there, and a tool applying a report should check the same. A fix that overlaps another stays
+in both findings, though `--fix` applies only the first, as [What is fixed](#what-is-fixed) says.
+A report also carries the fix of a finding in a file that `--fix` leaves alone, such as a read-only
+or hard-linked one.
+
 ## Exit status and flags
 
 With `--fix`, the exit status is 1 when findings are left, those of a file left alone included, 0
