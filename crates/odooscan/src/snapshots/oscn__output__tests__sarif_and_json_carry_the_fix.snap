@@ -1,0 +1,71 @@
+---
+source: crates/odooscan/src/output.rs
+expression: "serde_json::to_string_pretty(results).unwrap()"
+---
+[
+  {
+    "fixes": [
+      {
+        "artifactChanges": [
+          {
+            "artifactLocation": {
+              "uri": "bad_sale/models/sale_order.py"
+            },
+            "replacements": [
+              {
+                "deletedRegion": {
+                  "byteLength": 3,
+                  "byteOffset": 34,
+                  "snippet": {
+                    "text": "_cr"
+                  }
+                },
+                "insertedContent": {
+                  "text": "env.cr"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "level": "warning",
+    "locations": [
+      {
+        "physicalLocation": {
+          "artifactLocation": {
+            "uri": "bad_sale/models/sale_order.py"
+          },
+          "region": {
+            "startColumn": 21,
+            "startLine": 3
+          }
+        }
+      }
+    ],
+    "message": {
+      "text": "self._cr is deprecated; use self.env.cr"
+    },
+    "ruleId": "OD109"
+  },
+  {
+    "level": "error",
+    "locations": [
+      {
+        "physicalLocation": {
+          "artifactLocation": {
+            "uri": "bad_sale/models/sale_order.py"
+          },
+          "region": {
+            "startColumn": 5,
+            "startLine": 7
+          }
+        }
+      }
+    ],
+    "message": {
+      "text": "'partner_id.cde': res.partner has no field 'cde'"
+    },
+    "ruleId": "OD203"
+  }
+]

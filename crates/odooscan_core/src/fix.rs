@@ -1,8 +1,10 @@
 //! The rewrites a finding carries, as byte edits of the file it was found in. Offsets are the
 //! parser's, into the file's bytes as read, so a BOM and CRLF line ends stay where they are.
 
+use serde::Serialize;
+
 /// Replaces `start..end` with `replacement`, once those bytes still read `expected`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Edit {
     pub start: usize,
     pub end: usize,
@@ -11,7 +13,7 @@ pub struct Edit {
 }
 
 /// The edits that fix one finding, applied all or none.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Fix {
     pub edits: Vec<Edit>,
 }

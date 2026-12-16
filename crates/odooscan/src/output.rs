@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 use odooscan_core::Diagnostic;
+use odooscan_core::fix::Fix;
 use odooscan_core::rules::{Kind, RULES, Severity, rule};
 use odooscan_core::series::Series;
 use serde::Serialize;
@@ -219,6 +220,12 @@ pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String, with_kind: bo
                     .collect();
                 result["codeFlows"] = json!([{"threadFlows": [{"locations": steps}]}]);
             }
+            if let Some(fix) = &d.fix {
+                result["fixes"] = json!([{"artifactChanges": [{
+                    "artifactLocation": {"uri": rel(&d.path)},
+                    "replacements": replacements(fix),
+                }]}]);
+            }
             if !properties.is_empty() {
                 result["properties"] = serde_json::Value::Object(properties);
             }
@@ -230,6 +237,27 @@ pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String, with_kind: bo
         "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": "odooscan", "version": env!("CARGO_PKG_VERSION"), "rules": rules}}, "results": results}],
     })
+}
+
+/// The edits of `fix` as SARIF replacements, in bytes since columns are characters in Python and
+/// bytes in XML. Last edit first, so that each offset holds whether a reader applies them one by
+/// one or all against the original.
+fn replacements(fix: &Fix) -> Vec<serde_json::Value> {
+    let mut edits: Vec<_> = fix.edits.iter().collect();
+    edits.sort_by_key(|e| std::cmp::Reverse(e.start));
+    edits
+        .iter()
+        .map(|e| {
+            json!({
+                "deletedRegion": {
+                    "byteOffset": e.start,
+                    "byteLength": e.end.saturating_sub(e.start),
+                    "snippet": {"text": e.expected},
+                },
+                "insertedContent": {"text": e.replacement},
+            })
+        })
+        .collect()
 }
 
 fn physical(uri: String, line: u32, column: u32) -> serde_json::Value {
@@ -342,6 +370,7 @@ mod tests {
     use std::path::PathBuf;
 
     use odooscan_core::FlowStep;
+    use odooscan_core::fix::Edit;
 
     use super::*;
 
@@ -565,6 +594,90 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
                 .unwrap()
                 .ends_with("and 2 more, which --format json lists")
         );
+    }
+
+    /// An OD109 finding on `self._cr`, with the fix `--fix` writes.
+    fn deprecated_cr() -> Diagnostic {
+        Diagnostic {
+            code: "OD109",
+            severity: rule("OD109").severity,
+            path: PathBuf::from("bad_sale/models/sale_order.py"),
+            line: 3,
+            column: 21,
+            message: "self._cr is deprecated; use self.env.cr".to_owned(),
+            flow: vec![],
+            related: vec![],
+            fix: Some(Fix::single(Edit {
+                start: 34,
+                end: 37,
+                expected: "_cr".to_owned(),
+                replacement: "env.cr".to_owned(),
+            })),
+        }
+    }
+
+    #[test]
+    fn sarif_and_json_carry_the_fix() {
+        let mut diags = diags();
+        diags.truncate(1);
+        diags.insert(0, deprecated_cr());
+        let refs: Vec<_> = diags.iter().collect();
+        let report = sarif(&refs, &rel, false);
+        let results = &report["runs"][0]["results"];
+        insta::assert_snapshot!(serde_json::to_string_pretty(results).unwrap());
+        assert!(results[1].get("fixes").is_none());
+        let json = serde_json::to_value(json(&refs, false)).unwrap();
+        assert_eq!(
+            json[0]["fix"],
+            json!({"edits": [{"start": 34, "end": 37, "expected": "_cr", "replacement": "env.cr"}]})
+        );
+        assert!(json[1].get("fix").is_none());
+    }
+
+    /// Applies the replacements of a SARIF result one after the other, each to the text the one
+    /// before it left.
+    fn replaced(text: &str, result: &serde_json::Value) -> String {
+        let mut text = text.to_owned();
+        for r in result["fixes"][0]["artifactChanges"][0]["replacements"]
+            .as_array()
+            .unwrap()
+        {
+            let at = usize::try_from(r["deletedRegion"]["byteOffset"].as_u64().unwrap()).unwrap();
+            let len = usize::try_from(r["deletedRegion"]["byteLength"].as_u64().unwrap()).unwrap();
+            assert_eq!(&text[at..at + len], r["deletedRegion"]["snippet"]["text"]);
+            text.replace_range(at..at + len, r["insertedContent"]["text"].as_str().unwrap());
+        }
+        text
+    }
+
+    #[test]
+    fn sarif_lists_the_replacements_of_a_fix_last_first() {
+        let arch = "<tree string=\"Orders\"><field name=\"name\"/></tree>";
+        let tag = |from: usize| Edit {
+            start: from,
+            end: from + 4,
+            expected: "tree".to_owned(),
+            replacement: "list".to_owned(),
+        };
+        let fix = Fix {
+            edits: vec![tag(1), tag(arch.rfind("tree").unwrap())],
+        };
+        let mut renamed = deprecated_cr();
+        renamed.code = "OD306";
+        renamed.path = PathBuf::from("bad_sale/views/views.xml");
+        renamed.message = "the <tree> view is renamed <list>".to_owned();
+        renamed.fix = Some(fix.clone());
+        let report = sarif(&[&renamed], &rel, false);
+        let result = &report["runs"][0]["results"][0];
+        let offsets: Vec<_> = result["fixes"][0]["artifactChanges"][0]["replacements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["deletedRegion"]["byteOffset"].as_u64().unwrap())
+            .collect();
+        assert_eq!(offsets, [44, 1]);
+        let (written, _) = odooscan_core::fix::apply(arch.as_bytes(), &[&fix]);
+        assert_eq!(replaced(arch, result).into_bytes(), written);
     }
 
     #[test]

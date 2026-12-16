@@ -79,8 +79,8 @@ pub struct Diagnostic {
     /// Further places the finding stands for, such as each untranslated entry of an OD803 count.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<FlowStep>,
-    /// The rewrite `oscn check --fix` applies, which no report format carries.
-    #[serde(skip)]
+    /// The rewrite `oscn check --fix` applies, which the JSON and SARIF reports carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<Fix>,
 }
 
