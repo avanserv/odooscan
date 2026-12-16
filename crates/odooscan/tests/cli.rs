@@ -731,15 +731,10 @@ fn a_credential_helper_still_answers_a_remote_that_asks() {
     assert!(seen.iter().any(|a| a == "Basic dTpw"), "{seen:?}\n{stderr}");
 }
 
-/// The arguments the `ssh` first on `PATH` and the configured ssh command get for an ssh remote,
-/// both fakes that record them and fail, so that nothing leaves the machine.
+/// `oscn check` fetching from an ssh remote, with `dir/bin` first on `PATH` for its `ssh`, and
+/// `dir/record-ssh` as the configured ssh command when `configured`.
 #[cfg(unix)]
-fn ssh_arguments(name: &str, configured: bool) -> (Option<String>, Option<String>) {
-    let dir = scratch(name);
-    let (fake, chosen) = (dir.join("fake"), dir.join("chosen"));
-    let record = |to: &Path| format!("printf '%s\\n' \"$*\" >> '{}'\nexit 255", to.display());
-    script(&dir.join("bin/ssh"), &record(&fake));
-    script(&dir.join("record-ssh"), &record(&chosen));
+fn ssh_fetch(dir: &Path, configured: bool) -> Command {
     let config = dir.join("gitconfig");
     let text = format!("[core]\n\tsshCommand = {}\n", dir.join("record-ssh").display());
     fs::write(&config, if configured { text } else { String::new() }).unwrap();
@@ -754,7 +749,19 @@ fn ssh_arguments(name: &str, configured: bool) -> (Option<String>, Option<String
     for var in ["GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT"] {
         command.env_remove(var);
     }
-    let (code, _, stderr) = run(command);
+    command
+}
+
+/// The arguments the `ssh` first on `PATH` and the configured ssh command get for an ssh remote,
+/// both fakes that record them and fail, so that nothing leaves the machine.
+#[cfg(unix)]
+fn ssh_arguments(name: &str, configured: bool) -> (Option<String>, Option<String>) {
+    let dir = scratch(name);
+    let (fake, chosen) = (dir.join("fake"), dir.join("chosen"));
+    let record = |to: &Path| format!("printf '%s\\n' \"$*\" >> '{}'\nexit 255", to.display());
+    script(&dir.join("bin/ssh"), &record(&fake));
+    script(&dir.join("record-ssh"), &record(&chosen));
+    let (code, _, stderr) = run(ssh_fetch(&dir, configured));
     assert_eq!(code, Some(2), "{stderr}");
     (fs::read_to_string(fake).ok(), fs::read_to_string(chosen).ok())
 }
@@ -771,6 +778,131 @@ fn an_ssh_command_the_user_configured_runs_as_given() {
     assert_eq!(chosen, None);
     let fake = fake.expect("the ssh on PATH runs");
     assert!(fake.contains("BatchMode=yes"), "{fake}");
+}
+
+/// Whether `pid` runs: `ps` prints nothing for a process gone and `Z` for one not yet reaped.
+#[cfg(unix)]
+fn running(pid: &str) -> bool {
+    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+#[cfg(unix)]
+fn send(signal: &str, pid: &str) {
+    let kill = format!("kill -s {signal} \"$1\"");
+    let _ = Command::new("sh").args(["-c", &kill, "sh", pid]).status();
+}
+
+#[cfg(unix)]
+fn within(secs: u64, mut done: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while !done() {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
+/// The fake ssh outlasts the 60 s deadline of `ls-remote`, so only the guard ends it within the
+/// test.
+#[cfg(unix)]
+#[test]
+fn a_terminated_fetch_leaves_no_git_process_behind() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    let dir = scratch("target_fetch_terminated");
+    let ids = dir.join("ids");
+    let body = format!(
+        "echo \"$$ $PPID\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 120",
+        ids.display()
+    );
+    script(&dir.join("bin/ssh"), &body);
+    let mut oscn = ssh_fetch(&dir, false)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = within(30, || ids.is_file());
+    send("TERM", &oscn.id().to_string());
+    let status = oscn.wait().unwrap();
+    let ids = fs::read_to_string(&ids).unwrap_or_default();
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    let gone = within(10, || !ids.iter().any(|id| running(id)));
+    for id in ids.iter().filter(|id| running(id)) {
+        send("KILL", id);
+    }
+    assert!(started && ids.len() == 2, "{ids:?}");
+    assert_eq!(status.signal(), Some(15));
+    assert!(gone, "{ids:?} still run");
+}
+
+/// A child killed and reaped when dropped, after the process `under` it, so that a failed assertion
+/// leaves neither running. std does not signal a child it has already reaped.
+#[cfg(unix)]
+struct Reaped {
+    child: std::process::Child,
+    under: Option<String>,
+}
+
+#[cfg(unix)]
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        if let Some(pid) = &self.under {
+            send("KILL", pid);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The second sleep is a child of `sh`, not of the test that runs the guard, so it is no sibling.
+#[cfg(unix)]
+#[test]
+fn a_fetch_guard_kills_only_a_process_of_its_own_parent() {
+    use std::io::BufRead;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    let guard = |pid: &str| {
+        Command::new(env!("CARGO_BIN_EXE_oscn"))
+            .args(["fetch-guard", pid])
+            .stdin(Stdio::null())
+            .status()
+            .unwrap()
+    };
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut sibling = Reaped { child, under: None };
+    assert!(guard(&sibling.child.id().to_string()).success());
+    let mut ended = None;
+    within(5, || {
+        ended = sibling.child.try_wait().unwrap();
+        ended.is_some()
+    });
+    assert_eq!(ended.and_then(|s| s.signal()), Some(9));
+    let mut child = Command::new("sh")
+        .args(["-c", "sleep 30 & echo $!; wait"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut sh = Reaped { child, under: None };
+    let mut line = String::new();
+    std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+    let nephew = line.trim();
+    sh.under = Some(nephew.to_owned());
+    assert!(guard(nephew).success());
+    assert!(running(nephew), "the guard killed {nephew}");
+}
+
+#[test]
+fn the_help_lists_no_fetch_guard() {
+    let out = oscn(&["--help"]);
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && help.contains("check"), "{help}");
+    assert!(!help.contains("fetch-guard"), "{help}");
 }
 
 /// The findings `--fix` rewrites in the fixture, by message, but those of `GUARDED`.
