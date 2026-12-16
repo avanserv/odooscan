@@ -16,14 +16,13 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `oscn check` in `dir`, with that directory as the home directory. A core it would fetch comes
-/// from a remote that does not exist, so no test reaches the network, and the cache it would fill
-/// gets no more than an empty `core/`.
-fn check_in(dir: &Path, args: &[&str]) -> Command {
+/// `oscn` in `dir`, with that directory as the home directory. A core it would fetch comes from a
+/// remote that does not exist, so no test reaches the network, and the cache it would fill gets no
+/// more than an empty `core/`.
+fn oscn_in(dir: &Path, args: &[&str]) -> Command {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_oscn"));
     command
-        .arg("check")
         .args(args)
         .current_dir(dir)
         .env("HOME", dir)
@@ -33,6 +32,11 @@ fn check_in(dir: &Path, args: &[&str]) -> Command {
         .env_remove("XDG_CACHE_HOME")
         .env_remove("ODOOSCAN_ADDONS_PATH");
     command
+}
+
+/// `oscn check` in `dir`, as `oscn_in` runs it.
+fn check_in(dir: &Path, args: &[&str]) -> Command {
+    oscn_in(dir, &[&["check"][..], args].concat())
 }
 
 fn file_url(path: &Path) -> String {
@@ -1189,6 +1193,226 @@ fn no_baseline_refuses_the_flags_that_name_a_baseline() {
         assert!(stderr.contains("cannot be used with"), "{flags:?}: {stderr}");
     }
     assert!(!dir.join("odooscan-baseline.json").exists());
+}
+
+fn prune_in(dir: &Path, args: &[&str]) -> Command {
+    oscn_in(dir, &[&["baseline", "prune"][..], args].concat())
+}
+
+#[test]
+fn baseline_prune_drops_the_fixed_entry_and_adds_no_new_finding() {
+    let dir = scratch("baseline_prune");
+    let models = module(&dir, "pruned", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    fs::write(models.join("x.py"), AVERAGED.replace("group_operator", "aggregator")).unwrap();
+    fs::write(models.join("y.py"), AVERAGED).unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    let recorded = fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(!recorded.contains("x.py") && !recorded.contains("y.py"), "{recorded}");
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--baseline=odooscan-baseline.json"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.contains("y.py") && !stdout.contains("x.py"), "{stdout}");
+    assert!(!stderr.contains("are fixed"), "{stderr}");
+}
+
+#[test]
+fn baseline_prune_keeps_the_entries_outside_the_run() {
+    let dir = scratch("baseline_prune_scope");
+    let a = module(&dir, "a", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let b = module(&dir, "b", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    for models in [&a, &b] {
+        fs::write(models.join("x.py"), AVERAGED.replace("group_operator", "aggregator")).unwrap();
+    }
+    let recorded = || fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods/a"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    assert!(
+        !recorded().contains("mods/a/") && recorded().contains("mods/b/"),
+        "{}",
+        recorded()
+    );
+    let (code, _, stderr) = run(prune_in(&dir, &["mods/b", "--select", "OD5"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("nothing to prune in "), "{stderr}");
+    assert!(recorded().contains("mods/b/"), "{}", recorded());
+    let (code, _, stderr) = run(prune_in(&dir, &["mods/b"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    assert!(!recorded().contains("mods/b/"), "{}", recorded());
+}
+
+/// Records the finding of `x.py` in module `name` under `dir`, then fixes it. Returns `models/`.
+fn baselined_then_fixed(dir: &Path, name: &str) -> PathBuf {
+    let models = module(dir, name, "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let (code, _, stderr) = run(check_in(dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    fs::write(models.join("x.py"), AVERAGED.replace("group_operator", "aggregator")).unwrap();
+    models
+}
+
+#[test]
+fn baseline_prune_keeps_the_entries_of_a_path_holding_no_module() {
+    let dir = scratch("baseline_prune_no_module");
+    baselined_then_fixed(&dir, "a");
+    for path in ["mods/a/models", "mods/a/models/x.py"] {
+        let (code, _, stderr) = run(prune_in(&dir, &[path]));
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stderr.contains("nothing to prune in "), "{path}: {stderr}");
+    }
+    let recorded = fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(recorded.contains("mods/a/models/x.py"), "{recorded}");
+}
+
+const DEFINES_THING: &str = "from odoo import fields, models\n\n\nclass T(models.Model):\n    _name = 't.thing'\n    _description = 'T'\n\n    a = fields.Char()\n";
+
+const EXTENDS_THING: &str =
+    "from odoo import fields, models\n\n\nclass U(models.Model):\n    _inherit = 't.thing'\n\n    b = fields.Char()\n";
+
+const VIEWS_THING: &str = "<odoo>\n    <record id=\"v\" model=\"ir.ui.view\">\n        <field name=\"model\">t.thing</field>\n        <field name=\"arch\" type=\"xml\">\n            <form><field name=\"a\"/><field name=\"nope\"/></form>\n        </field>\n    </record>\n</odoo>\n";
+
+/// A file that does not parse makes the classes of its models unread, which silences the findings
+/// on their fields in every other file, so pruning would drop them.
+#[test]
+fn baseline_prune_writes_nothing_while_a_file_does_not_parse() {
+    let dir = scratch("baseline_prune_syntax");
+    let core = fixtures().join("core");
+    let core = core.to_str().unwrap();
+    let models = module(
+        &dir,
+        "a",
+        "18.0",
+        &[
+            ("t.py", DEFINES_THING.as_bytes()),
+            ("u.py", EXTENDS_THING.as_bytes()),
+            ("v.xml", VIEWS_THING.as_bytes()),
+        ],
+    );
+    load(&models, &["v.xml"]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--addons-path", core, "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let recorded = fs::read(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(String::from_utf8_lossy(&recorded).contains("t.thing has no field 'nope'"));
+    fs::write(
+        models.join("u.py"),
+        EXTENDS_THING.replace("b = fields.Char()", "def (:"),
+    )
+    .unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods", "--addons-path", core]));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("error: the scan cannot read all of mods/a/models/u.py") && stderr.contains("is left as it is"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(dir.join("odooscan-baseline.json")).unwrap(), recorded);
+}
+
+/// Under `--target-series 18.0` a 17.0 module gets the 18.0 rules, which a plain run does not.
+#[test]
+fn baseline_prune_keeps_the_entries_of_a_rule_the_series_leaves_out() {
+    let dir = scratch("baseline_prune_series");
+    let core = fixtures().join("core");
+    let core = core.to_str().unwrap();
+    let models = module(&dir, "a", "17.0", &[("x.py", AVERAGED.as_bytes())]);
+    let targeted = ["mods", "--addons-path", core, "--target-series", "18.0"];
+    let written = [&targeted[..], &["--select", "OD108", "--write-baseline"]].concat();
+    let (code, _, stderr) = run(check_in(&dir, &written));
+    assert_eq!(code, Some(0), "{stderr}");
+    let recorded = || fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(recorded().contains("OD108"), "{}", recorded());
+    fs::write(models.join("x.py"), AVERAGED.replace("group_operator", "aggregator")).unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods", "--addons-path", core]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("nothing to prune in "), "{stderr}");
+    assert!(recorded().contains("OD108"), "{}", recorded());
+    let (code, _, stderr) = run(prune_in(&dir, &targeted));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    assert!(!recorded().contains("OD108"), "{}", recorded());
+}
+
+const NAMES_NO_MODEL: &str = "from odoo import models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    def f(self):\n        return self.env['no.such.model']\n";
+
+/// Without `base` the cross-module rules are off, so a run without the core sees none of theirs.
+#[test]
+fn baseline_prune_keeps_the_entries_of_a_cross_module_rule_without_base() {
+    let dir = scratch("baseline_prune_base");
+    let core = fixtures().join("core");
+    let core = core.to_str().unwrap();
+    let models = module(&dir, "a", "18.0", &[("x.py", NAMES_NO_MODEL.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--addons-path", core, "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let recorded = || fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(recorded().contains("OD206"), "{}", recorded());
+    fs::write(
+        models.join("x.py"),
+        NAMES_NO_MODEL.replace("no.such.model", "res.partner"),
+    )
+    .unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains("module base is not indexed") && stderr.contains("nothing to prune in "),
+        "{stderr}"
+    );
+    assert!(recorded().contains("OD206"), "{}", recorded());
+    let (code, _, stderr) = run(prune_in(&dir, &["mods", "--addons-path", core]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    assert!(!recorded().contains("OD206"), "{}", recorded());
+}
+
+#[test]
+fn baseline_prune_keeps_the_entries_of_an_excluded_file() {
+    let dir = scratch("baseline_prune_excluded");
+    baselined_then_fixed(&dir, "a");
+    let (code, _, stderr) = run(prune_in(&dir, &["mods", "--exclude", "x.py"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("nothing to prune in "), "{stderr}");
+    let recorded = fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(recorded.contains("mods/a/models/x.py"), "{recorded}");
+}
+
+/// The findings of a deleted file are gone, while a deleted module is one the run cannot see.
+#[test]
+fn baseline_prune_drops_a_deleted_file_and_keeps_a_deleted_module() {
+    let dir = scratch("baseline_prune_deleted");
+    let a = module(&dir, "a", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    module(&dir, "b", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    fs::remove_file(a.join("x.py")).unwrap();
+    fs::remove_dir_all(dir.join("mods/b")).unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    let recorded = fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(
+        !recorded.contains("mods/a/") && recorded.contains("mods/b/"),
+        "{recorded}"
+    );
+}
+
+/// The baseline is read before the scan and before the core a target series fetches.
+#[test]
+fn baseline_prune_without_a_readable_baseline_file_fails() {
+    let dir = scratch("baseline_prune_missing");
+    module(&dir, "missing", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    let (code, _, stderr) = run(prune_in(&dir, &["mods"]));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("odooscan-baseline.json"), "{stderr}");
+    fs::write(dir.join("odooscan-baseline.json"), "{").unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods", "--target-series", "18.0"]));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("odooscan-baseline.json") && !stderr.contains("could not reach"),
+        "{stderr}"
+    );
 }
 
 /// Dropping `@api.multi` moves the lines below it, and `with_user` the columns after it.

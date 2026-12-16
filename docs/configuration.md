@@ -1,9 +1,9 @@
 # Configuration
 
-`oscn check` reads the nearest `odooscan.toml`, or `pyproject.toml` with a `[tool.odooscan]`
-table, in the current directory or above it; `--config` names one instead. Its keys but the
-[`taint` table](#taint-table) are the `check` flags, and a flag or `ODOOSCAN_ADDONS_PATH` replaces
-the key of the same name.
+`oscn check` and `oscn baseline prune` read the nearest `odooscan.toml`, or `pyproject.toml` with
+a `[tool.odooscan]` table, in the current directory or above it; `--config` names one instead. Its
+keys but the [`taint` table](#taint-table) are the `check` flags, and a flag or
+`ODOOSCAN_ADDONS_PATH` replaces the key of the same name.
 
 ```toml
 [tool.odooscan]

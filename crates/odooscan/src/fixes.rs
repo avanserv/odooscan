@@ -567,6 +567,7 @@ mod tests {
     use odooscan_core::rules::Severity;
 
     use super::*;
+    use crate::testing::scratch;
 
     fn found(path: &Path, start: usize, expected: &str) -> Diagnostic {
         Diagnostic {
@@ -585,14 +586,6 @@ mod tests {
                 replacement: "x".to_owned(),
             })),
         }
-    }
-
-    /// An empty directory of the test `name`, apart from other runs and the other tests.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("oscn-fixes-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     #[test]

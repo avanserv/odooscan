@@ -133,7 +133,12 @@ impl Exclude {
     }
 
     pub fn matches(&self, path: &Path) -> bool {
-        let (Some(matcher), Ok(path)) = (&self.0, path.canonicalize()) else {
+        self.0.is_some() && path.canonicalize().is_ok_and(|p| self.matches_canonical(&p))
+    }
+
+    /// As `matches`, for a path already canonical, which need not exist.
+    pub fn matches_canonical(&self, path: &Path) -> bool {
+        let Some(matcher) = &self.0 else {
             return false;
         };
         // The matcher takes a path relative to its root. One outside the root loses its absolute

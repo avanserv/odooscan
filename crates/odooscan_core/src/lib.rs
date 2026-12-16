@@ -45,6 +45,7 @@ use serde::Serialize;
 
 use crate::facts::{RawDiag, Step};
 use crate::fix::Fix;
+pub use crate::project::Analysed;
 use crate::rules::{SUPERSEDED, Severity, rule};
 use crate::series::Series;
 pub use crate::taint::TaintTable;
@@ -174,6 +175,7 @@ pub struct Report {
     pub modules_indexed: usize,
     pub files: usize,
     pub notices: Vec<String>,
+    pub analysed: Analysed,
 }
 
 /// Whether `opts` give an Odoo core for the cross-module rules to check against.
@@ -272,6 +274,7 @@ pub fn scan(opts: &ScanOptions) -> Report {
             .map(|m| m.python.len() + m.data.len() + m.js.len() + m.templates.len() + m.translations.len())
             .sum(),
         notices,
+        analysed: Analysed::of(&modules, default_series, index.has_base),
     }
 }
 
