@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ruff_text_size::TextSize;
 
-use crate::fix::Fix;
+use crate::fix::{Edit, Fix};
 use crate::manifest::AssetEntry;
 use crate::rules::Severity;
 
@@ -1009,6 +1009,9 @@ pub struct PyFacts {
     /// with something other than `self._table` whole in a model class, so it may create any view.
     pub creates_any_view: bool,
     pub diags: Vec<RawDiag>,
+    /// The edit the OD107 fixes of `diags` make to drop the `api` import, which `lib.rs` takes out
+    /// of them when another file may import `api` from this one.
+    pub api_import_removal: Option<Edit>,
     /// Where the file stops parsing as Python 3, in a module of a series on Python 2 where it parses
     /// once its Python 2 forms are read: such a file gets a notice instead of OD000.
     pub python2: Option<Pos>,

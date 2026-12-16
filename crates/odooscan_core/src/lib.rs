@@ -183,6 +183,18 @@ pub fn has_core(opts: &ScanOptions) -> bool {
     project::has_core(&opts.paths, &opts.addons_paths)
 }
 
+/// `d`, its fix short of `kept` when another file may still need what that edit removes.
+fn keeping<'d>(d: &'d RawDiag, kept: Option<&fix::Edit>) -> Cow<'d, RawDiag> {
+    match (kept, &d.fix) {
+        (Some(edit), Some(fix)) if fix.holds(edit) => {
+            let mut d = d.clone();
+            d.fix = Some(fix.without(edit));
+            Cow::Owned(d)
+        }
+        _ => Cow::Borrowed(d),
+    }
+}
+
 pub fn scan(opts: &ScanOptions) -> Report {
     let default_series = opts.target_series.or(opts.default_series);
     let discovery = project::load(
@@ -215,26 +227,28 @@ pub fn scan(opts: &ScanOptions) -> Report {
                 .python
                 .iter()
                 .flat_map(|f| {
+                    // A dependent addon with unread imports may import this file and take `api`.
+                    let taken = f.facts.api_import_removal.as_ref().filter(|_| {
+                        index.has_unread_dependent(mi) || index.imports.may_take(&module.name, &f.rel, "api")
+                    });
                     f.facts
                         .diags
                         .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, d))
+                        .map(move |d| (f.path.as_path(), &f.suppressions, keeping(d, taken)))
                 })
                 .chain(module.data.iter().flat_map(|f| {
                     f.facts
                         .diags
                         .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, d))
+                        .map(move |d| (f.path.as_path(), &f.suppressions, Cow::Borrowed(d)))
                 }))
                 .chain(module.translations.iter().flat_map(|f| {
                     f.facts
                         .diags
                         .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, d))
+                        .map(move |d| (f.path.as_path(), &f.suppressions, Cow::Borrowed(d)))
                 }))
-                .map(|(p, s, d): (&Path, _, &RawDiag)| {
-                    (p.to_path_buf(), s.allows(d.pos.line, d.code), Cow::Borrowed(d))
-                });
+                .map(|(p, s, d): (&Path, _, Cow<RawDiag>)| (p.to_path_buf(), s.allows(d.pos.line, d.code), d));
             let cross = checks::check_module(&index, mi, series).into_iter().map(|(p, d)| {
                 let allowed = module
                     .python

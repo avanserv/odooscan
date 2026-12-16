@@ -16,11 +16,44 @@ pub struct Edit {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Fix {
     pub edits: Vec<Edit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
+}
+
+/// Edits that several findings make right only together, such as the import that the last of them
+/// leaves unused: a finding a suppression or a baseline hides keeps its code, which needs them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Shared {
+    pub edits: Vec<Edit>,
+    /// How many fixes carry these edits, each of which must be applied before they are.
+    pub among: usize,
 }
 
 impl Fix {
+    pub fn new(edits: Vec<Edit>) -> Self {
+        Self { edits, shared: None }
+    }
+
     pub fn single(edit: Edit) -> Self {
-        Self { edits: vec![edit] }
+        Self::new(vec![edit])
+    }
+
+    /// Whether `edit` is one of the fix's own or shared edits.
+    pub fn holds(&self, edit: &Edit) -> bool {
+        self.edits.contains(edit) || self.shared.as_ref().is_some_and(|s| s.edits.contains(edit))
+    }
+
+    /// The fix short of `edit`, and of a share that it leaves empty.
+    pub fn without(&self, edit: &Edit) -> Self {
+        let edits = self.edits.iter().filter(|e| *e != edit).cloned().collect();
+        let shared = self.shared.as_ref().map(|s| Shared {
+            edits: s.edits.iter().filter(|e| *e != edit).cloned().collect(),
+            among: s.among,
+        });
+        Self {
+            edits,
+            shared: shared.filter(|s| !s.edits.is_empty()),
+        }
     }
 }
 
@@ -35,19 +68,32 @@ pub enum Outcome {
 }
 
 /// `bytes` with the fixes applied in their order, each dropped on a mismatch or an overlap with
-/// one accepted before it, and what became of each.
+/// one accepted before it, and what became of each. The edits a group of fixes shares follow once
+/// all of the group is applied, unless they mismatch or overlap; the outcomes leave them out.
 pub fn apply(bytes: &[u8], fixes: &[&Fix]) -> (Vec<u8>, Vec<Outcome>) {
     let mut accepted: Vec<&Edit> = vec![];
+    let mut groups: Vec<(&Shared, usize)> = vec![];
     let outcomes = fixes
         .iter()
         .map(|candidate| {
-            let outcome = judge(bytes, candidate, &accepted);
+            let outcome = judge(bytes, &candidate.edits, &accepted);
             if outcome == Outcome::Applied {
                 accepted.extend(&candidate.edits);
+                if let Some(shared) = &candidate.shared {
+                    match groups.iter_mut().find(|(s, _)| *s == shared) {
+                        Some((_, n)) => *n += 1,
+                        None => groups.push((shared, 1)),
+                    }
+                }
             }
             outcome
         })
         .collect();
+    for (shared, applied) in groups {
+        if applied >= shared.among && judge(bytes, &shared.edits, &accepted) == Outcome::Applied {
+            accepted.extend(&shared.edits);
+        }
+    }
     accepted.sort_by_key(|e| e.start);
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -60,9 +106,9 @@ pub fn apply(bytes: &[u8], fixes: &[&Fix]) -> (Vec<u8>, Vec<Outcome>) {
     (out, outcomes)
 }
 
-fn judge(bytes: &[u8], candidate: &Fix, accepted: &[&Edit]) -> Outcome {
+fn judge(bytes: &[u8], edits: &[Edit], accepted: &[&Edit]) -> Outcome {
     let matches = |e: &Edit| e.start <= e.end && bytes.get(e.start..e.end) == Some(e.expected.as_bytes());
-    if !candidate.edits.iter().all(matches) {
+    if !edits.iter().all(matches) {
         return Outcome::Mismatch;
     }
     let clashes = |e: &Edit, others: &[&Edit]| {
@@ -70,9 +116,8 @@ fn judge(bytes: &[u8], candidate: &Fix, accepted: &[&Edit]) -> Outcome {
             .iter()
             .any(|o| o.start == e.start || (e.start < o.end && o.start < e.end))
     };
-    let own: Vec<&Edit> = candidate.edits.iter().collect();
-    let crossed = candidate
-        .edits
+    let own: Vec<&Edit> = edits.iter().collect();
+    let crossed = edits
         .iter()
         .enumerate()
         .any(|(i, e)| clashes(e, accepted) || clashes(e, &own[..i]));
@@ -143,9 +188,7 @@ mod tests {
     #[test]
     fn a_fix_overlapping_an_accepted_one_is_dropped_whole() {
         let first = new_fix(0, 7, "foo bar", "x");
-        let second = Fix {
-            edits: vec![new_edit(8, 11, "baz", "y"), new_edit(4, 7, "bar", "z")],
-        };
+        let second = Fix::new(vec![new_edit(8, 11, "baz", "y"), new_edit(4, 7, "bar", "z")]);
         let (out, outcomes) = applied("foo bar baz", &[&first, &second]);
         assert_eq!(out, "x baz");
         assert_eq!(outcomes, [Outcome::Applied, Outcome::Overlap]);
@@ -190,6 +233,68 @@ mod tests {
         let start = src.find('b').unwrap();
         let (out, _) = applied(src, &[&new_fix(start, start + 1, "b", "c")]);
         assert_eq!(out, "\u{feff}a = 1\r\nc = 2\r\n");
+    }
+
+    /// Two fixes that rename `a` and `b`, sharing the edit that drops the import of `c`.
+    fn sharing(src: &str) -> (Fix, Fix) {
+        let at = |s: &str| src.find(s).unwrap();
+        let shared = Shared {
+            edits: vec![new_edit(at("c, "), at("c, ") + 3, "c, ", "")],
+            among: 2,
+        };
+        let member = |name: &str| Fix {
+            shared: Some(shared.clone()),
+            ..new_fix(at(name), at(name) + 2, name, "x")
+        };
+        (member("a1"), member("b1"))
+    }
+
+    #[test]
+    fn a_shared_edit_applies_once_all_its_fixes_do() {
+        let src = "import c, d\na1\nb1\n";
+        let (a, b) = sharing(src);
+        let (out, outcomes) = applied(src, &[&a, &b]);
+        assert_eq!(out, "import d\nx\nx\n");
+        assert_eq!(outcomes, [Outcome::Applied, Outcome::Applied]);
+    }
+
+    #[test]
+    fn a_shared_edit_waits_for_a_missing_or_dropped_fix() {
+        let src = "import c, d\na1\nb1\n";
+        let (a, b) = sharing(src);
+        assert_eq!(
+            applied(src, &[&a]),
+            ("import c, d\nx\nb1\n".to_owned(), vec![Outcome::Applied])
+        );
+        let first = new_fix(src.find("b1").unwrap(), src.len(), "b1\n", "");
+        let (out, outcomes) = applied(src, &[&first, &a, &b]);
+        assert_eq!(out, "import c, d\nx\n");
+        assert_eq!(outcomes, [Outcome::Applied, Outcome::Applied, Outcome::Overlap]);
+    }
+
+    #[test]
+    fn a_shared_edit_that_overlaps_or_mismatches_is_skipped() {
+        let src = "import c, d\na1\nb1\n";
+        let (a, b) = sharing(src);
+        let clashing = new_fix(src.find("c, ").unwrap(), src.find("c, ").unwrap() + 1, "c", "e");
+        let (out, outcomes) = applied(src, &[&clashing, &a, &b]);
+        assert_eq!(out, "import e, d\nx\nx\n");
+        assert_eq!(outcomes, [Outcome::Applied; 3]);
+        let stale = "import e, d\na1\nb1\n";
+        let (out, outcomes) = applied(stale, &[&a, &b]);
+        assert_eq!(out, "import e, d\nx\nx\n");
+        assert_eq!(outcomes, [Outcome::Applied; 2]);
+    }
+
+    #[test]
+    fn a_fix_without_an_edit_drops_a_share_it_empties() {
+        let src = "import c, d\na1\nb1\n";
+        let (a, _) = sharing(src);
+        let import = a.shared.as_ref().unwrap().edits[0].clone();
+        assert!(a.holds(&import) && !a.holds(&new_edit(0, 1, "i", "")));
+        assert_eq!(a.without(&import), Fix::new(a.edits.clone()));
+        let joined = Fix::new(vec![a.edits[0].clone(), import.clone()]);
+        assert_eq!(joined.without(&import), Fix::new(a.edits.clone()));
     }
 
     fn removed(src: &str, node: &str) -> Option<String> {
