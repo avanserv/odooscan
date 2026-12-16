@@ -19,6 +19,7 @@ winapi-util.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+roxmltree.workspace = true
 
 # Short to type; the package, configuration and suppression comments keep the project's name.
 [[bin]]

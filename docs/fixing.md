@@ -105,7 +105,7 @@ gains a `fix` whose `edits` each hold a `start`, an `end`, the `expected` text a
 `replacement`. A SARIF result gains a `fixes` entry with one replacement per edit: its
 `deletedRegion` holds a `byteOffset`, a `byteLength` and the expected text as its `snippet`, and
 its `insertedContent` holds the replacement. A finding without a fix has neither, and the text,
-`github` and `gitlab` formats carry no fix.
+`github`, `gitlab`, `markdown` and `junit` formats carry no fix.
 
 The offsets count bytes into the file as read, a byte order mark included. The column of a finding
 counts characters in Python and bytes in XML, so only a byte region is exact for both. The SARIF

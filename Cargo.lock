@@ -680,6 +680,7 @@ dependencies = [
  "ignore",
  "insta",
  "odooscan_core",
+ "roxmltree",
  "serde",
  "serde_json",
  "similar 3.2.1",
