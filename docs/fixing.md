@@ -58,7 +58,8 @@ such modules with `--addons-path`. The rename of a `mode` has no such guard: an 
 ## What is fixed
 
 Only what the check reports: a finding hidden by `--select`, `--ignore`, `--exclude`, a
-[suppression comment](suppressing.md) or the [baseline](baseline.md) stays as it is. A module is
+[suppression comment](suppressing.md) or the [baseline](baseline.md) stays as it is, though
+`--no-baseline` brings the findings of the baseline back into the run. A module is
 fixed for the series it is checked as, so under `--target-series 18.0` a 17.0 module gets the
 rewrites of 18.0, as [Series](series.md) describes. A Python file that does not parse is never
 fixed, and neither is an XML file whose text is not its bytes, as one in Latin-1 with a character
