@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use ignore::WalkBuilder;
 use rayon::iter::Either;
@@ -10,6 +11,7 @@ use crate::facts::{DataFacts, JsFacts, PoFacts, Pos, PyFacts, RawDiag, TemplateE
 use crate::manifest::{self, Manifest, OdooReads, Rejection, Taken, normalize};
 use crate::mentions::{Mentions, Words};
 use crate::module_state::UPGRADE_DIRS;
+use crate::rules::RULES;
 use crate::series::Series;
 use crate::suppress::Suppressions;
 use crate::taint::TaintTable;
@@ -631,6 +633,112 @@ fn python2_notices(modules: &[Module], default_series: Option<Series>) -> Vec<St
         .collect();
     notices.sort();
     notices
+}
+
+/// What the scan read and checked, so that a finding it no longer makes can be told fixed from out
+/// of its sight: the files of each checked module with the series its rules ran for, the directory
+/// of every module, whether `base` is indexed, and the first file of a checked module the scan could
+/// not read in full, or the module's directory when the file itself is not kept.
+pub struct Analysed {
+    modules: Vec<ModuleSeen>,
+    has_base: bool,
+    unread: Option<PathBuf>,
+    /// The canonical directories and files, by module, made on the first `covers`: only some runs
+    /// ask.
+    canonical: OnceLock<(FxHashMap<PathBuf, usize>, FxHashMap<PathBuf, usize>)>,
+}
+
+struct ModuleSeen {
+    dir: PathBuf,
+    checked: bool,
+    series: Option<Series>,
+    /// The files the scan reports on, manifest included; none for an indexed module.
+    files: Vec<PathBuf>,
+}
+
+impl Analysed {
+    /// `default_series` and `has_base` are those `scan` checks the modules with.
+    pub(crate) fn of(modules: &[Module], default_series: Option<Series>, has_base: bool) -> Self {
+        let read = |m: &Module| {
+            let files = std::iter::once(&m.manifest_path)
+                .chain(m.python.iter().map(|f| &f.path))
+                .chain(m.data.iter().map(|f| &f.path))
+                .chain(m.js.iter().map(|f| &f.path))
+                .chain(m.templates.iter().map(|f| &f.path))
+                .chain(m.translations.iter().map(|f| &f.path))
+                .chain(m.template.iter().map(|f| &f.path));
+            ModuleSeen {
+                dir: m.dir.clone(),
+                checked: m.checked,
+                series: m.series.or(default_series),
+                files: if m.checked { files.cloned().collect() } else { vec![] },
+            }
+        };
+        Self {
+            modules: modules.iter().map(read).collect(),
+            has_base,
+            unread: modules.iter().filter(|m| m.checked).filter_map(unread_in).min(),
+            canonical: OnceLock::new(),
+        }
+    }
+
+    /// A file of a checked module the scan could not read in full, or the module's directory when
+    /// the scan keeps no such file. What the file holds is then unknown, which silences findings in
+    /// the other files of every module that sees it.
+    pub fn unread(&self) -> Option<&Path> {
+        self.unread.as_deref()
+    }
+
+    /// Whether the scan would report a finding of `code` in `path`: the file is one a checked module
+    /// reports on, the rule applies to that module's series, and `base` is indexed if the rule needs
+    /// the index. A file deleted since counts when the nearest module directory above it is a
+    /// checked one. An unregistered code counts nowhere.
+    pub fn covers(&self, path: &Path, code: &str) -> bool {
+        let Some(rule) = RULES.iter().find(|r| r.code == code) else {
+            return false;
+        };
+        let (dirs, files) = self.canonical.get_or_init(|| {
+            let index = |paths: Vec<(&PathBuf, usize)>| {
+                let canonical = paths.into_iter().filter_map(|(p, i)| Some((p.canonicalize().ok()?, i)));
+                canonical.collect::<FxHashMap<_, _>>()
+            };
+            let dirs = self.modules.iter().enumerate().map(|(i, m)| (&m.dir, i)).collect();
+            let files = self.modules.iter().enumerate();
+            let files = files.flat_map(|(i, m)| m.files.iter().map(move |f| (f, i))).collect();
+            (index(dirs), index(files))
+        });
+        let module = match path.canonicalize() {
+            Ok(path) => files.get(&path),
+            Err(_) if path.try_exists().is_ok_and(|exists| !exists) => {
+                path.ancestors().skip(1).find_map(|a| dirs.get(&a.canonicalize().ok()?))
+            }
+            Err(_) => None,
+        };
+        let module = module.map(|&i| &self.modules[i]);
+        module.is_some_and(|m| m.checked && rule.applies_to(m.series)) && (self.has_base || !rule.needs_index)
+    }
+}
+
+/// The first file of `module` the scan could not read in full: a Python file that does not parse,
+/// parses only as Python 2 or does not decode, a JavaScript file that does not parse, a data file or
+/// template that does not decode or parse, or a CSV file Odoo refuses. A file the scan does not keep
+/// because it does not decode, as a Python one, sets `lost_text`, so the module's directory stands
+/// for it.
+fn unread_in(module: &Module) -> Option<PathBuf> {
+    let python = module
+        .python
+        .iter()
+        .filter(|f| f.facts.python2.is_some() || f.facts.diags.iter().any(|d| d.code == "OD000"))
+        .map(|f| &f.path);
+    let data = module.data.iter().filter(|f| f.facts.unreadable).map(|f| &f.path);
+    let js = module
+        .js
+        .iter()
+        .filter(|f| f.facts.syntax_error.is_some())
+        .map(|f| &f.path);
+    let templates = module.templates.iter().filter(|f| f.facts.unreadable).map(|f| &f.path);
+    let first = python.chain(data).chain(js).chain(templates).min().cloned();
+    first.or_else(|| module.lost_text.then(|| module.dir.clone()))
 }
 
 /// The field classes the files of a module may call, by `module_field_classes`.
@@ -1847,6 +1955,69 @@ mod tests {
             ]
         );
         assert!(words("lib").is_empty());
+    }
+
+    fn analysed(paths: &[PathBuf], addons: &Path, default_series: Option<Series>) -> Analysed {
+        let modules = load(
+            paths,
+            &[addons.to_path_buf()],
+            default_series,
+            None,
+            &TaintTable::default(),
+        )
+        .modules;
+        Analysed::of(&modules, default_series, false)
+    }
+
+    #[test]
+    fn a_checked_module_covers_its_files_for_the_rules_of_its_series() {
+        let dir = scratch("analysed");
+        let own = written(&dir, "own", "{'version': '10.0.1.0.0'}");
+        std::fs::write(own.join("ok.py"), "x = 1\n").unwrap();
+        std::fs::write(own.join("notes.txt"), "x\n").unwrap();
+        let addons = dir.join("addons");
+        let lib = written(&addons, "lib", "{'version': '18.0.1.0.0'}");
+        std::fs::write(lib.join("ok.py"), "x = 1\n").unwrap();
+        let analysed = analysed(std::slice::from_ref(&own), &addons, None);
+        let covers = |path: PathBuf, code: &str| analysed.covers(&path, code);
+        let seen = [
+            covers(own.join("__manifest__.py"), "OD101"),
+            covers(own.join("ok.py"), "OD101"),
+            covers(own.join("deleted/gone.py"), "OD101"),
+            covers(own.join("notes.txt"), "OD101"),
+            covers(own.join("ok.py"), "OD108"),
+            covers(own.join("ok.py"), "OD201"),
+            covers(own.join("ok.py"), "OD999"),
+            covers(lib.join("ok.py"), "OD101"),
+            covers(lib.join("gone.py"), "OD101"),
+        ];
+        let unread = analysed.unread().map(Path::to_path_buf);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, [true, true, true, false, false, false, false, false, false]);
+        assert_eq!(unread, None);
+    }
+
+    #[test]
+    fn a_checked_file_that_does_not_parse_is_unread() {
+        let dir = scratch("analysed-unread");
+        let own = written(&dir, "own", "{'version': '10.0.1.0.0'}");
+        std::fs::write(own.join("ok.py"), "x = 1\n").unwrap();
+        std::fs::write(own.join("legacy.py"), "print 'x'\n").unwrap();
+        let addons = dir.join("addons");
+        let lib = written(&addons, "lib", "{'version': '18.0.1.0.0'}");
+        std::fs::write(lib.join("broken.py"), "def (:\n").unwrap();
+        let legacy = analysed(std::slice::from_ref(&own), &addons, None)
+            .unread()
+            .map(Path::to_path_buf);
+        std::fs::write(own.join("broken.py"), "def (:\n").unwrap();
+        let broken = analysed(std::slice::from_ref(&own), &addons, None)
+            .unread()
+            .map(Path::to_path_buf);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            (legacy, broken),
+            (Some(own.join("legacy.py")), Some(own.join("broken.py")))
+        );
     }
 
     #[test]

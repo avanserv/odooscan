@@ -3,6 +3,8 @@ mod config;
 mod fetch;
 mod fixes;
 mod output;
+#[cfg(test)]
+mod testing;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
@@ -12,7 +14,7 @@ use std::time::Instant;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use odooscan_core::rules::RULES;
 use odooscan_core::series::Series;
-use odooscan_core::{Diagnostic, Report, ScanOptions, scan};
+use odooscan_core::{Analysed, Diagnostic, Report, ScanOptions, scan};
 
 use crate::baseline::Baseline;
 use crate::config::{Config, Exclude};
@@ -35,15 +37,27 @@ enum Command {
     },
     /// Print a rule's documentation, given its code or its name.
     Explain { rule: String },
+    /// Maintain the baseline file.
+    Baseline {
+        #[command(subcommand)]
+        command: BaselineCommand,
+    },
     /// Kill a core fetch step if oscn ends during it; oscn runs this itself.
     #[cfg(unix)]
     #[command(hide = true)]
     FetchGuard { pid: u32 },
 }
 
-/// A flag or environment variable replaces the setting of the same name in the configuration file.
+#[derive(Subcommand)]
+enum BaselineCommand {
+    /// Drop the recorded findings that the scan no longer finds, adding none it does.
+    Prune(ScanArgs),
+}
+
+/// What to scan and report, shared by `check` and `baseline prune`. A flag or environment variable
+/// replaces the setting of the same name in the configuration file.
 #[derive(Args)]
-struct CheckArgs {
+struct ScanArgs {
     /// Module directories, or directories to search for modules.
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
@@ -59,8 +73,6 @@ struct CheckArgs {
     /// the series' core into the user cache.
     #[arg(long, value_parser = parse_series, conflicts_with = "odoo_version")]
     target_series: Option<Series>,
-    #[arg(long, value_enum, default_value_t = Format::Text)]
-    format: Format,
     /// Only report these codes or code prefixes, e.g. OD1,OD304.
     #[arg(long, value_delimiter = ',')]
     select: Vec<String>,
@@ -70,9 +82,20 @@ struct CheckArgs {
     /// Never report findings in files matching these gitignore-style patterns.
     #[arg(long, value_delimiter = ',')]
     exclude: Vec<String>,
-    /// Hide the findings recorded in this file.
+    /// The baseline file: check hides the findings it records, and prune drops the fixed ones.
     #[arg(long)]
     baseline: Option<PathBuf>,
+    /// Settings file; by default the nearest odooscan.toml, or pyproject.toml with [tool.odooscan].
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    #[command(flatten)]
+    scan: ScanArgs,
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
     /// Record every current finding in the baseline file, by default odooscan-baseline.json.
     #[arg(long)]
     write_baseline: bool,
@@ -80,9 +103,6 @@ struct CheckArgs {
     /// baseline key of the configuration file.
     #[arg(long, conflicts_with_all = ["baseline", "write_baseline"])]
     no_baseline: bool,
-    /// Settings file; by default the nearest odooscan.toml, or pyproject.toml with [tool.odooscan].
-    #[arg(long)]
-    config: Option<PathBuf>,
     /// Print a count per rule instead of each diagnostic.
     #[arg(long)]
     statistics: bool,
@@ -105,7 +125,7 @@ enum Format {
     Gitlab,
 }
 
-/// What `check` runs with once flags and the configuration file are merged.
+/// What a scan runs with once flags and the configuration file are merged.
 struct Settings {
     scan: ScanOptions,
     select: Vec<String>,
@@ -114,8 +134,19 @@ struct Settings {
     baseline: Option<PathBuf>,
 }
 
+/// Which baseline file a run reads or writes.
+#[derive(Clone, Copy)]
+enum Wanted {
+    /// None, whatever the flag and the configuration file name.
+    Ignored,
+    /// The one the flag or the configuration file names, if any.
+    Given,
+    /// As `Given`, else the default name beside the configuration file.
+    OrDefault,
+}
+
 impl Settings {
-    fn resolve(args: &CheckArgs, cwd: &Path) -> Result<Self, String> {
+    fn resolve(args: &ScanArgs, wanted: Wanted, cwd: &Path) -> Result<Self, String> {
         let loaded = config::load(args.config.as_deref(), cwd)?;
         let (file, dir) = loaded.map_or_else(|| (Config::default(), cwd.to_path_buf()), |l| (l.config, l.dir));
         let odoo_version = default_series(args.odoo_version, file.odoo_version.as_deref())?;
@@ -125,15 +156,14 @@ impl Settings {
         } else {
             Exclude::new(cwd, &args.exclude)?
         };
-        let baseline = baseline_path(args, file.baseline, &dir);
-        let mut scan = ScanOptions {
+        let baseline = baseline_path(args, wanted, file.baseline, &dir);
+        let scan = ScanOptions {
             paths: args.paths.clone(),
             addons_paths: addons_paths(&or(&args.addons_path, file.addons_path))?,
             default_series: odoo_version,
             target_series: args.target_series,
             taint: file.taint.table()?,
         };
-        target_core(&mut scan)?;
         Ok(Self {
             scan,
             select: or(&args.select, file.select),
@@ -143,20 +173,32 @@ impl Settings {
         })
     }
 
+    fn selects(&self, code: &str) -> bool {
+        let matches = |list: &[String]| list.iter().any(|p| code.starts_with(p.as_str()));
+        (self.select.is_empty() || matches(&self.select)) && !matches(&self.ignore)
+    }
+
     fn reports(&self, d: &Diagnostic) -> bool {
-        let matches = |list: &[String]| list.iter().any(|p| d.code.starts_with(p.as_str()));
-        (self.select.is_empty() || matches(&self.select)) && !matches(&self.ignore) && !self.exclude.matches(&d.path)
+        self.selects(d.code) && !self.exclude.matches(&d.path)
+    }
+
+    /// Whether the run would report a finding of `code` in `path`: the code is selected, the file
+    /// is not excluded, and the scan would report it there, as `analysed` tells.
+    fn covers(&self, analysed: &Analysed, code: &str, path: &Path) -> bool {
+        // A deleted file has no canonical path, and the baseline records canonical ones.
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.selects(code) && !self.exclude.matches_canonical(&canonical) && analysed.covers(path, code)
     }
 }
 
-/// The flag, else the file, else the default name beside the file when the baseline is to be written;
-/// None under `--no-baseline`.
-fn baseline_path(args: &CheckArgs, file: Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
-    if args.no_baseline {
-        return None;
+/// The flag, else the file, else the default name beside the file when `wanted` asks for it.
+fn baseline_path(args: &ScanArgs, wanted: Wanted, file: Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
+    let given = || args.baseline.clone().or(file);
+    match wanted {
+        Wanted::Ignored => None,
+        Wanted::Given => given(),
+        Wanted::OrDefault => Some(given().unwrap_or_else(|| dir.join(baseline::DEFAULT_FILE))),
     }
-    let default = || args.write_baseline.then(|| dir.join(baseline::DEFAULT_FILE));
-    args.baseline.clone().or(file).or_else(default)
 }
 
 /// With a target series and no core given, the target's core from odoo/odoo, indexed last so that
@@ -206,6 +248,9 @@ fn main() -> ExitCode {
         Command::Rules { odoo_version } => rules(odoo_version),
         Command::Check(args) => check(&args),
         Command::Explain { rule } => explain(&rule),
+        Command::Baseline {
+            command: BaselineCommand::Prune(args),
+        } => prune(&args),
         #[cfg(unix)]
         Command::FetchGuard { pid } => fetch::guard(pid),
     }
@@ -248,7 +293,17 @@ fn rules(odoo_version: Option<Series>) -> ExitCode {
 fn check(args: &CheckArgs) -> ExitCode {
     let started = Instant::now();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let settings = match Settings::resolve(args, &cwd) {
+    let wanted = if args.no_baseline {
+        Wanted::Ignored
+    } else if args.write_baseline {
+        Wanted::OrDefault
+    } else {
+        Wanted::Given
+    };
+    let settings = match Settings::resolve(&args.scan, wanted, &cwd).and_then(|mut s| {
+        target_core(&mut s.scan)?;
+        Ok(s)
+    }) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: {e}");
@@ -336,7 +391,7 @@ fn print(args: &CheckArgs, diags: &[&Diagnostic], cwd: &Path) {
     let mut stdout = std::io::stdout().lock();
     match args.format {
         // The upgrade summary carries the same counts.
-        Format::Text if args.statistics && args.target_series.is_some() => {}
+        Format::Text if args.statistics && args.scan.target_series.is_some() => {}
         Format::Text if args.statistics => output::print_statistics(&mut stdout, diags),
         Format::Text => output::print_text(&mut stdout, diags, &rel, std::io::stdout().is_terminal()),
         Format::Json => {
@@ -366,7 +421,7 @@ fn relative(cwd: &Path, p: &Path) -> String {
 /// With a target series, the upgrade summary: after the findings as text, otherwise on stderr so
 /// that stdout stays the one document the format promises.
 fn print_summary(args: &CheckArgs, diags: &[&Diagnostic]) {
-    let Some(target) = args.target_series else {
+    let Some(target) = args.scan.target_series else {
         return;
     };
     match args.format {
@@ -402,7 +457,54 @@ fn apply_baseline(path: &Path, diags: &mut Vec<&Diagnostic>, notify: bool) -> Re
     }
     let stale = baseline.stale();
     if notify && stale > 0 {
-        eprintln!("notice: {stale} findings in the baseline are fixed; run with --write-baseline to drop them");
+        eprintln!("notice: {stale} findings in the baseline are fixed; run `oscn baseline prune` to drop them");
     }
     Ok(())
+}
+
+/// Lowers the counts of the baseline to what the scan still finds, among the findings the run can
+/// see, and never records a new one. A scan that could not read a file of a checked module writes
+/// nothing, since that file may silence findings elsewhere.
+fn prune(args: &ScanArgs) -> ExitCode {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let resolved = Settings::resolve(args, Wanted::OrDefault, &cwd).and_then(|mut settings| {
+        let path = settings
+            .baseline
+            .clone()
+            .unwrap_or_else(|| unreachable!("Wanted::OrDefault names a file"));
+        // Read first, so that a missing or malformed file fails before a scan or a core fetch.
+        let baseline = Baseline::read(&path)?;
+        target_core(&mut settings.scan)?;
+        Ok((settings, path, baseline))
+    });
+    let (settings, path, mut baseline) = match resolved {
+        Ok(resolved) => resolved,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = scan(&settings.scan);
+    for notice in &report.notices {
+        eprintln!("notice: {notice}");
+    }
+    if let Some(unread) = report.analysed.unread() {
+        eprintln!(
+            "error: the scan cannot read all of {}, so {} is left as it is",
+            relative(&cwd, unread),
+            path.display()
+        );
+        return ExitCode::from(2);
+    }
+    let diags: Vec<&Diagnostic> = report.diagnostics.iter().filter(|d| settings.reports(d)).collect();
+    let removed = baseline.prune(&diags, |p, code| settings.covers(&report.analysed, code, p));
+    if removed == 0 {
+        eprintln!("nothing to prune in {}", path.display());
+    } else if let Err(e) = baseline.save(&path) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    } else {
+        eprintln!("pruned {} from {}", output::count(removed, "finding"), path.display());
+    }
+    ExitCode::SUCCESS
 }
