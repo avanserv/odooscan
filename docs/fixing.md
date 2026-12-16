@@ -32,11 +32,11 @@ and sets the exit status by them.
 
 | Rule | Rewrite | Left alone when |
 | --- | --- | --- |
-| [OD107](rules/OD107.md) | removes `@api.multi` with its line, and the `api` import once nothing else names `api` | anything else is on the line, a comment included; `@api.one` returned a list, so it is never removed |
+| [OD107](rules/OD107.md) | removes `@api.multi` with its line, or leaves in its place a comment that follows it, unless the comment holds a tool directive, as `noqa`, which goes with the line; removes the `api` import once nothing else names `api` | code shares the line; the comment after it holds a directive about the next line, as `pylint: disable-next=`, which would lose what it says of the `def` if dropped with the line; `@api.one` returned a list, so it is never removed |
 | [OD108](rules/OD108.md) | `group_operator=` becomes `aggregator=` | the call also passes `aggregator=`, or unpacks a dict with `**` |
 | [OD109](rules/OD109.md) | `self._cr`, `self._uid` and `self._context` become `self.env.cr`, `self.env.uid` and `self.env.context` | the attribute is assigned or deleted |
-| [OD125](rules/OD125.md), [OD126](rules/OD126.md) | `sudo(user)` becomes `with_user(user)` | `sudo()` is given anything beside the user |
-| [OD125](rules/OD125.md) | `track_visibility="onchange"` becomes `tracking=True` | the value is not a non-empty string, or the call also passes `tracking=` or `track_sequence=`, or unpacks a dict with `**` |
+| [OD125](rules/OD125.md), [OD126](rules/OD126.md) | `sudo(user)` becomes `with_user(user)`, and so does a call that unpacks every other argument, as `sudo(user, *args)` or `sudo(user, **kwargs)`: empty, that is `sudo(user)`, and otherwise both names raise | the call gives `sudo()` another argument that it does not unpack; the call is in a method named `sudo`, which may forward its user as the flag |
+| [OD125](rules/OD125.md) | `track_visibility=` becomes `tracking=True` given a truthy literal, as `"onchange"`, and `tracking=bool(...)` given another expression; it is removed given a falsy literal, or a literal or a name beside `tracking=True` or a non-zero integer literal | the call unpacks a dict with `**`; a value that is not a falsy literal stands beside `track_sequence=` or `related=` with no `tracking=`, beside a `tracking=` other than `True` or a non-zero integer literal, or, when it is neither a literal nor a name, beside any `tracking=`; the class is not an Odoo model class that binds `_name`, binds neither `_inherit` nor `_register`, has no other base and is the base of no class in the file, where the field may have another definition and only the removal of a truthy literal or a name beside `tracking=True` or a non-zero integer applies, since that `tracking=` tracks the field whatever `track_visibility` an earlier definition gives it; for `tracking=bool(...)`, anything in the file may bind `bool`, or the value is a `yield`; a comment stands beside a keyword to remove or inside a literal to replace |
 | [OD306](rules/OD306.md) | `<tree>` becomes `<list>`, in its opening and closing tags | an xpath of a view in its inheritance tree names `tree`, as a step, or as a string beside a call to `name()` or `local-name()`; a module that is not checked has a `<tree>` there; a `<tree>` spec and a `<tree>` it may find are both there; the name comes from a DOCTYPE entity |
 | [OD306](rules/OD306.md) | each `tree` of a `view_mode` becomes `list` | the `view_mode` also lists `list`; the field has `eval`, `ref`, `search`, `file` or `type`; its text holds an entity, a CDATA section or a comment |
 | [OD306](rules/OD306.md) | the `type` of an `ir.ui.view` record becomes `list` | the field has `eval` or `type`; its text has spaces around `tree`, or holds an entity, a CDATA section or a comment |
@@ -55,7 +55,9 @@ comment keeps it: one from the name before `api`, or the start of the import whe
 to the name after it, or to the end of the statement when `api` is last.
 
 On a model that does not inherit `mail.thread`, [OD219](rules/OD219.md) reports `track_visibility=`
-before the fix and the `tracking=True` it becomes after it.
+before the fix and the `tracking=` it becomes after it. A removed `track_visibility=` leaves no
+finding when the call passes no `tracking=`; when it does, OD219 reports that `tracking=` before the
+fix and after it.
 
 A `<tree>` or a `t-esc` is left alone while another view in its inheritance tree finds the element
 by its old name, sets `t-esc` or `t-field` on it, or adds to, removes from or empties its `t-out`:

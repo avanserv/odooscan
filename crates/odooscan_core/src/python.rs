@@ -148,6 +148,12 @@ impl<'a> Locator<'a> {
     fn remove_line(&self, node: &impl Ranged) -> Option<Fix> {
         fix::remove_line(self.src, node.start().to_usize(), node.end().to_usize()).map(Fix::single)
     }
+
+    /// The fix that removes `node` alone on its line but for a trailing comment, as
+    /// `fix::remove_before_comment` does.
+    fn remove_before_comment(&self, node: &impl Ranged) -> Option<Fix> {
+        fix::remove_before_comment(self.src, node.start().to_usize(), node.end().to_usize()).map(Fix::single)
+    }
 }
 
 pub fn str_lit(expr: &Expr) -> Option<&str> {
@@ -240,17 +246,200 @@ fn renamed_keyword(call: &ast::ExprCall, k: &ast::Keyword, to: &str) -> Option<T
         .flatten()
 }
 
-/// Whether `track_visibility=` can become `tracking=True`: 13.0 tracks a field whose `tracking` or
-/// `track_visibility` is truthy, which a non-empty string is, and the call sets neither `tracking=`
-/// nor `track_sequence=`, nor may through `**`.
-fn tracked(call: &ast::ExprCall, k: &ast::Keyword) -> bool {
-    let truthy = str_lit(&k.value).is_some_and(|v| !v.is_empty());
-    let unpacked = call.arguments.keywords.iter().any(|k| k.arg.is_none());
-    truthy
-        && !unpacked
-        && ["tracking", "track_sequence"]
+/// The edit that removes keyword `k` of `call` with the comma after it, up to the next argument,
+/// or else the comma before it, from the argument before, or else up to the `)`. None when the gap
+/// before or after `k` holds anything but blanks, commas and `\`, as a comment that may be about
+/// it, or when `k` itself may hold one.
+fn keyword_removal(src: &str, call: &ast::ExprCall, k: &ast::Keyword) -> Option<Edit> {
+    let args: Vec<TextRange> = call.arguments.iter_source_order().map(|a| a.range()).collect();
+    let at = args.iter().position(|r| *r == k.range())?;
+    let open = call.arguments.start() + TextSize::new(1);
+    let close = call.arguments.end() - TextSize::new(1);
+    let before = at.checked_sub(1).map_or(open, |p| args[p].end());
+    let after = args.get(at + 1).map_or(close, |n| n.start());
+    let clean = blank_but(src, TextRange::new(before, k.start()), b",")
+        && blank_but(src, TextRange::new(k.end(), after), b",")
+        && !keyword_comment(src, k);
+    let range = match args.get(at + 1) {
+        Some(_) => TextRange::new(k.start(), after),
+        None if at > 0 => TextRange::new(before, k.end()),
+        None => TextRange::new(k.start(), close),
+    };
+    clean.then(|| Edit {
+        start: range.start().to_usize(),
+        end: range.end().to_usize(),
+        expected: src[range].to_owned(),
+        replacement: String::new(),
+    })
+}
+
+/// Whether `range` of `src` holds only blanks, line ends, `\` and the bytes of `allowed`.
+fn blank_but(src: &str, range: TextRange, allowed: &[u8]) -> bool {
+    src[range]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\\') || allowed.contains(&b))
+}
+
+/// Whether keyword `k` may hold a comment: in the parentheses around its value, or between the
+/// lines of a string literal that its value joins.
+fn keyword_comment(src: &str, k: &ast::Keyword) -> bool {
+    let value = k.value.range();
+    let joined = match &k.value {
+        Expr::StringLiteral(s) => s.value.is_implicit_concatenated(),
+        Expr::BytesLiteral(b) => b.value.is_implicit_concatenated(),
+        _ => false,
+    };
+    let opened = k
+        .arg
+        .as_ref()
+        .is_none_or(|name| !blank_but(src, TextRange::new(name.end(), value.start()), b"=("));
+    opened
+        || !blank_but(src, TextRange::new(value.end(), k.end()), b")")
+        || (joined && src[value].contains(['\n', '\r']))
+}
+
+/// What a literal is taken as by `bool()`, None for any other expression.
+fn literal_truth(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::BooleanLiteral(b) => Some(b.value),
+        Expr::NoneLiteral(_) => Some(false),
+        Expr::StringLiteral(s) => Some(!s.value.is_empty()),
+        Expr::BytesLiteral(b) => Some(!b.value.is_empty()),
+        Expr::NumberLiteral(n) => Some(number_value(&n.value) != OptionValue::Falsy),
+        _ => None,
+    }
+}
+
+/// What the `track_visibility` fix may assume of the field and the file it is in.
+#[derive(Clone, Copy)]
+struct TrackScope {
+    /// Whether code of the file may bind `bool`, which `tracking=bool(...)` would call.
+    binds_bool: bool,
+    /// Whether the field may have another definition, whose arguments Odoo merges with those of
+    /// the call (18.0 `odoo/fields.py:409-424`): unless the class is an Odoo model class that binds
+    /// `_name`, binds neither `_inherit` nor `_register`, has only ORM bases and is no base of a
+    /// class of the file, as Odoo reads the fields of a plain base or of an unregistered model
+    /// through the MRO (`odoo/models.py:3639,3653-3657`). The scan cannot tell a new field from a
+    /// redefined one, as the module defining the first may not be scanned.
+    redefines: bool,
+}
+
+/// The fix of `track_visibility=`. 18.0 tracks a field whose `tracking` or `track_visibility` is
+/// truthy (`addons/mail/models/mail_thread.py:591`), at the sequence `tracking` gives, else
+/// `track_sequence`, else 100, which `True` gives too (`addons/mail/models/models.py:190-202`). So
+/// a falsy literal goes, a truthy one becomes `tracking=True` and any other value
+/// `tracking=bool(...)`. Writing `tracking=` is refused beside `tracking=` or `track_sequence=`,
+/// on a field that may be a redefinition, which keeps an inherited value of either option, and on
+/// a related field, which copies the `tracking` of its target only while it has none
+/// (`odoo/fields.py:642-644`). Beside a `tracking=` of `True` or a non-zero integer, which tracks
+/// the field whatever `track_visibility` it inherits, a literal or a name goes, a falsy one only
+/// where the field has no other definition. Unpacking with `**` may pass either option.
+fn tracked(loc: &Locator, call: &ast::ExprCall, k: &ast::Keyword, scope: TrackScope) -> Option<Fix> {
+    if call.arguments.keywords.iter().any(|k| k.arg.is_none()) {
+        return None;
+    }
+    let truth = literal_truth(&k.value);
+    let tracking = keyword(call, "tracking");
+    if tracking.is_none() && truth != Some(false) {
+        return writes_tracking(call, scope)
+            .then(|| tracking_truth(loc, k, truth, scope.binds_bool))
+            .flatten();
+    }
+    // A falsy or unknown `tracking` beside a truthy `track_visibility` tracks at a sequence that no
+    // truthy `tracking` gives.
+    let pure = truth.is_some() || k.value.is_name_expr();
+    let beside = truth != Some(false) && tracking.is_some_and(|t| tracks_at_a_sequence(t) && pure);
+    // A falsy one needs a new model even beside a truthy `tracking=`: once a later definition passes
+    // `tracking=False`, it decides over the value an earlier definition gives.
+    let falsy = truth == Some(false) && !scope.redefines;
+    (beside || falsy)
+        .then(|| keyword_removal(loc.src, call, k).map(Fix::single))
+        .flatten()
+}
+
+/// Whether the fix may write `tracking=` on a field whose call passes none.
+fn writes_tracking(call: &ast::ExprCall, scope: TrackScope) -> bool {
+    !scope.redefines
+        && !["track_sequence", "related"]
             .iter()
-            .all(|o| keyword_arg(call, o).is_none())
+            .any(|o| keyword_arg(call, o).is_some())
+}
+
+/// Whether `tracking=` is `True` or a non-zero integer literal.
+fn tracks_at_a_sequence(tracking: &Expr) -> bool {
+    match tracking {
+        Expr::BooleanLiteral(b) => b.value,
+        Expr::NumberLiteral(n) => matches!(&n.value, ast::Number::Int(i) if i.as_u64() != Some(0)),
+        _ => false,
+    }
+}
+
+/// The fix that makes `k` the `tracking=` its value is taken as: `True` for a truthy literal, else
+/// the value passed through `bool()`. None when the scope binds `bool`, when the value is a bare
+/// `yield`, which a call cannot take, or when a truthy literal, which the fix writes over, may hold
+/// a comment.
+fn tracking_truth(loc: &Locator, k: &ast::Keyword, truth: Option<bool>, binds_bool: bool) -> Option<Fix> {
+    if truth == Some(true) {
+        return (!keyword_comment(loc.src, k)).then(|| loc.replace(k.range(), "tracking=True"));
+    }
+    if binds_bool || matches!(k.value, Expr::Yield(_) | Expr::YieldFrom(_)) {
+        return None;
+    }
+    let value = k.value.range();
+    let insert = |at: TextSize, text: &str| loc.replace(TextRange::empty(at), text).edits;
+    let rename = loc.replace(k.arg.as_ref()?.range(), "tracking").edits;
+    Some(Fix::new(
+        [rename, insert(value.start(), "bool("), insert(value.end(), ")")].concat(),
+    ))
+}
+
+/// Whether code of `body` may bind `name`: in any scope when `deep`, else in the scope of `body`
+/// alone, its blocks included. A star import counts, and, when `deep`, code that may write names
+/// with `name` spelled, as `module_state::binds_unseen` reads it. A `global` of `name` binds it
+/// only through a statement that the deep walk sees too.
+fn binds_in(body: &[Stmt], name: &str, deep: bool) -> bool {
+    let mut binder = Binder {
+        name,
+        deep,
+        found: false,
+    };
+    binder.visit_body(body);
+    binder.found || (deep && module_state::binds_unseen(body, name))
+}
+
+struct Binder<'n> {
+    name: &'n str,
+    deep: bool,
+    found: bool,
+}
+
+impl<'a> Visitor<'a> for Binder<'_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let star = matches!(stmt, Stmt::ImportFrom(i) if i.names.iter().any(|a| a.name.as_str() == "*"));
+        self.found |= star || module_state::binds(stmt, self.name);
+        if self.deep || !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
+            visitor::walk_stmt(self, stmt);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(n) = expr {
+            self.found |= !n.ctx.is_load() && n.id.as_str() == self.name;
+        }
+        if self.deep || !expr.is_lambda_expr() {
+            visitor::walk_expr(self, expr);
+        }
+    }
+
+    fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
+        self.found |= parameter.name.as_str() == self.name;
+        visitor::walk_parameter(self, parameter);
+    }
+
+    fn visit_type_param(&mut self, type_param: &'a ast::TypeParam) {
+        self.found |= type_param.name().as_str() == self.name;
+        visitor::walk_type_param(self, type_param);
+    }
 }
 
 /// Whether the argument of `sudo()` is a user rather than the flag: an id, a record a call looks
@@ -2453,6 +2642,7 @@ struct FunctionState<'ast> {
     in_view_maker: bool,
     before_data: bool,
     in_user_setter: bool,
+    in_sudo: bool,
     change_check: Option<ChangeCheck<'ast>>,
     skip: usize,
 }
@@ -3342,10 +3532,7 @@ fn alias_removal(src: &str, tokens: &Tokens, import: &ast::StmtImportFrom, at: u
             )
         }
     };
-    let blank = src[gap]
-        .bytes()
-        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'\\'));
-    blank.then(|| Edit {
+    blank_but(src, gap, b",").then(|| Edit {
         start: range.start().to_usize(),
         end: range.end().to_usize(),
         expected: src[range].to_owned(),
@@ -3930,6 +4117,22 @@ struct Fieldless<'a> {
     binds: Vec<&'a str>,
 }
 
+/// The last name of each base of each class of `body`, at any depth.
+fn base_names(body: &[Stmt]) -> FxHashSet<&str> {
+    struct Bases<'a>(FxHashSet<&'a str>);
+    impl<'a> Visitor<'a> for Bases<'a> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if let Stmt::ClassDef(class) = stmt {
+                self.0.extend(class.bases().iter().filter_map(tail_name));
+            }
+            visitor::walk_stmt(self, stmt);
+        }
+    }
+    let mut bases = Bases(FxHashSet::default());
+    bases.visit_body(body);
+    bases.0
+}
+
 /// Each class that can give a subclass no field on `series`, by name. Only a class at the top of
 /// the file counts, and only until something rebinds its name: a fallback beside an import names a
 /// class the file cannot tell, and a star import may bind any name.
@@ -4334,6 +4537,12 @@ struct PyVisitor<'a, 'ast> {
     /// The index of each OD107 finding whose fix removes an `@api.multi` on a bare `api`, with the
     /// range of that name, which `drop_api_import` reads.
     removed_multis: Vec<(usize, TextRange)>,
+    /// What the `track_visibility` fix may assume of the class whose fields the visitor reads.
+    track_scope: TrackScope,
+    /// Whether the visitor is in a method named `sudo`, which may forward its own user.
+    in_sudo: bool,
+    /// The last name of each base of each class of the file.
+    base_names: FxHashSet<&'ast str>,
 }
 
 impl<'a, 'ast> PyVisitor<'a, 'ast> {
@@ -4396,6 +4605,12 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             naming_bases: FxHashSet::default(),
             covered_supers: FxHashSet::default(),
             removed_multis: vec![],
+            track_scope: TrackScope {
+                binds_bool: binds_in(body, "bool", true),
+                redefines: true,
+            },
+            in_sudo: false,
+            base_names: base_names(body),
         }
     }
 
@@ -4442,6 +4657,8 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             importable: self.importable(class),
             ..ClassFact::new(self.loc.at(&class.name), class.name.to_string())
         };
+        let outer_redefines = self.track_scope.redefines;
+        self.track_scope.redefines = !self.new_model(class, &fact);
         for stmt in &class.body {
             if let Some((targets, value)) = assigned(stmt) {
                 self.class_attrs(targets, value, &mut fact, &mut naming);
@@ -4455,9 +4672,22 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             // stays hidden.
             naming.hidden |= hides_naming(stmt);
         }
+        self.track_scope.redefines = outer_redefines;
         naming.settle(&mut fact);
         fact.unassigned_computes = self.unassigned_computes(class, &fact);
         self.named_model(fact, naming, may_reach_orm(class))
+    }
+
+    /// Whether the scan rules out another definition of the fields of `class`, as `fact` reads it,
+    /// by the conditions `TrackScope::redefines` lists.
+    fn new_model(&self, class: &ast::StmtClassDef, fact: &ClassFact) -> bool {
+        let binds = |name| binds_in(&class.body, name, false);
+        fact.on_model_base
+            && fact.plain_bases.is_empty()
+            && binds("_name")
+            && !binds("_inherit")
+            && !binds("_register")
+            && !self.base_names.contains(class.name.as_str())
     }
 
     /// Whether `class`, when a `model`, is on a proven Odoo base and named from its own body: from
@@ -5241,7 +5471,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             self.api_use(Kind::FieldOption("oldname"), k);
         }
         if let Some(k) = keyword_arg(call, "track_visibility") {
-            let fix = tracked(call, k).then(|| self.loc.replace(k.range(), "tracking=True"));
+            let fix = tracked(self.loc, call, k, self.track_scope);
             self.fixed_api_use(Kind::FieldOption("track_visibility"), k, fix);
         }
         let options = self.options(ftype, call, args.unwrap_or_default());
@@ -5486,7 +5716,11 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
                 {
                     // `@api.one` returned a list of the results, so dropping it changes what callers get.
                     let fix = (a.attr.as_str() == "multi")
-                        .then(|| self.loc.remove_line(decorator))
+                        .then(|| {
+                            self.loc
+                                .remove_line(decorator)
+                                .or_else(|| self.loc.remove_before_comment(decorator))
+                        })
                         .flatten();
                     if let (Some(_), Expr::Name(name)) = (&fix, &*a.value) {
                         self.removed_multis.push((self.facts.diags.len(), name.range()));
@@ -5971,15 +6205,28 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
         sets(a, b) || sets(b, a)
     }
 
+    /// OD125 and OD126 on `sudo()` given a user, with the rename to `with_user()` when it keeps
+    /// what the call does.
+    fn sudo_user(&mut self, call: &ast::ExprCall, a: &ast::ExprAttribute) {
+        if a.attr.as_str() != "sudo" || !call.arguments.args.first().is_some_and(names_user) {
+            return;
+        }
+        // `sudo` takes only `flag` and `with_user` only `user`, so an unpacked extra raises
+        // under both names unless empty, when the call is `sudo(user)`. A plain extra raises
+        // too, but says the author meant something the rename would not. An override of
+        // `sudo` forwards its own user, which 13.0 callers pass as the flag: `with_user(False)`
+        // would keep the superuser mode that `sudo(False)` leaves.
+        let only_unpacked_extras = call.arguments.args[1..].iter().all(Expr::is_starred_expr)
+            && call.arguments.keywords.iter().all(|k| k.arg.is_none());
+        let fix = (only_unpacked_extras && !self.in_sudo).then(|| self.loc.replace(a.attr.range(), "with_user"));
+        self.fixed_api_use(Kind::SudoUser, &a.attr, fix);
+    }
+
     /// The calls `api_table` has a row for, but those of a method the class defines itself, and
     /// the method name of a `super()` call a reported override covers.
     fn api_calls(&mut self, call: &ast::ExprCall) {
         let Expr::Attribute(a) = &*call.func else { return };
-        if a.attr.as_str() == "sudo" && call.arguments.args.first().is_some_and(names_user) {
-            let alone = call.arguments.args.len() == 1 && call.arguments.keywords.is_empty();
-            let fix = alone.then(|| self.loc.replace(a.attr.range(), "with_user"));
-            self.fixed_api_use(Kind::SudoUser, &a.attr, fix);
-        }
+        self.sudo_user(call, a);
         if self.own_method(&a.value, a.attr.as_str()) {
             return;
         }
@@ -6556,12 +6803,14 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
             in_view_maker: self.in_view_maker,
             before_data: self.before_data,
             in_user_setter: self.in_user_setter,
+            in_sudo: self.in_sudo,
             change_check: std::mem::replace(&mut self.change_check, checks_change(func).filter(|_| model)),
             skip,
         };
         self.in_view_maker |= in_class && matches!(name, "init" | "_auto_init");
         self.before_data |= in_class && self.setup_methods.last().is_some_and(|set| set.contains(name));
         self.in_user_setter |= name.starts_with("_auth_method_") || name == "update_env";
+        self.in_sudo |= in_class && name == "sudo";
         saved
     }
 
@@ -6574,6 +6823,7 @@ impl<'a, 'ast> PyVisitor<'a, 'ast> {
         self.in_view_maker = saved.in_view_maker;
         self.before_data = saved.before_data;
         self.in_user_setter = saved.in_user_setter;
+        self.in_sudo = saved.in_sudo;
         self.change_check = saved.change_check;
         self.holders.names = saved.names;
         if saved.outermost {
@@ -12258,7 +12508,6 @@ env.cr.execute('SELECT a.module FROM t a')
     fn the_api_import_stays_while_anything_else_may_name_api() {
         let class = "\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n";
         let env = "\n    def g(self):\n        return api.Environment\n";
-        let commented = "\n    @api.multi  # batch\n    def g(self):\n        pass\n";
         let one = "\n    @api.one\n    def g(self):\n        pass\n";
         let param = "\n    def g(self, api):\n        return api\n";
         let all = format!("from odoo import api, fields, models\n__all__ = ['X']\n{class}{MULTI}");
@@ -12279,7 +12528,6 @@ env.cr.execute('SELECT a.module FROM t a')
         for src in [
             format!("{MODEL}{MULTI}\n    @api.depends('name')\n    def g(self):\n        pass\n"),
             format!("{MODEL}{MULTI}{env}"),
-            format!("{MODEL}{MULTI}{commented}"),
             format!("{MODEL}{MULTI}{one}"),
             format!("{MODEL}{MULTI}{param}"),
             all,
@@ -12301,14 +12549,29 @@ env.cr.execute('SELECT a.module FROM t a')
     }
 
     #[test]
-    fn api_one_and_a_commented_api_multi_stay() {
+    fn api_multi_before_a_comment_leaves_the_comment() {
+        let src = format!("{MODEL}\n    @api.multi  # batch\n    def f(self):\n        pass\n");
+        let unused = MODEL.replace("api, ", "");
+        assert_eq!(
+            rewrites(&src, "13.0", "OD107"),
+            format!("{unused}\n    # batch\n    def f(self):\n        pass\n")
+        );
+        let noqa = src.replace("# batch", "# noqa");
+        assert_eq!(
+            rewrites(&noqa, "13.0", "OD107"),
+            format!("{unused}\n    def f(self):\n        pass\n")
+        );
+    }
+
+    #[test]
+    fn api_one_stays_with_or_without_a_comment() {
         unfixed(
             &format!("{MODEL}\n    @api.one\n    def f(self):\n        pass\n"),
             "13.0",
             "OD107",
         );
         unfixed(
-            &format!("{MODEL}\n    @api.multi  # batch\n    def f(self):\n        pass\n"),
+            &format!("{MODEL}\n    @api.one  # batch\n    def f(self):\n        pass\n"),
             "13.0",
             "OD107",
         );
@@ -12455,8 +12718,17 @@ env.cr.execute('SELECT a.module FROM t a')
     }
 
     #[test]
+    fn sudo_given_the_user_and_unpacked_arguments_becomes_with_user() {
+        for args in ["user, **opts", "user, *rest", "user, *rest, **opts"] {
+            let src = format!("{MODEL}\n    def f(self, user):\n        return self.sudo({args}).name\n");
+            let out = rewrites(&src, "saas~12.5", "OD125");
+            assert!(out.contains(&format!("return self.with_user({args}).name\n")), "{out}");
+        }
+    }
+
+    #[test]
     fn sudo_given_more_than_the_user_stays() {
-        for args in ["user, True", "user, **opts"] {
+        for args in ["user, True", "user, flag=True", "user, True, **opts"] {
             unfixed(
                 &format!("{MODEL}\n    def f(self, user):\n        return self.sudo({args}).name\n"),
                 "saas~12.5",
@@ -12466,28 +12738,263 @@ env.cr.execute('SELECT a.module FROM t a')
     }
 
     #[test]
-    fn track_visibility_becomes_tracking() {
-        let src = format!("{MODEL}\n    x = fields.Char(track_visibility=\"onchange\", index=True)\n");
-        let out = rewrites(&src, "saas~13.4", "OD125");
-        assert!(out.contains("fields.Char(tracking=True, index=True)\n"), "{out}");
-        assert_eq!(rewrites(&src, "saas~18.1", "OD125"), out);
+    fn sudo_forwarded_by_an_override_of_sudo_stays() {
+        for call in ["super().sudo(user, *args, **kwargs)", "super().sudo(user)"] {
+            unfixed(
+                &format!("{MODEL}\n    def sudo(self, user=SUPERUSER_ID, *args, **kwargs):\n        return {call}\n"),
+                "saas~12.5",
+                "OD125",
+            );
+        }
     }
 
     #[test]
-    fn track_visibility_that_is_false_unknown_or_beside_tracking_stays() {
+    fn sudo_in_a_function_named_sudo_outside_a_class_becomes_with_user() {
+        let src = "def sudo(records, user):\n    return records.sudo(user)\n";
+        let out = rewrites(src, "saas~12.5", "OD125");
+        assert!(out.ends_with("return records.with_user(user)\n"), "{out}");
+    }
+
+    /// A new model, whose fields no other class may define, which the `track_visibility` fix needs.
+    const NEW_MODEL: &str = "from odoo import api, fields, models\n\n\nclass X(models.Model):\n    _name = 'x.y'\n";
+
+    #[test]
+    fn track_visibility_becomes_tracking() {
+        let src = format!("{NEW_MODEL}\n    x = fields.Char(track_visibility=\"onchange\", index=True)\n");
+        let out = rewrites(&src, "saas~13.4", "OD125");
+        assert!(out.contains("fields.Char(tracking=True, index=True)\n"), "{out}");
+        assert_eq!(rewrites(&src, "saas~18.1", "OD125"), out);
+        for value in ["True", "1", "2.5", "b'x'", "('onchange')"] {
+            assert_eq!(
+                field_fixed(&format!("track_visibility={value}")),
+                "\n    x = fields.Char(tracking=True)\n",
+                "{value}"
+            );
+        }
+    }
+
+    /// The field `x` of `NEW_MODEL` with `track_visibility=` fixed as OD125 on saas~13.4.
+    fn field_fixed(options: &str) -> String {
+        let src = format!("{NEW_MODEL}\n    x = fields.Char({options})\n");
+        let out = rewrites(&src, "saas~13.4", "OD125");
+        out[NEW_MODEL.len()..].to_owned()
+    }
+
+    #[test]
+    fn a_falsy_track_visibility_is_removed() {
+        for value in ["False", "None", "''", "0", "0.0", "b''", "(False)"] {
+            assert_eq!(
+                field_fixed(&format!("'X', track_visibility={value}, index=True")),
+                "\n    x = fields.Char('X', index=True)\n",
+                "{value}"
+            );
+        }
+        assert_eq!(field_fixed("track_visibility=False"), "\n    x = fields.Char()\n");
+        assert_eq!(field_fixed("track_visibility=False, "), "\n    x = fields.Char()\n");
+        assert_eq!(
+            field_fixed("\n        'X',\n        track_visibility=False,\n    "),
+            "\n    x = fields.Char(\n        'X',\n    )\n"
+        );
+        assert_eq!(
+            field_fixed("\n        track_visibility=False,\n        index=True,\n    "),
+            "\n    x = fields.Char(\n        index=True,\n    )\n"
+        );
+        assert_eq!(
+            field_fixed("'X', track_visibility='', tracking=LEVEL"),
+            "\n    x = fields.Char('X', tracking=LEVEL)\n"
+        );
+    }
+
+    #[test]
+    fn track_visibility_of_an_unknown_value_becomes_its_truth() {
+        for (options, fixed) in [
+            ("track_visibility=MODE", "tracking=bool(MODE)"),
+            ("track_visibility = (a or b)", "tracking = (bool(a or b))"),
+            ("track_visibility=(on := f())", "tracking=(bool(on := f()))"),
+        ] {
+            assert_eq!(
+                field_fixed(options),
+                format!("\n    x = fields.Char({fixed})\n"),
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
+    fn track_visibility_beside_a_truthy_tracking_is_removed() {
+        for (options, kept) in [
+            ("track_visibility='always', tracking=True", "tracking=True"),
+            ("track_visibility=MODE, tracking=10", "tracking=10"),
+            ("tracking=True, track_visibility=True", "tracking=True"),
+            (
+                "tracking=2, track_visibility='onchange', track_sequence=3",
+                "tracking=2, track_sequence=3",
+            ),
+        ] {
+            assert_eq!(
+                field_fixed(options),
+                format!("\n    x = fields.Char({kept})\n"),
+                "{options}"
+            );
+        }
+        assert_eq!(
+            field_fixed("track_visibility=False, tracking=True"),
+            "\n    x = fields.Char(tracking=True)\n"
+        );
+        // The `tracking=` of the call tracks the field whatever `track_visibility` it inherits.
+        for (options, kept) in [
+            ("track_visibility='always', tracking=True", "tracking=True"),
+            ("track_visibility=MODE, tracking=3", "tracking=3"),
+        ] {
+            let src = format!("{MODEL}\n    x = fields.Char({options})\n");
+            let out = rewrites(&src, "saas~13.4", "OD125");
+            assert!(out.ends_with(&format!("fields.Char({kept})\n")), "{out}");
+        }
+    }
+
+    #[test]
+    fn track_visibility_whose_rewrite_would_change_tracking_stays() {
         for option in [
-            "track_visibility=False",
-            "track_visibility=''",
-            "track_visibility=MODE",
-            "track_visibility='always', tracking=10",
+            "track_visibility='always', tracking=False",
+            "track_visibility='always', tracking=0",
+            "track_visibility='always', tracking=LEVEL",
             "track_visibility='always', track_sequence=2",
+            "track_visibility=MODE, track_sequence=2",
             "track_visibility='always', **OPTS",
+            "track_visibility=False, **OPTS",
+            "track_visibility=get(), tracking=True",
+            "track_visibility=(yield v)",
+            "track_visibility=(yield from v)",
+            "track_visibility=(\n        # off\n        False\n    )",
+            "track_visibility=(  # chatter\n        'onchange'\n    )",
+            "track_visibility=(False  # off\n    )",
+            "'X',\n        # off\n        track_visibility=False,\n    ",
+            "\n        track_visibility=False,  # off\n        index=True,\n    ",
+            "track_visibility=('al'  # on\n        'ways'), tracking=True",
+            "track_visibility='al'  # on\n        'ways', tracking=True",
         ] {
             unfixed(
-                &format!("{MODEL}\n    x = fields.Char({option})\n"),
+                &format!("{NEW_MODEL}\n    x = fields.Char({option})\n"),
                 "saas~13.4",
                 "OD125",
             );
+        }
+        let field = "\n    x = fields.Char(track_visibility=MODE)\n";
+        for src in [
+            format!("{NEW_MODEL}\n    bool = fields.Boolean(){field}"),
+            format!("{NEW_MODEL}\n    if FLAG:\n        from flags import bool\n{field}"),
+            format!("{NEW_MODEL}\n    for bool in FLAGS:\n        pass\n{field}"),
+            format!("def bool(value):\n    return value\n\n\n{NEW_MODEL}{field}"),
+            format!("from flags import *\n{NEW_MODEL}{field}"),
+            format!("def f():\n    global bool\n    bool = int\n\n\n{NEW_MODEL}{field}"),
+            format!("if (bool := FLAG):\n    pass\n{NEW_MODEL}{field}"),
+            format!("{NEW_MODEL}\n    flag = (bool := FLAG){field}"),
+            format!("globals()['bool'] = int\n{NEW_MODEL}{field}"),
+            format!(
+                "def make(bool):\n    {}",
+                format!("{NEW_MODEL}{field}").replace('\n', "\n    ")
+            ),
+            format!("{NEW_MODEL}{field}\n\nclass Y(models.Model):\n    _name = 'y'\n    bool = fields.Boolean()\n"),
+        ] {
+            unfixed(&src, "saas~13.4", "OD125");
+        }
+    }
+
+    #[test]
+    fn track_visibility_of_a_field_the_class_may_redefine_stays() {
+        let options = [
+            "track_visibility='onchange'",
+            "track_visibility=True",
+            "track_visibility=1",
+            "track_visibility=SHOW",
+            "track_visibility=False",
+            "'X', track_visibility='', tracking=LEVEL",
+            "track_visibility=False, tracking=False",
+            // A later definition with `tracking=False` would bring back an earlier visibility.
+            "track_visibility=False, tracking=True",
+            "track_visibility=None, tracking=3",
+        ];
+        let named = "from odoo import fields, models\n\n\nclass X(models.Model):\n    _name = 'x.y'\n";
+        for class in [
+            MODEL.to_owned(),
+            format!("{named}    _inherit = ['mail.thread']\n"),
+            format!("{named}    if FLAG:\n        _inherit = 'x.z'\n"),
+            format!("{named}    for _inherit in [['x.z']]:\n        pass\n"),
+            named.replace("(models.Model)", "(Base, models.Model)"),
+            named.replace("(models.Model)", "(Base)"),
+            named.replace("    _name = 'x.y'\n", "    _description = 'X'\n"),
+            format!("{named}    _register = False\n"),
+        ] {
+            for option in options {
+                unfixed(
+                    &format!("{class}\n    x = fields.Char({option})\n"),
+                    "saas~13.4",
+                    "OD125",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn track_visibility_of_a_class_that_is_a_base_stays() {
+        let child = "\n\nclass P(M, models.Model):\n    _inherit = 'sale.order'\n";
+        for parent in [
+            "class M:\n    _name = 'x.m'\n",
+            "class M(models.AbstractModel):\n    _name = 'x.m'\n",
+            "class M(models.Model):\n    _name = 'x.m'\n",
+        ] {
+            for value in ["SHOW", "False"] {
+                let field = format!("    user_id = fields.Many2one(track_visibility={value})\n");
+                let src = format!("from odoo import fields, models\n\n\n{parent}{field}{child}");
+                unfixed(&src, "saas~13.4", "OD125");
+                unfixed(&src.replace("class P(M, ", "class P(lib.M, "), "saas~13.4", "OD125");
+            }
+        }
+        // A model that another one extends by `_inherit` alone keeps its fix.
+        let src = format!(
+            "{NEW_MODEL}\n    x = fields.Char(track_visibility='onchange')\n\n\nclass Y(models.Model):\n    _inherit = 'x.y'\n"
+        );
+        let out = rewrites(&src, "saas~13.4", "OD125");
+        assert!(out.contains("x = fields.Char(tracking=True)\n"), "{out}");
+    }
+
+    #[test]
+    fn track_visibility_of_a_related_field_is_only_removed() {
+        // The field copies the `tracking` of its target while it passes none.
+        for option in [
+            "track_visibility='onchange'",
+            "track_visibility=True",
+            "track_visibility=SHOW",
+        ] {
+            unfixed(
+                &format!("{NEW_MODEL}\n    x = fields.Char(related='y_id.x', {option})\n"),
+                "saas~13.4",
+                "OD125",
+            );
+        }
+        assert_eq!(
+            field_fixed("related='y_id.x', track_visibility=False"),
+            "\n    x = fields.Char(related='y_id.x')\n"
+        );
+    }
+
+    #[test]
+    fn a_track_visibility_removal_and_a_group_operator_rename_apply_together() {
+        for options in [
+            "group_operator='avg', track_visibility=False",
+            "track_visibility=False, group_operator='avg'",
+        ] {
+            let src = format!("{NEW_MODEL}\n    x = fields.Float({options})\n");
+            let series = Series::parse("saas~17.2");
+            let facts = analyze(&src, series);
+            let fixes: Vec<&Fix> = facts.diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+            let (out, outcomes) = fix::apply(src.as_bytes(), &fixes);
+            assert_eq!(outcomes, [fix::Outcome::Applied; 2], "{options}");
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.ends_with("x = fields.Float(aggregator='avg')\n"), "{out}");
+            let again = analyze(&out, series);
+            let left = |code: &str| again.diags.iter().any(|d| d.code == code);
+            assert!(!left("OD108") && !left("OD125") && !left("OD000"), "{out}");
         }
     }
 

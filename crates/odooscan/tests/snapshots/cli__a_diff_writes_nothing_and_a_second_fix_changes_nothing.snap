@@ -96,17 +96,17 @@ expression: diff
 +        <field name="view_mode">list</field>
      </record>
  </odoo>
---- a/custom/legacy14/models/upgrade.py
-+++ b/custom/legacy14/models/upgrade.py
-@@ -4,7 +4,7 @@
- class ResPartnerUpgrade(models.Model):
-     _inherit = "res.partner"
+--- a/custom/legacy14/models/ledger.py
++++ b/custom/legacy14/models/ledger.py
+@@ -22,7 +22,7 @@
+     _description = "Legacy journal"
  
--    x_manager_id = fields.Many2one("res.users", track_visibility="onchange")
-+    x_manager_id = fields.Many2one("res.users", tracking=True)
+     name = fields.Char()
+-    memo = fields.Text(track_visibility="onchange")
++    memo = fields.Text(tracking=True)
  
-     def _x_reload(self):
-         self.refresh()
+ 
+ class LedgerStamp:
 --- a/custom/legacy154/models/upgrade.py
 +++ b/custom/legacy154/models/upgrade.py
 @@ -6,7 +6,7 @@
@@ -210,17 +210,6 @@ expression: diff
      def _x_as_root(self):
 -        return self.sudo(SUPERUSER_ID)
 +        return self.with_user(SUPERUSER_ID)
---- a/custom/saas181/models/upgrade.py
-+++ b/custom/saas181/models/upgrade.py
-@@ -4,7 +4,7 @@
- class ResPartnerUpgrade(models.Model):
-     _inherit = "res.partner"
- 
--    x_manager_id = fields.Many2one("res.users", track_visibility="onchange")
-+    x_manager_id = fields.Many2one("res.users", tracking=True)
- 
-     def _x_check(self):
-         self.check_access_rights("write")
 --- a/custom/tree_paths/views/names.xml
 +++ b/custom/tree_paths/views/names.xml
 @@ -2,7 +2,7 @@
