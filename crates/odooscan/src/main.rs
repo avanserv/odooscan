@@ -76,6 +76,10 @@ struct CheckArgs {
     /// Record every current finding in the baseline file, by default odooscan-baseline.json.
     #[arg(long)]
     write_baseline: bool,
+    /// Report the findings the baseline holds, so --fix and --diff rewrite them too, ignoring the
+    /// baseline key of the configuration file.
+    #[arg(long, conflicts_with_all = ["baseline", "write_baseline"])]
+    no_baseline: bool,
     /// Settings file; by default the nearest odooscan.toml, or pyproject.toml with [tool.odooscan].
     #[arg(long)]
     config: Option<PathBuf>,
@@ -145,8 +149,12 @@ impl Settings {
     }
 }
 
-/// The flag, else the file, else the default name beside the file when the baseline is to be written.
+/// The flag, else the file, else the default name beside the file when the baseline is to be written;
+/// None under `--no-baseline`.
 fn baseline_path(args: &CheckArgs, file: Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
+    if args.no_baseline {
+        return None;
+    }
     let default = || args.write_baseline.then(|| dir.join(baseline::DEFAULT_FILE));
     args.baseline.clone().or(file).or_else(default)
 }

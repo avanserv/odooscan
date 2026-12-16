@@ -1145,6 +1145,52 @@ fn fix_and_diff_refuse_the_flags_they_cannot_honour() {
     assert!(!dir.join("odooscan-baseline.json").exists());
 }
 
+#[test]
+fn no_baseline_reports_and_fixes_the_findings_of_the_baseline_key() {
+    let dir = scratch("no_baseline");
+    let models = module(&dir, "kept", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    fs::write(dir.join("odooscan.toml"), "baseline = \"odooscan-baseline.json\"\n").unwrap();
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let recorded = fs::read(dir.join("odooscan-baseline.json")).unwrap();
+    let (code, _, stderr) = run(check_in(&dir, &["mods"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--no-baseline"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.contains("OD108"), "{stdout}");
+    assert!(!stderr.contains("the baseline hid"), "{stderr}");
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--diff", "--no-baseline"]));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.contains("aggregator"), "{stdout}");
+    assert_eq!(fs::read_to_string(models.join("x.py")).unwrap(), AVERAGED);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--fix", "--no-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("the baseline hid"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(models.join("x.py")).unwrap(),
+        AVERAGED.replace("group_operator", "aggregator")
+    );
+    assert_eq!(fs::read(dir.join("odooscan-baseline.json")).unwrap(), recorded);
+    let (code, _, stderr) = run(check_in(&dir, &["mods"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("findings in the baseline are fixed"), "{stderr}");
+}
+
+#[test]
+fn no_baseline_refuses_the_flags_that_name_a_baseline() {
+    let dir = scratch("no_baseline_conflicts");
+    module(&dir, "conflicts", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    for flags in [
+        &["--no-baseline", "--baseline=x.json"][..],
+        &["--no-baseline", "--write-baseline"],
+    ] {
+        let (code, _, stderr) = run(check_in(&dir, &[&["mods"][..], flags].concat()));
+        assert_eq!(code, Some(2), "{flags:?}");
+        assert!(stderr.contains("cannot be used with"), "{flags:?}: {stderr}");
+    }
+    assert!(!dir.join("odooscan-baseline.json").exists());
+}
+
 /// Dropping `@api.multi` moves the lines below it, and `with_user` the columns after it.
 const MOVED: &str = "from odoo import api, models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    @api.multi\n    def f(self, q, user):\n        self._cr.execute('SELECT %s' % q)\n        return self.sudo(user).flush()\n";
 
