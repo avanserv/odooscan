@@ -38,3 +38,27 @@ again with `--write-baseline` drops the fixed findings too, but also records eve
 `--no-baseline` ignores the baseline, the `baseline` key included, for one run, so its findings are
 reported and `--fix` and `--diff` rewrite them. It cannot be combined with `--baseline` or
 `--write-baseline`.
+
+## Checking what a branch changes
+
+`oscn check --since <ref>` reports only the findings on lines added or changed since the merge
+base of the ref and `HEAD`, such as `--since main` on a feature branch. The whole project is still
+indexed, so cross-module rules see everything; only the report is narrowed. Run it inside the
+repository, since git finds the base from the current directory.
+
+- Uncommitted edits count, as the working tree is compared with the base, and an untracked file
+  that git does not ignore counts as changed on every line.
+- A finding whose data flow passes through a changed line counts, as does one with a related
+  location on a changed line, such as an untranslated entry of an OD803 finding. Changing the
+  assignment a tainted value goes through reports the query it reaches.
+- A file git shows as binary, including a text file `.gitattributes` marks `-diff` or `binary`,
+  marks nothing, so its findings count as on unchanged lines.
+- A deleted line marks nothing, so removing a sanitizer reports nothing unless a line the flow
+  passes through changed too.
+- With a baseline, the counts go to the findings on unchanged lines first, so a third copy of a
+  finding recorded twice is reported when it is the one on a changed line.
+
+A notice counts the findings left out on unchanged lines. `--fix` and `--diff` rewrite only the
+reported findings. `--since` exits 2 when git fails: before scanning when it cannot find the base,
+as on an unknown ref, outside a repository or with no history shared with `HEAD`, and after
+scanning when it cannot list the changes. It cannot be combined with `--write-baseline`.
