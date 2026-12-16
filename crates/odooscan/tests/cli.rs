@@ -638,6 +638,99 @@ fn a_fetch_runs_no_fsmonitor_hook() {
     assert!(!ran.exists(), "{stderr}");
 }
 
+/// An HTTP remote on the loopback that answers every request with a demand for credentials, and
+/// the `Authorization` header of each request, empty when it had none.
+#[cfg(unix)]
+fn asking_remote() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::{Arc, Mutex};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/odoo.git", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(vec![]));
+    let record = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let record = Arc::clone(&record);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(&stream);
+                let mut authorization = String::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && !line.trim().is_empty() {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        value.trim().clone_into(&mut authorization);
+                    }
+                    line.clear();
+                }
+                record.lock().unwrap().push(authorization);
+                let _ = (&stream).write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"odoo\"\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            });
+        }
+    });
+    (url, seen)
+}
+
+/// `oscn check` fetching from `remote` with git reading only `config`, and no proxy between them.
+#[cfg(unix)]
+fn fetched_over_http(dir: &Path, remote: &str, config: &str) -> Command {
+    let file = dir.join("gitconfig");
+    fs::write(&file, config).unwrap();
+    let mut command = port_fetched(&dir.join("unused"), &dir.join("cache"), "18.0");
+    command
+        .env("ODOOSCAN_ODOO_REMOTE", remote)
+        .env("GIT_CONFIG_GLOBAL", &file)
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    for var in ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
+        command.env_remove(var);
+    }
+    command
+}
+
+/// The askpass blocks for longer than the 60 s deadline of `ls-remote`, so a run that reached it
+/// would end past 30 s.
+#[cfg(unix)]
+#[test]
+fn a_remote_asking_for_credentials_fails_at_once_without_an_askpass() {
+    let dir = scratch("target_fetch_askpass");
+    let (remote, _) = asking_remote();
+    let (mark, askpass) = (dir.join("asked"), dir.join("askpass"));
+    script(&askpass, &format!("touch '{}'\nsleep 120", mark.display()));
+    let mut command = fetched_over_http(&dir, &remote, &format!("[core]\n\taskPass = {}\n", askpass.display()));
+    command.env("GIT_ASKPASS", &askpass).env("SSH_ASKPASS", &askpass);
+    let start = std::time::Instant::now();
+    let (code, _, stderr) = run(command);
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("(git ls-remote failed: "), "{stderr}");
+    assert!(!mark.exists(), "{stderr}");
+}
+
+/// Emptying the askpass must not stop a helper that holds a mirror's credentials from giving them.
+#[cfg(unix)]
+#[test]
+fn a_credential_helper_still_answers_a_remote_that_asks() {
+    let dir = scratch("target_fetch_helper");
+    let (remote, seen) = asking_remote();
+    let helper = dir.join("helper");
+    script(
+        &helper,
+        "cat > /dev/null\nif [ \"$1\" = get ]; then printf 'username=u\\npassword=p\\n'; fi",
+    );
+    let command = fetched_over_http(
+        &dir,
+        &remote,
+        &format!("[credential]\n\thelper = {}\n", helper.display()),
+    );
+    let (code, _, stderr) = run(command);
+    assert_eq!(code, Some(2), "{stderr}");
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|a| a == "Basic dTpw"), "{seen:?}\n{stderr}");
+}
+
 /// The arguments the `ssh` first on `PATH` and the configured ssh command get for an ssh remote,
 /// both fakes that record them and fail, so that nothing leaves the machine.
 #[cfg(unix)]
