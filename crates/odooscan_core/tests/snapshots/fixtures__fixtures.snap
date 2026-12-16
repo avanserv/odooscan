@@ -1005,6 +1005,8 @@ custom/legacy14/models/badge.py:18:63: OD218 _inherits delegates to 'currency_id
 custom/legacy14/models/badge.py:27:90: OD218 _inherits delegates to 'model_id', which must be required with ondelete 'cascade' or 'restrict'; give it ondelete="cascade"
 custom/legacy14/models/ledger.py:16:47: OD224 l.create_date: legacy_ledger has no such column, since legacy.ledger.create_date is not created, as legacy.ledger sets _log_access to False; drop it from the query, or log access on the model
 custom/legacy14/models/ledger.py:16:62: OD224 l.__last_update: legacy_ledger has no such column, since legacy.ledger.__last_update is computed by the ORM, not stored; read it through the ORM
+custom/legacy14/models/ledger.py:25:24: OD125 track_visibility= is deprecated from saas~13.4; use tracking=
+custom/legacy14/models/ledger.py:25:41: OD219 'memo' sets track_visibility, but legacy.journal does not inherit mail.thread, so Odoo ignores it and logs a warning; inherit mail.thread or remove track_visibility
 custom/legacy14/models/res_partner.py:7:43: OD216 'type' is required, so Odoo refuses ondelete 'set null' for the selection_add value 'site'; give it 'cascade', 'set default' or a function
 custom/legacy14/models/res_partner.py:11:34: OD219 'stage' sets tracking, but res.partner does not inherit mail.thread, so Odoo ignores it and logs a warning; inherit mail.thread or remove tracking
 custom/legacy14/models/res_partner.py:22:9: OD223 _compute_initials() can leave 'initials' unassigned on a record, so reading it raises ValueError; assign it on every path through the loop, False when there is no value

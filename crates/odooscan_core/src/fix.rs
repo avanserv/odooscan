@@ -127,31 +127,115 @@ fn judge(bytes: &[u8], edits: &[Edit], accepted: &[&Edit]) -> Outcome {
 /// The edit that removes `start..end` with its whole line, terminator included, when nothing but
 /// blanks shares the line with it.
 pub fn remove_line(src: &str, start: usize, end: usize) -> Option<Edit> {
-    let text = src.get(start..end)?;
-    if text.contains(['\n', '\r']) {
+    let line_start = indent_start(src, start, end)?;
+    let rest = &src[end..];
+    let trail = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    let line_end = end + trail + terminator(&rest[trail..])?;
+    Some(removal(src, line_start, line_end))
+}
+
+/// Comment words that a tool reads as a directive about the line the comment ends, or, on a line of
+/// its own, about the lines after it. A type checker reads `type:` only where the comment starts,
+/// which `directive` checks apart, as prose holds the word elsewhere.
+const DIRECTIVES: &[&str] = &[
+    "noqa",
+    "pylint:",
+    "fmt:",
+    "yapf:",
+    "isort:",
+    "nosec",
+    "nosemgrep",
+    "noinspection",
+    "cspell:",
+    "codespell:",
+    "spell-checker:",
+    "pyright:",
+    "mypy:",
+    "pytype:",
+    "pyre-ignore",
+    "pyre-fixme",
+    "ruff:",
+    "autopep8:",
+    "pragma",
+    "odooscan:",
+];
+
+/// Comment words of a directive about the line after the comment, as `pylint: disable-next=` and
+/// `cspell:disable-next-line`, which still mean that line when the line of the comment goes.
+const NEXT_LINE_DIRECTIVES: &[&str] = &["disable-next", "next-line"];
+
+/// The edit that removes `start..end` when only blanks precede it on its line and only blanks and
+/// a `#` comment follow it: the node and those blanks, so that the comment stays at the indent of
+/// the node. A directive goes with the whole line instead, since standing alone it would cover the
+/// next line, as an `odooscan: ignore` does. None for a directive about the next line, which no
+/// place of the comment keeps on it.
+pub fn remove_before_comment(src: &str, start: usize, end: usize) -> Option<Edit> {
+    let line_start = indent_start(src, start, end)?;
+    let rest = &src[end..];
+    let after = rest.trim_start_matches([' ', '\t']);
+    let comment_start = end + rest.len() - after.len();
+    if !after.starts_with('#') {
+        return None;
+    }
+    let comment = &after[..after.find(['\n', '\r']).unwrap_or(after.len())];
+    let lower = comment.to_ascii_lowercase();
+    if NEXT_LINE_DIRECTIVES.iter().any(|d| lower.contains(d)) {
+        return None;
+    }
+    if !directive(comment) {
+        return Some(removal(src, start, comment_start));
+    }
+    let comment_end = comment_start + comment.len();
+    let line_end = comment_end + terminator(&src[comment_end..])?;
+    Some(removal(src, line_start, line_end))
+}
+
+/// Whether `comment`, from its `#`, starts with `type:` or holds a word of `DIRECTIVES`, in any
+/// case. `odooscan:` and `noqa` count after any character, as `suppress.rs` reads them.
+fn directive(comment: &str) -> bool {
+    let lower = comment.to_ascii_lowercase();
+    if lower[1..].trim_start_matches([' ', '\t']).starts_with("type:") {
+        return true;
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    DIRECTIVES.iter().any(|d| {
+        let anywhere = matches!(*d, "odooscan:" | "noqa");
+        lower.match_indices(d).any(|(at, _)| {
+            (anywhere || !word(lower[..at].chars().next_back()))
+                && (d.ends_with(':') || !word(lower[at + d.len()..].chars().next()))
+        })
+    })
+}
+
+/// The start of the line of `start..end`, when the node spans one line and only blanks precede it.
+fn indent_start(src: &str, start: usize, end: usize) -> Option<usize> {
+    if src.get(start..end)?.contains(['\n', '\r']) {
         return None;
     }
     let line_start = src[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
-    let blank = |s: &str| s.bytes().all(|b| matches!(b, b' ' | b'\t'));
-    if !blank(&src[line_start..start]) {
-        return None;
+    src[line_start..start]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t'))
+        .then_some(line_start)
+}
+
+/// The length of the line terminator that `rest` starts with, when it starts with one or is empty.
+fn terminator(rest: &str) -> Option<usize> {
+    match rest.as_bytes() {
+        [b'\r', b'\n', ..] => Some(2),
+        [b'\n' | b'\r', ..] => Some(1),
+        [] => Some(0),
+        _ => None,
     }
-    let rest = &src[end..];
-    let trail = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-    let after = &rest[trail..];
-    let terminator = match after.as_bytes() {
-        [b'\r', b'\n', ..] => 2,
-        [b'\n' | b'\r', ..] => 1,
-        [] => 0,
-        _ => return None,
-    };
-    let line_end = end + trail + terminator;
-    Some(Edit {
-        start: line_start,
-        end: line_end,
-        expected: src[line_start..line_end].to_owned(),
+}
+
+fn removal(src: &str, start: usize, end: usize) -> Edit {
+    Edit {
+        start,
+        end,
+        expected: src[start..end].to_owned(),
         replacement: String::new(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -316,5 +400,90 @@ mod tests {
     fn a_node_sharing_its_line_stays() {
         assert_eq!(removed("    @api.multi  # keep\n", "@api.multi"), None);
         assert_eq!(removed("    x; @api.multi\n", "@api.multi"), None);
+    }
+
+    fn uncommented(src: &str, node: &str) -> Option<String> {
+        let start = src.find(node).unwrap();
+        let removal = Fix::single(remove_before_comment(src, start, start + node.len())?);
+        Some(applied(src, &[&removal]).0)
+    }
+
+    #[test]
+    fn a_comment_after_the_node_keeps_its_place() {
+        let src = "class A:\n    @api.multi  # batch\n    def f(self):\n";
+        assert_eq!(
+            uncommented(src, "@api.multi").unwrap(),
+            "class A:\n    # batch\n    def f(self):\n"
+        );
+        // A type checker reads `type:` only at the start of the comment.
+        assert_eq!(
+            uncommented("    @api.multi  # return type: dict\n", "@api.multi").unwrap(),
+            "    # return type: dict\n"
+        );
+        let crlf = "    @api.multi\t# pragmatic\r\n    def f(self):\r\n";
+        assert_eq!(
+            uncommented(crlf, "@api.multi").unwrap(),
+            "    # pragmatic\r\n    def f(self):\r\n"
+        );
+    }
+
+    #[test]
+    fn a_directive_after_the_node_goes_with_the_line() {
+        for comment in [
+            "# noqa",
+            "# NOQA: E501",
+            "# type: ignore",
+            "# pylint: disable=W0101",
+            "# fmt: skip",
+            "# yapf: disable",
+            "# isort: skip",
+            "# nosec",
+            "# nosemgrep: python.lang.x",
+            "# noinspection PyUnresolvedReferences",
+            "# cspell:disable-line",
+            "# codespell:ignore",
+            "# pyright: ignore[reportCallIssue]",
+            "#type: ignore",
+            "# pytype: disable=attribute-error",
+            "# pyre-ignore[16]",
+            "# pyre-fixme[6]: batch",
+            "# autopep8: off",
+            "# pragma: no cover",
+            "# odooscan: ignore[OD107]",
+            "# batch, noqa",
+            "# xnoqa: OD107",
+            "# see_odooscan: ignore",
+        ] {
+            let src = format!("    @api.multi  {comment}\r\n    def f(self):\r\n");
+            assert_eq!(
+                uncommented(&src, "@api.multi").unwrap(),
+                "    def f(self):\r\n",
+                "{comment}"
+            );
+        }
+        assert_eq!(uncommented("x\n@api.multi # noqa", "@api.multi").unwrap(), "x\n");
+    }
+
+    #[test]
+    fn a_directive_about_the_next_line_keeps_the_node() {
+        for comment in [
+            "# pylint: disable-next=unused-argument",
+            "# cspell:disable-next-line",
+            "# spell-checker: Disable-Next-Line",
+        ] {
+            let src = format!("    @api.multi  {comment}\n    def f(self):\n");
+            assert_eq!(uncommented(&src, "@api.multi"), None, "{comment}");
+        }
+    }
+
+    #[test]
+    fn code_beside_the_node_keeps_the_comment_from_it() {
+        assert_eq!(uncommented("    @api.multi x  # batch\n", "@api.multi"), None);
+        assert_eq!(uncommented("    x; @api.multi  # batch\n", "@api.multi"), None);
+    }
+
+    #[test]
+    fn a_node_without_a_comment_after_it_is_left_to_remove_line() {
+        assert_eq!(uncommented("    @api.multi\n", "@api.multi"), None);
     }
 }

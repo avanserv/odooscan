@@ -22,6 +22,7 @@ class LegacyJournal(models.Model):  # odooscan: ignore[OD401]
     _description = "Legacy journal"
 
     name = fields.Char()
+    memo = fields.Text(track_visibility="onchange")
 
 
 class LedgerStamp:
