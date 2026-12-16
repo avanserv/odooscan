@@ -6,12 +6,19 @@ writes nothing.
 
 ```sh
 oscn check path/to/module --addons-path ~/repos/odoo/odoo --diff > fixes.patch
-patch -p1 < fixes.patch    # writes what --fix writes, with two exceptions
+patch -p1 < fixes.patch    # writes what --fix writes, with the exceptions below
 ```
 
-`patch` also writes a file that `--fix` finds it must leave alone only when it tries the write, as
-one of another user, and under root it misses a read-only file, which `--diff` leaves out and
-`--fix` writes. [What is fixed](#what-is-fixed) lists the skips.
+On Linux, `--diff` reads the ids, the groups and the capabilities of the user running it from
+`/proc`, and leaves out each file that `--fix` leaves alone unless only trying the write reveals
+the refusal; on a mount that sets the group or owner of a new file itself, as `grpid`, vfat, CIFS
+with `gid=` or WSL drvfs, it may also leave out a file that `--fix` writes. On macOS and
+the BSDs, where only `unsafe` code reaches the ids, and on Linux in a sandbox without `/proc`,
+`--diff` reads only the metadata of the file: it then shows a file that `--fix` leaves alone, as
+one of another user, and under root leaves out a read-only file that `--fix` writes. On Windows,
+`--fix` checks no owner, group or hard link, so `--diff` misses only a refusal that the write
+reveals, as from an ACL. [What is fixed](#what-is-fixed) lists the skips and where `--diff` misses
+them.
 
 The diff names each file as the check reports it, relative to the current directory, so `patch
 -p1` applies it from that directory when every path checked is under it. The diff joins the
@@ -67,17 +74,27 @@ A file is left alone with a notice when its text changed between the check readi
 fix, or when putting the rewrite in its place would change more than its text: when the user cannot
 write it, when it has other hard links, when it belongs to another user, or when its group cannot be
 given to the rewrite. The last three are checked on Unix only. The group is in question only when
-the directory does not give it to a new file, as a setgid directory does, and any directory on BSD
-and macOS: when the user running the fix is not in it, or a user namespace, as in a rootless
-container, does not map it.
+the directory does not give it to a new file, as a setgid directory does, any directory on BSD and
+macOS, and any directory of a Linux mount with `grpid`: when the user running the fix is not in it,
+or a user namespace, as in a rootless container, does not map it.
 
 `--diff` gives the same notice and leaves the file out of the diff when its text changed, which
-both find by comparing it with what the check read, and when its mode lets no one write it or it
-has other hard links, which its metadata tells without opening it for write. Other skips and
-failures show only on a real write, so `--diff` still prints the rewrite of, for example, a file of
-another user or of a group the rewrite cannot be given, one that its mode lets others write but not
-the user running it, one that an ACL or a read-only mount protects, or one in a directory where no
-file can be created. Under root, it leaves out a read-only file that `--fix` writes.
+both find by comparing it with what the check read. On Linux it foresees the other skips without
+opening the file for write, from the mode, the owner and the group of the file and its directory,
+and from the ids, the groups and the capabilities of the user running it, which `/proc` gives. A
+refusal that only trying the write reveals, as from a read-only mount, an immutable file or a
+security module, leaves the file in the diff. So does a directory where the user cannot create a
+file, which `--fix` reports as an error. On a mount that sets the group or owner of a new file
+itself, `--diff` may leave out a file that `--fix` writes: on a `grpid` mount, one of the group of
+its directory that the user is not in; on vfat, CIFS with `uid=` or `gid=`, or WSL drvfs, one whose
+owner or group the mount gives.
+
+On macOS and the BSDs, and on Linux where `/proc` gives no ids, `--diff` leaves a file out only
+when its mode lets no one write it or it has other hard links. It then also prints the rewrite of,
+for example, a file of another user or of a group the rewrite cannot be given, or one that its mode
+lets others write but not the user running it, and under root it leaves out a read-only file that
+`--fix` writes. On Windows, `--diff` leaves a file out when its read-only attribute is set, and
+shows one that only an ACL keeps from the user.
 
 ## Exit status and flags
 
