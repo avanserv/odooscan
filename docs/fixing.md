@@ -28,6 +28,8 @@ and sets the exit status by them.
 
 ## What has a fix
 
+`oscn rules` ends the line of each of these rules with `(fixable)`, and their pages say `yes` under `Has a fix`.
+
 | Rule | Rewrite | Left alone when |
 | --- | --- | --- |
 | [OD107](rules/OD107.md) | removes `@api.multi` with its line | anything else is on the line, a comment included; `@api.one` returned a list, so it is never removed |

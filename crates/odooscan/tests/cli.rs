@@ -259,6 +259,20 @@ fn explain_suggests_rules_sharing_a_prefix() {
     assert!(stderr.contains("OD210") && stderr.contains("OD211"), "{stderr}");
 }
 
+#[test]
+fn rules_marks_the_fixable_ones() {
+    let listed = |args: &[&str]| {
+        let out = oscn(&[&["rules"][..], args].concat());
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let all = listed(&[]);
+    let line = |code: &str| all.lines().find(|l| l.starts_with(code)).unwrap().to_owned();
+    assert!(line("OD107").ends_with(" (fixable)"), "{all}");
+    assert!(!line("OD101").contains("fixable"), "{all}");
+    assert!(!listed(&["--odoo-version", "12.0"]).contains("OD107"));
+}
+
 /// `oscn check target/port17` against the fixture core, as of 18.0.
 fn port(args: &[&str]) -> Output {
     let mut all = vec!["target/port17", "--addons-path", "core", "--target-series", "18.0"];

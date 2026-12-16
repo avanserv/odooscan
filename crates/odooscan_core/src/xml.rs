@@ -7131,6 +7131,13 @@ mod tests {
         let found = renames(&facts);
         assert!(!found.is_empty(), "{text}");
         let fixes: Vec<&Fix> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+        for d in found.iter().filter(|d| d.fix.is_some()) {
+            assert!(
+                crate::rules::rule(d.code).fixable(),
+                "{} fixes but is not in FIXABLE",
+                d.code
+            );
+        }
         let (out, outcomes) = crate::fix::apply(text.as_bytes(), &fixes);
         assert!(outcomes.iter().all(|o| *o == crate::fix::Outcome::Applied), "{text}");
         (String::from_utf8(out).unwrap(), found.len() - fixes.len())

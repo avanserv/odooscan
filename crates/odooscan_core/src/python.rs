@@ -12051,6 +12051,10 @@ env.cr.execute('SELECT a.module FROM t a')
         let found: Vec<&RawDiag> = facts.diags.iter().filter(|d| d.code == code).collect();
         assert!(!found.is_empty(), "{code} on {src}");
         let fixes: Vec<&Fix> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+        assert!(
+            fixes.is_empty() || crate::rules::rule(code).fixable(),
+            "{code} fixes but is not in FIXABLE"
+        );
         let (out, outcomes) = fix::apply(src.as_bytes(), &fixes);
         assert!(outcomes.iter().all(|o| *o == fix::Outcome::Applied), "{src}");
         (String::from_utf8(out).unwrap(), found.len() - fixes.len())
