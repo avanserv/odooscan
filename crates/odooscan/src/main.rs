@@ -142,6 +142,10 @@ enum Format {
     Github,
     /// A GitLab Code Quality report.
     Gitlab,
+    /// A report by file, to post as a pull or merge request comment.
+    Markdown,
+    /// A JUnit report with a test case per finding and one per clean selected rule, for a CI test view.
+    Junit,
 }
 
 /// What a scan runs with once flags and the configuration file are merged.
@@ -354,12 +358,19 @@ fn check(args: &CheckArgs) -> ExitCode {
     if args.fix {
         return fix(args, &settings, base.as_ref(), &report, &diags, &cwd, started);
     }
-    finish(args, &report, &diags, &cwd, started)
+    finish(args, &settings, &report, &diags, &cwd, started)
 }
 
 /// Prints `diags` and the summary line of the check of `report`, and exits by whether any is left.
-fn finish(args: &CheckArgs, report: &Report, diags: &[&Diagnostic], cwd: &Path, started: Instant) -> ExitCode {
-    print(args, diags, cwd);
+fn finish(
+    args: &CheckArgs,
+    settings: &Settings,
+    report: &Report,
+    diags: &[&Diagnostic],
+    cwd: &Path,
+    started: Instant,
+) -> ExitCode {
+    print(args, settings, diags, cwd);
     print_summary(args, diags);
     eprintln!(
         "{} in {} ({} indexed, {}) in {:.2?}",
@@ -428,27 +439,24 @@ fn fix(
 ) -> ExitCode {
     match fixes::write(diags, &|p| relative(cwd, p)) {
         Err(exit) => exit,
-        Ok(false) => finish(args, report, diags, cwd, started),
+        Ok(false) => finish(args, settings, report, diags, cwd, started),
         Ok(true) => {
             let fresh = scan(&settings.scan);
             match reported(settings, &fresh, base, false) {
-                Ok(left) => finish(args, &fresh, &left, cwd, started),
+                Ok(left) => finish(args, settings, &fresh, &left, cwd, started),
                 Err(exit) => exit,
             }
         }
     }
 }
 
-fn print(args: &CheckArgs, diags: &[&Diagnostic], cwd: &Path) {
+fn print(args: &CheckArgs, settings: &Settings, diags: &[&Diagnostic], cwd: &Path) {
     let rel = |p: &Path| relative(cwd, p);
     // The kind is what the upgrade summary counts, so it appears only beside one.
     let with_kind = args.scan.target_series.is_some();
     let mut stdout = std::io::stdout().lock();
     match args.format {
-        // The upgrade summary carries the same counts.
-        Format::Text if args.statistics && args.scan.target_series.is_some() => {}
-        Format::Text if args.statistics => output::print_statistics(&mut stdout, diags),
-        Format::Text => output::print_text(&mut stdout, diags, &rel, std::io::stdout().is_terminal()),
+        Format::Text => print_text_or_statistics(args, &mut stdout, diags, &rel),
         Format::Json => {
             let _ = serde_json::to_writer_pretty(&mut stdout, &output::json(diags, with_kind));
         }
@@ -459,6 +467,25 @@ fn print(args: &CheckArgs, diags: &[&Diagnostic], cwd: &Path) {
         Format::Gitlab => {
             let _ = serde_json::to_writer_pretty(&mut stdout, &output::gitlab(diags, &rel, with_kind));
         }
+        Format::Markdown => output::print_markdown(&mut stdout, diags, &rel, with_kind),
+        Format::Junit => {
+            let rules: Vec<_> = RULES.iter().filter(|r| settings.selects(r.code)).collect();
+            output::print_junit(&mut stdout, diags, &rules, &rel, with_kind);
+        }
+    }
+}
+
+fn print_text_or_statistics(
+    args: &CheckArgs,
+    out: &mut impl Write,
+    diags: &[&Diagnostic],
+    rel: &dyn Fn(&Path) -> String,
+) {
+    if !args.statistics {
+        output::print_text(out, diags, rel, std::io::stdout().is_terminal());
+    } else if args.scan.target_series.is_none() {
+        // Under a target series, the upgrade summary carries the same counts.
+        output::print_statistics(out, diags);
     }
 }
 

@@ -44,6 +44,13 @@ odooscan:
       codequality: gl-code-quality-report.json
 ```
 
+`--format junit` writes a JUnit report instead, which GitLab shows in the merge request's test
+summary when the job lists the file under `artifacts:reports:junit`. Each finding is a failing test
+case whose class is its rule, such as `OD203 unresolved-field-path`, and whose name is its file and
+message, without the line, so that the summary tells a new finding from one that moved; a repeat of
+a message in the same file gets a number, such as `(2)`. Each selected rule without a finding is a
+passing case named `no findings`.
+
 To report only what a pull request changes, as [Checking what a branch
 changes](baseline.md#checking-what-a-branch-changes) describes, check out the full history so that
 git finds the merge base, and pass the target branch to `--since`:

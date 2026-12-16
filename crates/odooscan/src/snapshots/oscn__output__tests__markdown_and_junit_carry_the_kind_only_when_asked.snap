@@ -1,0 +1,17 @@
+---
+source: crates/odooscan/src/output.rs
+expression: with
+---
+**odooscan**: 3 findings in 2 files
+
+### `bad_sale/models/sale_order.py`
+
+- **7:5** [OD126](https://avanserv.github.io/odooscan/rules/OD126/) python-api-removed, error: 'partner\_id.cde': res.partner has no field 'cde' (kind: removed)
+- **12:5** [OD111](https://avanserv.github.io/odooscan/rules/OD111/) public-route-sudo, info: route with auth='public' calls sudo() (kind: other)
+
+### `bad_sale/controllers/main.py`
+
+- **14:5** [OD701](https://avanserv.github.io/odooscan/rules/OD701/) sql-injection-flow, error: route parameter 'term' reaches the query of cr.execute() through 'query' (kind: other)
+  1. `bad_sale/controllers/main.py:11:9` route parameter 'term'
+  2. `bad_sale/controllers/main.py:12:9` query
+  3. `bad_sale/controllers/main.py:14:9` cr.execute()

@@ -381,6 +381,39 @@ fn gitlab_issues_carry_their_kind_under_a_target_series() {
 }
 
 #[test]
+fn markdown_findings_carry_their_kind_under_a_target_series() {
+    let out = port(&["--format", "markdown"]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let od126 = stdout.lines().find(|l| l.contains("[OD126](")).unwrap();
+    assert!(od126.ends_with(" (kind: removed)"), "{stdout}");
+    assert!(!stdout.contains("Findings by kind"), "{stdout}");
+    assert!(String::from_utf8(out.stderr).unwrap().contains(PORT_SUMMARY));
+    let out = check_in(
+        &fixtures(),
+        &["target/port17", "--addons-path", "core", "--format", "markdown"],
+    )
+    .output()
+    .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.starts_with("**odooscan**: 2 findings in "), "{stdout}");
+    assert!(!stdout.contains("kind:"), "{stdout}");
+}
+
+#[test]
+fn junit_failures_carry_their_kind_under_a_target_series() {
+    let out = port(&["--format", "junit"]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let doc = roxmltree::Document::parse(&stdout).unwrap();
+    let od126 = doc
+        .descendants()
+        .find(|n| n.attribute("classname") == Some("OD126 python-api-removed"))
+        .unwrap();
+    let failure = od126.children().find(|n| n.has_tag_name("failure")).unwrap();
+    assert!(failure.text().unwrap().contains("\n\nKind: removed\n\n"), "{stdout}");
+    assert!(String::from_utf8(out.stderr).unwrap().contains(PORT_SUMMARY));
+}
+
+#[test]
 fn a_target_series_conflicts_with_a_default_series() {
     let out = port(&["--odoo-version", "17.0"]);
     assert_eq!(out.status.code(), Some(2));

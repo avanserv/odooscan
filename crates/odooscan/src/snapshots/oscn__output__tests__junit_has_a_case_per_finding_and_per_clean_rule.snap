@@ -1,0 +1,49 @@
+---
+source: crates/odooscan/src/output.rs
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="odooscan" tests="8" failures="7">
+  <testsuite name="odooscan" tests="8" failures="7" errors="0" skipped="0">
+    <testcase classname="OD111 public-route-sudo" name="bad_sale/models/sale_order.py: route with auth=&apos;public&apos; calls sudo()">
+      <failure type="info" message="bad_sale/models/sale_order.py:12:5 route with auth=&apos;public&apos; calls sudo()">bad_sale/models/sale_order.py:12:5 route with auth=&apos;public&apos; calls sudo()
+
+See https://avanserv.github.io/odooscan/rules/OD111/</failure>
+    </testcase>
+    <testcase classname="OD126 python-api-removed" name="no findings"/>
+    <testcase classname="OD203 unresolved-field-path" name="bad_sale/models/sale_order.py: &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;">
+      <failure type="error" message="bad_sale/models/sale_order.py:7:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;">bad_sale/models/sale_order.py:7:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;
+
+See https://avanserv.github.io/odooscan/rules/OD203/</failure>
+    </testcase>
+    <testcase classname="OD203 unresolved-field-path" name="bad_sale/models/sale_order.py: &apos;partner_id.xyz&apos;: res.partner has no field &apos;xyz&apos;">
+      <failure type="error" message="bad_sale/models/sale_order.py:9:5 &apos;partner_id.xyz&apos;: res.partner has no field &apos;xyz&apos;">bad_sale/models/sale_order.py:9:5 &apos;partner_id.xyz&apos;: res.partner has no field &apos;xyz&apos;
+
+See https://avanserv.github.io/odooscan/rules/OD203/</failure>
+    </testcase>
+    <testcase classname="OD203 unresolved-field-path" name="bad_sale/models/sale_order.py: &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos; (2)">
+      <failure type="error" message="bad_sale/models/sale_order.py:20:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;">bad_sale/models/sale_order.py:20:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;
+
+See https://avanserv.github.io/odooscan/rules/OD203/</failure>
+    </testcase>
+    <testcase classname="OD203 unresolved-field-path" name="bad_sale/models/sale_order.py: &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos; (2) (2)">
+      <failure type="error" message="bad_sale/models/sale_order.py:25:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos; (2)">bad_sale/models/sale_order.py:25:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos; (2)
+
+See https://avanserv.github.io/odooscan/rules/OD203/</failure>
+    </testcase>
+    <testcase classname="OD203 unresolved-field-path" name="bad_sale/models/res_partner.py: &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;">
+      <failure type="error" message="bad_sale/models/res_partner.py:7:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;">bad_sale/models/res_partner.py:7:5 &apos;partner_id.cde&apos;: res.partner has no field &apos;cde&apos;
+
+See https://avanserv.github.io/odooscan/rules/OD203/</failure>
+    </testcase>
+    <testcase classname="OD701 sql-injection-flow" name="bad_sale/controllers/main.py: route parameter &apos;term&apos; reaches the query of cr.execute() through &apos;query&apos;">
+      <failure type="error" message="bad_sale/controllers/main.py:14:5 route parameter &apos;term&apos; reaches the query of cr.execute() through &apos;query&apos;">bad_sale/controllers/main.py:14:5 route parameter &apos;term&apos; reaches the query of cr.execute() through &apos;query&apos;
+
+  bad_sale/controllers/main.py:11:9 route parameter &apos;term&apos;
+  bad_sale/controllers/main.py:12:9 query
+  bad_sale/controllers/main.py:14:9 cr.execute()
+
+See https://avanserv.github.io/odooscan/rules/OD701/</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -25,12 +25,13 @@ indexed, a notice names the checked modules where most of those rules stay silen
 
 Other options:
 
-- `--format github` and `--format gitlab` are for [CI](ci.md); `json` and `sarif` for other
-  tools. A finding that stands for several places, such as each untranslated entry of
-  [OD803](rules/OD803.md), names their first 20 lines in text, `github` and `gitlab`, lists them
-  all in `json`, and lists the first 1,000 in `sarif`, following GitHub code scanning's limit of
-  1,000 locations per result, past which it rejects the whole file. `json` and `sarif` also carry
-  the fix of each finding that has one, as [Fixes in reports](fixing.md#fixes-in-reports) describes.
+- `--format github`, `gitlab` and `junit` are for [CI](ci.md); `markdown` writes a report to post
+  as a pull or merge request comment, grouped by file; `json` and `sarif` are for other tools. A finding that stands
+  for several places, such as each untranslated entry of [OD803](rules/OD803.md), names their first
+  20 lines in text, `github`, `gitlab`, `markdown` and `junit`, lists them all in `json`, and
+  lists the first 1,000 in `sarif`, following GitHub code scanning's limit of 1,000 locations per
+  result, past which it rejects the whole file. `json` and `sarif` also carry the fix of each
+  finding that has one, as [Fixes in reports](fixing.md#fixes-in-reports) describes.
 - `--select OD3` and `--ignore OD111` filter by code prefix.
 - `--exclude migrations/,tests/` hides findings in files matching gitignore-style patterns.
 - `--statistics` prints counts per rule.

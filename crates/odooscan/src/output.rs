@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
 use odooscan_core::Diagnostic;
 use odooscan_core::fix::Fix;
-use odooscan_core::rules::{Kind, RULES, Severity, rule};
+use odooscan_core::rules::{Kind, RULES, Rule, Severity, rule};
 use odooscan_core::series::Series;
 use serde::Serialize;
 use serde_json::json;
@@ -12,7 +12,7 @@ use serde_json::json;
 /// Where the release workflow publishes `docs/`.
 const DOCS: &str = "https://avanserv.github.io/odooscan/";
 
-/// How many related lines the text, GitHub and GitLab reports name. JSON lists them all.
+/// How many related lines every report but JSON and SARIF names. JSON lists them all.
 const RELATED_SHOWN: usize = 20;
 
 /// How many related locations a SARIF result lists. The cap follows GitHub code scanning's limit
@@ -363,6 +363,240 @@ fn fnv1a(parts: &[&str]) -> u64 {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
     hash
+}
+
+/// The string a unit variant serializes to, such as `removed` for a kind, as JSON writes it.
+fn serialized_name(value: impl Serialize) -> String {
+    json!(value).as_str().unwrap_or_default().to_owned()
+}
+
+/// A report to post as a pull or merge request comment: the findings by file, in the order they
+/// come, each code linking to its page.
+pub fn print_markdown(out: &mut impl Write, diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String, with_kind: bool) {
+    let mut files: Vec<(String, Vec<&Diagnostic>)> = vec![];
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for d in diags {
+        let path = rel(&d.path);
+        match index.get(&path) {
+            Some(&i) => files[i].1.push(d),
+            None => {
+                index.insert(path.clone(), files.len());
+                files.push((path, vec![d]));
+            }
+        }
+    }
+    if diags.is_empty() {
+        let _ = writeln!(out, "**odooscan**: no findings");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "**odooscan**: {} in {}",
+        count(diags.len(), "finding"),
+        count(files.len(), "file")
+    );
+    for (path, in_file) in files {
+        let _ = writeln!(out, "\n### {}\n", code_span(&path));
+        for d in in_file {
+            let related = d
+                .related_lines(RELATED_SHOWN)
+                .map(|l| format!(" ({l})"))
+                .unwrap_or_default();
+            let kind = if with_kind {
+                format!(" (kind: {})", serialized_name(kind(d)))
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "- **{}:{}** [{}]({}) {}, {}: {}{related}{kind}",
+                d.line,
+                d.column,
+                d.code,
+                help_url(d.code),
+                rule(d.code).name,
+                serialized_name(d.severity),
+                md_text(&d.message)
+            );
+            for (n, s) in d.flow.iter().enumerate() {
+                let at = format!("{}:{}:{}", rel(&s.path), s.line, s.column);
+                let _ = writeln!(out, "  {}. {} {}", n + 1, code_span(&at), md_text(&s.label));
+            }
+        }
+    }
+}
+
+/// `s` as Markdown text on one line, since a line break followed by `#`, `-` or `1.` starts a block.
+/// What GitHub would link goes in a code span, as `linked` finds it.
+fn md_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = None;
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        let token = linked(rest, prev).unwrap_or(&rest[..c.len_utf8()]);
+        if token.len() > c.len_utf8() {
+            out.push_str(&code_span(token));
+        } else if c == '\n' || c == '\r' {
+            out.push(' ');
+        } else {
+            if "\\`*_[]<>&~|".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        prev = token.chars().last();
+        rest = &rest[token.len()..];
+    }
+    out
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The mention or issue reference that `s` starts with, after `prev`: `@name(.name)*` after a
+/// non-word character, or `#` and a digit. GitHub links both everywhere but in code, a backslash
+/// does not stop it, and messages hold decorators such as `@api.model`.
+fn linked(s: &str, prev: Option<char>) -> Option<&str> {
+    let after = s.get(1..)?;
+    let end = if s.starts_with('@') && !prev.is_some_and(is_word) && after.starts_with(is_name) {
+        1 + dotted_name(after)
+    } else if s.starts_with('#') && after.starts_with(|c: char| c.is_ascii_digit()) {
+        1 + after.find(|c| !is_word(c)).unwrap_or(after.len())
+    } else {
+        return None;
+    };
+    Some(&s[..end])
+}
+
+fn is_name(c: char) -> bool {
+    is_word(c) || c == '-'
+}
+
+/// The length of the `name(.name)*` that `s` starts with.
+fn dotted_name(s: &str) -> usize {
+    let mut end = 0;
+    loop {
+        end += s[end..].find(|c| !is_name(c)).unwrap_or(s.len() - end);
+        if !(s[end..].starts_with('.') && s[end + 1..].starts_with(is_name)) {
+            return end;
+        }
+        end += 1;
+    }
+}
+
+/// `s` as a Markdown code span, fenced by more backticks than any run in it. CommonMark strips one
+/// space from each end, so the padding keeps a backtick at either end out of the fence.
+fn code_span(s: &str) -> String {
+    let longest = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if s.starts_with(['`', ' ']) || s.ends_with(['`', ' ']) {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{s}{pad}{fence}")
+}
+
+/// A JUnit report, which CI servers show as tests: a failing case per finding, in the class of its
+/// rule, and a passing one per rule in `rules` without a finding. JUnit allows one failure per case,
+/// and Jenkins and GitLab compare runs by case, so a finding is a case of its own.
+pub fn print_junit(
+    out: &mut impl Write,
+    diags: &[&Diagnostic],
+    rules: &[&Rule],
+    rel: &dyn Fn(&Path) -> String,
+    with_kind: bool,
+) {
+    let mut by_rule: HashMap<&str, Vec<&Diagnostic>> = HashMap::new();
+    for d in diags {
+        by_rule.entry(d.code).or_default().push(d);
+    }
+    let failures: usize = rules.iter().filter_map(|r| by_rule.get(r.code)).map(Vec::len).sum();
+    let tests = failures + rules.iter().filter(|r| !by_rule.contains_key(r.code)).count();
+    let _ = writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    let _ = writeln!(
+        out,
+        r#"<testsuites name="odooscan" tests="{tests}" failures="{failures}">"#
+    );
+    let _ = writeln!(
+        out,
+        r#"  <testsuite name="odooscan" tests="{tests}" failures="{failures}" errors="0" skipped="0">"#
+    );
+    for r in rules {
+        // Jenkins reads a class name up to its last `.` as a package, and a rule name has none.
+        let class = xml_escape(&format!("{} {}", r.code, r.name));
+        let Some(found) = by_rule.get(r.code) else {
+            let _ = writeln!(out, r#"    <testcase classname="{class}" name="no findings"/>"#);
+            continue;
+        };
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        let mut taken: HashSet<String> = HashSet::new();
+        for d in found {
+            let path = rel(&d.path);
+            // The name leaves the line out so that a case keeps its name when lines shift, and
+            // numbers repeats of a message in a file, as `gitlab` does. A number is skipped when a
+            // message ending in ` (2)` already holds that name, so every name stays unique.
+            let base = format!("{path}: {}", d.message);
+            let nth = seen.entry(base.clone()).or_default();
+            let name = loop {
+                *nth += 1;
+                let name = match *nth {
+                    1 => base.clone(),
+                    n => format!("{base} ({n})"),
+                };
+                if taken.insert(name.clone()) {
+                    break name;
+                }
+            };
+            let line = format!("{path}:{}:{} {}", d.line, d.column, d.message);
+            let kind = if with_kind {
+                format!("\n\nKind: {}", serialized_name(kind(d)))
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "{line}{}{}{kind}\n\nSee {}",
+                flow_lines(d, rel, "  "),
+                related_paragraph(d),
+                help_url(d.code)
+            );
+            let _ = writeln!(
+                out,
+                r#"    <testcase classname="{class}" name="{}">"#,
+                xml_escape(&name)
+            );
+            let _ = writeln!(
+                out,
+                r#"      <failure type="{}" message="{}">{}</failure>"#,
+                serialized_name(d.severity),
+                xml_escape(&line),
+                xml_escape(&text)
+            );
+            let _ = writeln!(out, "    </testcase>");
+        }
+    }
+    let _ = writeln!(out, "  </testsuite>");
+    let _ = writeln!(out, "</testsuites>");
+}
+
+/// `s` as XML text or an attribute value. A character XML 1.0 forbids even as a reference, such as
+/// a control character from a source file, becomes U+FFFD, since a parser rejects the whole file.
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => out.push('\u{fffd}'),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -754,6 +988,128 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
         let diags: Vec<_> = diags.iter().collect();
         assert_eq!(gitlab(&diags, &rel, true)[0]["kind"], "upstream");
         assert!(gitlab(&diags, &rel, false)[0].get("kind").is_none());
+    }
+
+    fn markdown(diags: &[&Diagnostic], with_kind: bool) -> String {
+        let mut out = vec![];
+        print_markdown(&mut out, diags, &rel, with_kind);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn markdown_groups_by_file_and_links_each_code() {
+        let diags = diags();
+        // A finding in the first file after one in the second, so that grouping has work to do.
+        let md = markdown(&[&diags[0], &diags[2], &diags[1]], false);
+        for d in &diags {
+            assert!(md.contains(&format!("[{}]({})", d.code, help_url(d.code))), "{md}");
+        }
+        insta::assert_snapshot!(md);
+        assert_eq!(markdown(&[], false), "**odooscan**: no findings\n");
+    }
+
+    #[test]
+    fn markdown_names_related_lines_as_text_does() {
+        let diags = untranslated(2);
+        assert!(markdown(&[&diags], false).contains("source language (lines 10, 20)\n"));
+    }
+
+    #[test]
+    fn md_text_escapes_markup_and_fences_mentions() {
+        assert_eq!(md_text("the <tree> view"), r"the \<tree\> view");
+        assert_eq!(md_text("partner_id"), r"partner\_id");
+        assert_eq!(md_text("@api.model on create()"), "`@api.model` on create()");
+        assert_eq!(md_text("@api. and @"), "`@api`. and @");
+        assert_eq!(md_text("name@fr and (@odoo)"), "name@fr and (`@odoo`)");
+        assert_eq!(md_text("see #123, #12ab and # 1"), "see `#123`, `#12ab` and # 1");
+        assert_eq!(md_text("a\n# b\r\n---"), "a # b  ---");
+        assert_eq!(code_span("bad`sale/a.py"), "``bad`sale/a.py``");
+        assert_eq!(code_span("`a``"), "``` `a`` ```");
+    }
+
+    fn junit(diags: &[&Diagnostic], codes: &[&str], with_kind: bool) -> String {
+        let rules: Vec<_> = RULES.iter().filter(|r| codes.contains(&r.code)).collect();
+        let mut out = vec![];
+        print_junit(&mut out, diags, &rules, &rel, with_kind);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn junit_has_a_case_per_finding_and_per_clean_rule() {
+        let first = || diags().swap_remove(0);
+        let mut diags = diags();
+        let [mut other, mut repeat, mut suffixed, mut elsewhere] = [first(), first(), first(), first()];
+        (other.line, other.message) = (9, "'partner_id.xyz': res.partner has no field 'xyz'".to_owned());
+        repeat.line = 20;
+        // Its own name is the one the counter gives the repeat above.
+        (suffixed.line, suffixed.message) = (25, format!("{} (2)", suffixed.message));
+        elsewhere.path = PathBuf::from("bad_sale/models/res_partner.py");
+        diags.extend([other, repeat, suffixed, elsewhere]);
+        let codes = ["OD111", "OD126", "OD203", "OD701"];
+        let xml = junit(&diags.iter().collect::<Vec<_>>(), &codes, false);
+        insta::assert_snapshot!(xml);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let suites = doc.root_element();
+        assert_eq!(
+            (suites.attribute("tests"), suites.attribute("failures")),
+            (Some("8"), Some("7"))
+        );
+        let cases = |doc: &roxmltree::Document<'_>, class: &str| -> Vec<(String, usize)> {
+            doc.descendants()
+                .filter(|n| n.has_tag_name("testcase") && n.attribute("classname") == Some(class))
+                .map(|n| {
+                    let failures = n.children().filter(|c| c.has_tag_name("failure")).count();
+                    (n.attribute("name").unwrap().to_owned(), failures)
+                })
+                .collect()
+        };
+        let path = "bad_sale/models/sale_order.py";
+        let od203 = cases(&doc, "OD203 unresolved-field-path");
+        assert_eq!(
+            od203,
+            [
+                (format!("{path}: {}", diags[0].message), 1),
+                (format!("{path}: {}", diags[3].message), 1),
+                (format!("{path}: {} (2)", diags[0].message), 1),
+                (format!("{path}: {} (2)", diags[5].message), 1),
+                (format!("bad_sale/models/res_partner.py: {}", diags[0].message), 1),
+            ]
+        );
+        assert_eq!(cases(&doc, "OD126 python-api-removed"), [("no findings".to_owned(), 0)]);
+        // A case keeps its name when the lines above the finding change.
+        for d in &mut diags {
+            d.line += 3;
+        }
+        let shifted = junit(&diags.iter().collect::<Vec<_>>(), &codes, false);
+        let shifted = roxmltree::Document::parse(&shifted).unwrap();
+        assert_eq!(cases(&shifted, "OD203 unresolved-field-path"), od203);
+    }
+
+    #[test]
+    fn junit_escapes_markup_and_replaces_characters_xml_forbids() {
+        let mut diags = diags();
+        diags.truncate(1);
+        diags[0].message = "the <tree> view & \"name\" isn't \u{1} ok".to_owned();
+        let xml = junit(&[&diags[0]], &["OD203"], false);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let failure = doc.descendants().find(|n| n.has_tag_name("failure")).unwrap();
+        let expected = "the <tree> view & \"name\" isn't \u{fffd} ok";
+        assert!(failure.attribute("message").unwrap().ends_with(expected));
+        assert!(failure.text().unwrap().contains(expected));
+    }
+
+    #[test]
+    fn markdown_and_junit_carry_the_kind_only_when_asked() {
+        let mut diags = diags();
+        diags[0].code = "OD126";
+        let diags: Vec<_> = diags.iter().collect();
+        let with = markdown(&diags, true);
+        assert!(with.contains("cde' (kind: removed)\n"), "{with}");
+        insta::assert_snapshot!(with);
+        assert!(!markdown(&diags, false).contains("kind:"));
+        let codes = ["OD111", "OD126", "OD701"];
+        assert!(junit(&diags, &codes, true).contains("Kind: removed\n\nSee "));
+        assert!(!junit(&diags, &codes, false).contains("Kind:"));
     }
 
     #[test]
