@@ -23,6 +23,7 @@ serde_json = "1"
 similar = "3"
 toml = "1"
 regex = "1"
+winapi-util = "0.1"
 # oxc releases often and breaks its AST between minor versions, so it is pinned exactly; a bump goes
 # with an oracle run on Odoo core, like ruff.
 oxc_allocator = "=0.158.0"

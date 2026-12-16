@@ -1045,7 +1045,6 @@ fn a_read_only_file_is_left_alone_with_a_notice() {
     assert_eq!(left_beside(&models, &["x.py"]), Vec::<String>::new());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_file_with_other_hard_links_is_left_alone_with_a_notice() {
     let dir = scratch("fix_hard_link");

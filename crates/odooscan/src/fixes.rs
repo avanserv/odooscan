@@ -18,7 +18,7 @@ use crate::output::count;
 /// `--diff` foresees a skip in the words `--fix` gives.
 const NOT_WRITABLE: &str = "is not writable";
 /// The notice of a file that the rename would split from its other hard links.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const LINKED: &str = "has other hard links";
 /// The notice of a file that the rename would hand to the user running the check.
 #[cfg(unix)]
@@ -84,7 +84,8 @@ fn rewrite<'d>(path: &'d Path, found: Vec<&'d Diagnostic>, rel: &dyn Fn(&Path) -
 /// Prints the rewrites of the fixes of `diags` as unified diffs, and writes nothing. Leaves out a
 /// file that `--fix` would leave alone, as far as its text, its metadata and the ids of the user
 /// running the check tell. Exits 1 when anything is reported, as a check does, so that a diff that
-/// leaves findings fails, and 2 when a file to rewrite cannot be resolved or its metadata read.
+/// leaves findings fails, and 2 when a file to rewrite cannot be resolved or its metadata or link
+/// count read.
 pub fn diff(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> ExitCode {
     show(rewrites(diags, rel), diags, rel)
 }
@@ -148,15 +149,15 @@ fn counted(diags: &[&Diagnostic], shown: usize) -> String {
 
 /// The rewrites that `--fix` would write, as far as the metadata of their files and the ids of the
 /// user tell without opening them for write, which could wake a file watcher, and whether resolving
-/// or reading the metadata of one failed, which `--fix` reports as an error. The others get the
-/// notice or the error that `write` gives.
+/// one or reading its metadata or link count failed, which `--fix` reports as an error. The others
+/// get the notice or the error that `write` gives.
 fn foreseen<'d>(rewrites: Vec<Rewrite<'d>>, rel: &dyn Fn(&Path) -> String) -> (Vec<Rewrite<'d>>, bool) {
     let ids = Ids::read();
     let (mut shown, mut failed) = (Vec::new(), false);
     for r in rewrites {
         let refusal = target(r.path).and_then(|(path, original)| match &ids {
             Some(ids) => ids.refusal(&path, &original),
-            None => Ok(kept_unopened(&original)),
+            None => kept_unopened(&path, &original),
         });
         match refusal {
             Ok(None) => shown.push(r),
@@ -198,7 +199,7 @@ pub fn write(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String) -> Result<boo
 /// and a link its target. Returns why the file was left alone, when it was.
 fn replace(path: &Path, bytes: &[u8]) -> io::Result<Option<&'static str>> {
     let (path, original) = target(path)?;
-    if let Some(why) = kept(&path, &original) {
+    if let Some(why) = kept(&path, &original)? {
         return Ok(Some(why));
     }
     let (temp, file) = create_beside(&path)?;
@@ -229,22 +230,22 @@ fn put(path: &Path, temp: &Path, file: File, original: &Metadata, bytes: &[u8]) 
 /// user running the check cannot write would bypass its mode, and replacing one with other hard
 /// links would split it from them. Skipping a read-only file also spares the cleanup a read-only
 /// temporary file, which Windows refuses to remove.
-fn kept(path: &Path, original: &Metadata) -> Option<&'static str> {
+fn kept(path: &Path, original: &Metadata) -> io::Result<Option<&'static str>> {
     if OpenOptions::new().write(true).open(path).is_err() {
-        return Some(NOT_WRITABLE);
+        return Ok(Some(NOT_WRITABLE));
     }
-    linked(original)
+    linked(path, original)
 }
 
-/// What `kept` says, from the mode and the link count of `original` alone, where `Ids` cannot be
+/// What `kept` says, from the mode and the link count of the file alone, where `Ids` cannot be
 /// read. Neither tells who runs the check nor what else refuses the write, so the diff still shows,
 /// for example, a file that others may write but not the user, or that an ACL or a read-only mount
 /// protects, and leaves out a read-only file even for root, which `--fix` run as root writes.
-fn kept_unopened(original: &Metadata) -> Option<&'static str> {
+fn kept_unopened(path: &Path, original: &Metadata) -> io::Result<Option<&'static str>> {
     if original.permissions().readonly() {
-        return Some(NOT_WRITABLE);
+        return Ok(Some(NOT_WRITABLE));
     }
-    linked(original)
+    linked(path, original)
 }
 
 /// Who runs the check, as Linux sees them when it checks a write and a `fchown`: the filesystem ids,
@@ -435,15 +436,27 @@ fn refused(ids: &Ids, facts: &Facts) -> Option<&'static str> {
     (!ids.chown && !ids.is_in(file.gid)).then_some(NOT_IN_GROUP)
 }
 
+/// Whether the file at the canonical `path`, of metadata `original`, has other hard links.
 #[cfg(unix)]
-fn linked(original: &Metadata) -> Option<&'static str> {
+fn linked(_: &Path, original: &Metadata) -> io::Result<Option<&'static str>> {
     use std::os::unix::fs::MetadataExt;
-    (original.nlink() > 1).then_some(LINKED)
+    Ok((original.nlink() > 1).then_some(LINKED))
 }
 
-#[cfg(not(unix))]
-fn linked(_: &Metadata) -> Option<&'static str> {
-    None
+/// Windows keeps the link count out of `Metadata` until `MetadataExt::number_of_links`, unstable
+/// under `windows_by_handle` (rust-lang/rust#63010), lands, so it is asked of a handle. The handle
+/// has no read or write right, as the one `std::fs::metadata` opens, so it fails only where
+/// `target` would have.
+#[cfg(windows)]
+fn linked(path: &Path, _: &Metadata) -> io::Result<Option<&'static str>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = OpenOptions::new().access_mode(0).open(path)?;
+    Ok((winapi_util::file::information(&file)?.number_of_links() > 1).then_some(LINKED))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn linked(_: &Path, _: &Metadata) -> io::Result<Option<&'static str>> {
+    Ok(None)
 }
 
 /// A new file beside `path`, under a name that no file there has: opening an existing one would
@@ -684,6 +697,23 @@ mod tests {
                 Err(Some(5))
             )
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_hard_link_is_counted_from_either_name() {
+        let dir = scratch("hard-link");
+        let (path, other) = (dir.join("x.py"), dir.join("y.py"));
+        std::fs::write(&path, "a = 1\n").unwrap();
+        let count = |p: &Path| {
+            let (p, original) = target(p).unwrap();
+            linked(&p, &original).unwrap()
+        };
+        let alone = count(&path);
+        std::fs::hard_link(&path, &other).unwrap();
+        let both = (count(&path), count(&other));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((alone, both), (None, (Some(LINKED), Some(LINKED))));
     }
 
     /// No CLI run reaches a failure of `target` after `rewrite` read the file, so `show` gets one.
