@@ -35,6 +35,10 @@ enum Command {
     },
     /// Print a rule's documentation, given its code or its name.
     Explain { rule: String },
+    /// Kill a core fetch step if oscn ends during it; oscn runs this itself.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    FetchGuard { pid: u32 },
 }
 
 /// A flag or environment variable replaces the setting of the same name in the configuration file.
@@ -194,6 +198,8 @@ fn main() -> ExitCode {
         Command::Rules { odoo_version } => rules(odoo_version),
         Command::Check(args) => check(&args),
         Command::Explain { rule } => explain(&rule),
+        #[cfg(unix)]
+        Command::FetchGuard { pid } => fetch::guard(pid),
     }
 }
 

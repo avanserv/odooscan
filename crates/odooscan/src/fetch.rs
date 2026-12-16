@@ -7,6 +7,8 @@
 
 use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -116,6 +118,10 @@ fn remote_from(var: Option<String>) -> Result<String, String> {
 /// The core checkout of `series`, fetched unless the cache holds the branch head. Offline, the
 /// commit last fetched for the branch stands in for the head.
 pub fn core(series: Series) -> Result<PathBuf, String> {
+    #[cfg(unix)]
+    if let Some(exe) = running_exe() {
+        let _ = GUARD_EXE.set(exe);
+    }
     let var = std::env::var("ODOOSCAN_ODOO_REMOTE").ok();
     let branch = series.branch();
     let series = series.name();
@@ -426,8 +432,15 @@ fn output_within(command: &mut Command, limit: Duration) -> std::io::Result<Opti
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    // A SIGTERM before the guard is spawned leaves the step unguarded and running; once spawned,
+    // the guard finds the step a sibling however late oscn ends.
+    #[cfg(unix)]
+    let guard = Guard::watch(child.id());
     let pipes = [drain(child.stdout.take()), drain(child.stderr.take())];
-    let Some(status) = wait_within(&mut child, limit)? else {
+    let waited = wait_within(&mut child, limit);
+    #[cfg(unix)]
+    drop(guard);
+    let Some(status) = waited? else {
         return Ok(None);
     };
     let closed = Instant::now() + LINGER;
@@ -451,6 +464,108 @@ fn wait_within(child: &mut Child, limit: Duration) -> std::io::Result<Option<Exi
             return Ok(None);
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// The executable a guard runs, set by `core` alone: a unit test's executable is the test harness,
+/// which knows no `fetch-guard`.
+#[cfg(unix)]
+static GUARD_EXE: OnceLock<PathBuf> = OnceLock::new();
+
+/// The image oscn runs from. An upgrade replacing the binary while oscn runs leaves its path naming
+/// a deleted file or another build; on Linux the `/proc` link still reaches the running image.
+#[cfg(target_os = "linux")]
+fn running_exe() -> Option<PathBuf> {
+    Some(PathBuf::from("/proc/self/exe"))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn running_exe() -> Option<PathBuf> {
+    std::env::current_exe().ok()
+}
+
+/// How long a guard told that its step ended may take to exit: one that ignores the byte, such as
+/// another build at the path, is killed rather than holding oscn.
+#[cfg(unix)]
+const RELEASE: Duration = Duration::from_secs(5);
+
+/// `oscn fetch-guard <step>`, which kills the step's tree when oscn ends during it. The kernel
+/// closes the guard's stdin however oscn ends, SIGKILL included, which no signal handler sees, and
+/// std has no handler without `unsafe`.
+#[cfg(unix)]
+struct Guard(Child);
+
+#[cfg(unix)]
+impl Guard {
+    fn watch(step: u32) -> Option<Self> {
+        let mut command = Command::new(GUARD_EXE.get()?);
+        // `/proc/self/exe` would otherwise stand as the name `ps` shows and `pgrep -f` matches.
+        if let Some(name) = std::env::args_os().next() {
+            command.arg0(name);
+        }
+        command
+            .arg("fetch-guard")
+            .arg(step.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+            .map(Self)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Guard {
+    /// The byte tells the guard that oscn saw the step end. oscn waits for the guard to exit,
+    /// killing it after `RELEASE`, so that no guard outlives its step.
+    fn drop(&mut self) {
+        if let Some(mut stdin) = self.0.stdin.take() {
+            let _ = stdin.write_all(b"x");
+        }
+        let _ = wait_within(&mut self.0, RELEASE);
+    }
+}
+
+/// The `fetch-guard` subcommand: kills the tree of `step` once stdin closes without a byte. It acts
+/// only on a sibling, so that a pid typed by hand is killed only when it names a process of the
+/// guard's own parent. oscn ending during the scan reparents guard and step at once, so the step's
+/// parent may match the guard's parent as read before the scan or as read after it.
+#[cfg(unix)]
+pub fn guard(step: u32) -> std::process::ExitCode {
+    // Run as `/proc/self/exe`, the guard is named `exe` in `pgrep` and `top`, whatever argv[0] says.
+    #[cfg(target_os = "linux")]
+    if let Some(name) = std::env::args_os()
+        .next()
+        .as_deref()
+        .map(Path::new)
+        .and_then(Path::file_name)
+    {
+        let _ = std::fs::write("/proc/self/comm", name.as_encoded_bytes());
+    }
+    let before = std::os::unix::process::parent_id();
+    let all = processes();
+    let after = std::os::unix::process::parent_id();
+    let sibling = all
+        .iter()
+        .any(|&(pid, parent)| pid == step && (parent == before || parent == after));
+    if sibling && abandoned(std::io::stdin().lock()) {
+        kill_tree(step);
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// Whether `input` closed before giving a byte. A read error is not taken for oscn's end, since a
+/// kill on a doubt could hit a step that oscn is still reading.
+#[cfg(unix)]
+fn abandoned(mut input: impl Read) -> bool {
+    let mut byte = [0];
+    loop {
+        match input.read(&mut byte) {
+            Ok(0) => return true,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Ok(_) | Err(_) => return false,
+        }
     }
 }
 
@@ -881,6 +996,26 @@ mod tests {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// `sleep` never reads its stdin, as a guard of another build would ignore the byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_guard_ignoring_the_byte_is_killed_after_the_release() {
+        let child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = child.id().to_string();
+        let start = Instant::now();
+        drop(Guard(child));
+        assert!(start.elapsed() < RELEASE + Duration::from_secs(5));
+        let ps = Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ps.stdout).trim(), "", "{pid} not reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_pipe_closed_without_a_byte_is_abandoned() {
+        assert!(abandoned(&b""[..]));
+        assert!(!abandoned(&b"x"[..]));
     }
 
     #[cfg(target_os = "linux")]
