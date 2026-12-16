@@ -88,7 +88,11 @@ or `~/.cache/odooscan`. On Windows, a cache in a deep directory may need `git co
 core.longpaths true`. `ODOOSCAN_ODOO_REMOTE` replaces `https://github.com/odoo/odoo`, for a mirror
 or a local clone. An ssh remote never prompts, gives up on a host that does not answer within 30
 seconds and drops a connection silent for about 45 seconds, unless `GIT_SSH_COMMAND`, `GIT_SSH` or
-`core.sshCommand` says how to run ssh.
+`core.sshCommand` says how to run ssh; an ssh run that way may still ask for a passphrase. Git
+itself never prompts for a user name or password, ignoring `GIT_ASKPASS`, `core.askPass` and
+`SSH_ASKPASS`, so a remote that asks fails at once, even when an askpass program would answer it:
+keep such credentials in a credential helper. A credential helper still gives what it holds, and
+one that opens its own window stalls the step until its deadline.
 
 Resolving the head gives up after a minute, and the fetch and the checkout after 30 minutes each; a
 step that runs out of time is killed with every process still running under it. A transfer also

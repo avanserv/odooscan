@@ -585,7 +585,9 @@ fn kill_tree(root: u32) {
 /// Git in `dir` alone: no repository above it, none the caller's environment names, and none of
 /// the user's hooks, the fsmonitor one included, which `core.hooksPath` does not cover. That one
 /// is emptied rather than set to `false`, which Git 2.35.1 and earlier run as a hook program. A
-/// remote that asks for credentials fails rather than waiting on a prompt nobody may see.
+/// remote that asks for credentials fails rather than waiting on a prompt nobody may see: the
+/// askpass is emptied, which also overrides `core.askPass` and `SSH_ASKPASS` for git's own prompt,
+/// while a credential helper still answers. An ssh command the user chose may still prompt.
 fn command(dir: &Path) -> Command {
     let mut command = isolated(dir);
     if !ssh_chosen(dir) {
@@ -608,7 +610,12 @@ fn isolated(dir: &Path) -> Command {
     if let Some(parent) = dir.parent() {
         command.env("GIT_CEILING_DIRECTORIES", parent);
     }
-    command.env("GIT_TERMINAL_PROMPT", "0").arg("-C").arg(dir);
+    // An unset GIT_ASKPASS falls back to core.askPass and SSH_ASKPASS; an empty one stops the chain.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .arg("-C")
+        .arg(dir);
     command
 }
 
@@ -772,6 +779,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).starts_with("git version"));
+    }
+
+    #[test]
+    fn no_step_runs_a_password_prompt() {
+        use std::ffi::OsStr;
+        let command = isolated(Path::new("core"));
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(
+            envs.contains(&(OsStr::new("GIT_ASKPASS"), Some(OsStr::new("")))),
+            "{envs:?}"
+        );
+        assert!(
+            envs.contains(&(OsStr::new("GIT_TERMINAL_PROMPT"), Some(OsStr::new("0")))),
+            "{envs:?}"
+        );
     }
 
     #[test]
