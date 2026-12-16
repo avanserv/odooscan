@@ -486,8 +486,11 @@ fn dotted_name(s: &str) -> usize {
 }
 
 /// `s` as a Markdown code span, fenced by more backticks than any run in it. CommonMark strips one
-/// space from each end, so the padding keeps a backtick at either end out of the fence.
+/// space from each end, so the padding keeps a backtick at either end out of the fence. A file name
+/// may hold a line break, which would end the list item, so control characters become spaces.
 fn code_span(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let s = s.as_str();
     let longest = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
     let pad = if s.starts_with(['`', ' ']) || s.ends_with(['`', ' ']) {
@@ -1025,6 +1028,7 @@ bad_sale/i18n/fr.po:10:1: OD803 22 of 40 messages are untranslated, so Odoo show
         assert_eq!(md_text("a\n# b\r\n---"), "a # b  ---");
         assert_eq!(code_span("bad`sale/a.py"), "``bad`sale/a.py``");
         assert_eq!(code_span("`a``"), "``` `a`` ```");
+        assert_eq!(code_span("a\n# b\r.py"), "`a # b .py`");
     }
 
     fn junit(diags: &[&Diagnostic], codes: &[&str], with_kind: bool) -> String {
