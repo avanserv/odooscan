@@ -1011,6 +1011,7 @@ custom/legacy14/models/res_partner.py:22:9: OD223 _compute_initials() can leave 
 custom/legacy14/models/res_partner.py:33:41: OD220 'stamped_on' has the label 'Create Date' of field 'create_date' of res.partner, so Odoo logs a warning and users cannot tell them apart; give it another string
 custom/legacy14/models/res_partner.py:35:41: OD220 'touched_on' has the label 'Last Modified on' of field '__last_update' of res.partner, so Odoo logs a warning and users cannot tell them apart; give it another string
 custom/legacy14/models/upgrade.py:7:49: OD125 track_visibility= is deprecated from saas~13.4; use tracking=
+custom/legacy14/models/upgrade.py:7:66: OD219 'x_manager_id' sets track_visibility, but res.partner does not inherit mail.thread, so Odoo ignores it and logs a warning; inherit mail.thread or remove track_visibility
 custom/legacy14/models/upgrade.py:13:34: OD125 the context key force_company is ignored from saas~13.1; use with_company(company)
 custom/legacy14/security/rules.xml:4:36: OD210 'no_legacy_field': legacy.ledger has no field 'no_legacy_field'
 custom/legacy14/security/rules.xml:24:36: OD210 'no_supplied': legacy.ledger has no field 'no_supplied'
@@ -1959,6 +1960,7 @@ custom/saas181/data/res.partner-translated.csv:1:1: OD309 res.partner has no fie
 custom/saas181/data/translated.xml:5:9: OD309 res.partner has no field 'name@fr'
 custom/saas181/models/res_partner.py:7:5: OD117 @api.model on create() makes Odoo call it once per record; decorate it with @api.model_create_multi and take a list of dicts
 custom/saas181/models/upgrade.py:7:49: OD125 track_visibility= is ignored from saas~18.1; use tracking=
+custom/saas181/models/upgrade.py:7:66: OD219 'x_manager_id' sets track_visibility, but res.partner does not inherit mail.thread, so Odoo ignores it and logs a warning; inherit mail.thread and use tracking instead, or remove track_visibility
 custom/saas181/models/upgrade.py:10:14: OD125 check_access_rights() is deprecated from 18.0; use check_access()
 custom/saas181/models/upgrade.py:11:14: OD125 check_access_rights() is deprecated from 18.0; use has_access()
 custom/saas181/models/upgrade.py:12:14: OD125 check_access_rule() is deprecated from 18.0; use check_access()

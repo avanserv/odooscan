@@ -6701,6 +6701,18 @@ const REC_NAMES_SEARCH: Series = Series { major: 15, minor: 3 };
 /// `mail` accepts it from `saas~13.4`, before OD219 starts.
 const MIXIN_TRACKING: Series = Series { major: 19, minor: 3 };
 
+/// The first series where no model reads `track_visibility` (`saas~18.1`; 18.0 still reads it in
+/// `addons/mail/models/mail_thread.py:591,4473`), so only `tracking` tracks a field.
+const VISIBILITY_UNREAD: Series = Series { major: 18, minor: 1 };
+
+/// The keyword a definition asks to track the field with, and its value: `tracking` when it gives
+/// both, the keyword that outlives `track_visibility`, so a field is reported at one place.
+fn tracking_keyword(field: &FieldFact) -> Option<(&'static str, &Spanned<OptionValue>)> {
+    ["tracking", "track_visibility"]
+        .into_iter()
+        .find_map(|key| field.option(key).map(|at| (key, at)))
+}
+
 /// The first series that keeps a hierarchy in `parent_path` (`saas~11.3`; 18.0
 /// `odoo/models.py:3514-3519`, 20.0 `odoo/orm/models.py:2592-2597`). `saas~11.2` asks for
 /// `parent_left` and `parent_right`.
@@ -7787,11 +7799,13 @@ impl<'m> Ctx<'_, 'm> {
     }
 
     /// Odoo hands each attribute a field does not know to the model's `_valid_field_parameter`, and
-    /// logs a warning when it refuses it. `BaseModel` only accepts `related_sudo`; `mail.thread` and
-    /// the other models that override the method may accept `tracking`, and before saas~19.3 so
-    /// does `mail` for an abstract model.
+    /// logs a warning when it refuses it (18.0 `odoo/fields.py:525-533`, 20.0
+    /// `odoo/orm/fields.py:561-569`). `BaseModel` only accepts `related_sudo`; `mail.thread` and the
+    /// other models that override the method may accept `tracking`, and before saas~19.3 so does
+    /// `mail` for an abstract model. Only `mail.thread` reads `track_visibility` (18.0
+    /// `addons/mail/models/mail_thread.py:591`), so it is reported where `tracking` would be.
     fn tracking(&self, out: &mut Out<'m>, path: &'m Path, field: &Field<'m>, own: &FieldFact) {
-        let Some(at) = own.option("tracking") else {
+        let Some((key, at)) = tracking_keyword(own) else {
             return;
         };
         let model = field.model;
@@ -7799,12 +7813,17 @@ impl<'m> Ctx<'_, 'm> {
             && self.index.kind(model, self.scope) == Some(ModelKind::Abstract);
         if abstract_accepted
             || self.index.defines_method(model, "_valid_field_parameter", false)
-            || !self.reported_at(field, own, |f| f.option("tracking").is_some())
+            || !self.reported_at(field, own, |f| tracking_keyword(f).is_some())
         {
             return;
         }
+        let advice = if key == "track_visibility" && self.series.is_none_or(|s| s >= VISIBILITY_UNREAD) {
+            "inherit mail.thread and use tracking instead, or remove"
+        } else {
+            "inherit mail.thread or remove"
+        };
         let message = format!(
-            "'{}' sets tracking, but {model} does not inherit mail.thread, so Odoo ignores it and logs a warning; inherit mail.thread or remove tracking",
+            "'{}' sets {key}, but {model} does not inherit mail.thread, so Odoo ignores it and logs a warning; {advice} {key}",
             own.name
         );
         out.push(path, "OD219", at.pos, message);
@@ -12229,5 +12248,91 @@ class Menu(models.Model):
         assert_eq!((found[0].1.as_str(), found[0].2.as_str()), ("Other", "y"));
         let message = "path '/w' is also routed by R.x in module b, so one of the two hides the other";
         assert_eq!(found[0].3, message);
+    }
+
+    /// OD219 in the scan of `m` on `series` over the model files `files`, as line, column and
+    /// message, beside a `mail` whose `mail.thread` accepts `tracking`.
+    fn od219(series: &str, files: &[&str]) -> Vec<(u32, u32, String)> {
+        let series = Series::parse(series);
+        let python = |rel: String, source: &str| crate::project::SourceFile {
+            path: std::path::PathBuf::new(),
+            rel,
+            rank: None,
+            demo: false,
+            facts: analyze(source, series),
+            suppressions: Default::default(),
+            mentions: Default::default(),
+        };
+        let mut modules = vec![
+            crate::project::module("base", "{}"),
+            crate::project::module("mail", "{'depends': ['base']}"),
+            crate::project::module("m", "{'depends': ['mail']}"),
+        ];
+        let thread = "class Thread(models.AbstractModel):\n    _name = 'mail.thread'\n\n    \
+                      def _valid_field_parameter(self, field, name):\n        return name == 'tracking'\n";
+        modules[1]
+            .python
+            .push(python("models/mail_thread.py".to_owned(), thread));
+        for (i, source) in files.iter().enumerate() {
+            modules[2].python.push(python(format!("models/m{i}.py"), source));
+        }
+        let index = Index::build(&modules, series);
+        let diags = check_module(&index, 2, series);
+        let od219 = diags.into_iter().filter(|(_, d)| d.code == "OD219");
+        od219.map(|(_, d)| (d.pos.line, d.pos.col, d.message)).collect()
+    }
+
+    const CRATE: &str = "class Crate(models.Model):\n    _name = 'm.crate'\n";
+
+    #[test]
+    fn track_visibility_without_mail_thread_is_reported_at_its_value() {
+        let file = format!("{CRATE}    x = fields.Char(track_visibility='onchange')\n");
+        let message = "'x' sets track_visibility, but m.crate does not inherit mail.thread, so Odoo ignores it and \
+                       logs a warning; inherit mail.thread or remove track_visibility";
+        assert_eq!(od219("18.0", &[&file]), [(3, 38, message.to_owned())]);
+    }
+
+    #[test]
+    fn a_field_giving_both_tracking_keywords_is_reported_once_at_tracking() {
+        let file = format!("{CRATE}    x = fields.Char(track_visibility='always', tracking=True)\n");
+        let found = od219("18.0", &[&file]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1), (3, 57));
+        assert!(found[0].2.contains("sets tracking,"), "{found:?}");
+    }
+
+    #[test]
+    fn track_visibility_then_tracking_in_one_module_is_reported_at_the_later() {
+        let first = format!("{CRATE}    x = fields.Char(track_visibility='onchange')\n");
+        let later = "class Again(models.Model):\n    _inherit = 'm.crate'\n    x = fields.Char(tracking=True)\n";
+        let found = od219("18.0", &[&first, later]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1), (3, 30));
+        assert!(found[0].2.contains("sets tracking,"), "{found:?}");
+    }
+
+    #[test]
+    fn track_visibility_on_a_mail_thread_model_is_silent() {
+        let file = "class Crate(models.Model):\n    _name = 'm.crate'\n    _inherit = ['mail.thread']\n    \
+                    x = fields.Char(track_visibility='onchange')\n";
+        assert_eq!(od219("18.0", &[file]), []);
+    }
+
+    #[test]
+    fn track_visibility_from_saas_18_1_is_told_to_become_tracking() {
+        let file = format!("{CRATE}    x = fields.Char(track_visibility='onchange')\n");
+        let message = "'x' sets track_visibility, but m.crate does not inherit mail.thread, so Odoo ignores it and \
+                       logs a warning; inherit mail.thread and use tracking instead, or remove track_visibility";
+        assert_eq!(od219("saas~18.1", &[&file]), [(3, 38, message.to_owned())]);
+        assert_eq!(od219("20.0", &[&file]), [(3, 38, message.to_owned())]);
+    }
+
+    #[test]
+    fn track_visibility_on_an_abstract_model_is_silent_until_saas_19_3() {
+        let file = "class Mixin(models.AbstractModel):\n    _name = 'm.mixin'\n    \
+                    x = fields.Char(track_visibility='onchange')\n";
+        assert_eq!(od219("18.0", &[file]), []);
+        assert_eq!(od219("saas~19.3", &[file]).len(), 1);
+        assert_eq!(od219("20.0", &[file]).len(), 1);
     }
 }
