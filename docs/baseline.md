@@ -3,8 +3,9 @@
 `oscn check --write-baseline` records every current finding in `odooscan-baseline.json` beside the
 configuration file, and later runs given `--baseline odooscan-baseline.json` (or the `baseline`
 key) report only new ones. A finding is recorded by file, code and message, not line, so edits
-around it do not bring it back. When findings are fixed, a notice says so. `--fix` leaves the
-findings the baseline hides as they are, as [Fixing findings](fixing.md) describes.
+around it do not bring it back. When findings are fixed, a notice counts those that
+`oscn baseline prune` would drop with the same paths and settings. `--fix` leaves the findings the
+baseline hides as they are, as [Fixing findings](fixing.md) describes.
 
 `oscn baseline prune` drops the fixed findings and keeps the file shrinking. It takes the paths, the
 configuration and the flags of `check` that choose what is scanned and reported, lowers each count
@@ -22,11 +23,12 @@ to what the scan still finds and records no new finding. An entry the run cannot
   it judges few suppressions there.
 
 Some rules also depend on the series within their range, or on the addons path, so run prune with
-the `--odoo-version`, `--target-series` and addons path the baseline was written with. The notice of
-`check` run with other settings counts such entries as fixed too.
+the `--odoo-version`, `--target-series` and addons path the baseline was written with. With other
+settings, prune drops such entries as fixed, and the notice of `check` counts them.
 
 A deleted file's entries go when its module is checked. While the scan cannot read in full one of
-these files of a checked module, prune writes nothing, since that file may hide findings in others:
+these files of a checked module, prune writes nothing and `check` gives no notice of fixed findings,
+since that file may hide findings in others:
 
 - a Python file that does not decode or parse, or parses only as Python 2;
 - a JavaScript file that does not parse, or a script under `static/src` that is not UTF-8;
@@ -34,8 +36,8 @@ these files of a checked module, prune writes nothing, since that file may hide 
 - a CSV file the scan refuses, as Odoo stops the install on it.
 - any file the scan cannot open or read at all, such as one without read permission.
 
-It exits 2 then and on any other error, such as a missing or malformed baseline, bad settings or a
-failed write, and 0 otherwise, whether or not it removed anything; never 1. Writing the baseline
+Prune exits 2 then and on any other error, such as a missing or malformed baseline, bad settings or
+a failed write, and 0 otherwise, whether or not it removed anything; never 1. Writing the baseline
 again with `--write-baseline` drops the fixed findings too, but also records every new one.
 
 `--no-baseline` ignores the baseline, the `baseline` key included, for one run, so its findings are
