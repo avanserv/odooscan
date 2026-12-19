@@ -302,7 +302,8 @@ impl Ids {
 
     /// Whether the mode of `of` grants the user every one of `bits` (`0o2` write, `0o1` search) in
     /// the class they fall in, or CAP_DAC_OVERRIDE bypasses the check, as it does for both. Linux
-    /// honours the capability only over a file whose owner and group are both mapped.
+    /// honours the capability only over a file whose owner and group are both mapped. An ACL, which
+    /// std cannot read, is not followed: its mask then stands in the group bits.
     fn may(&self, of: Owned, bits: u32) -> bool {
         let group_mapped = surely_mapped(&self.gid_ranges, of.gid);
         // The user's own unmapped ids read as `OVERFLOW_ID` too. As a group it is likelier foreign,
@@ -534,7 +535,8 @@ fn create_new(temp: &Path) -> io::Result<Option<File>> {
 }
 
 /// Writes `bytes` to the new file, which only its user may open, with the group and the mode of
-/// `original` set first so that the text is never readable beyond what the original allows.
+/// `original` set first so that the text is never readable beyond what that mode allows, save through
+/// an ACL that the directory gives the file. The ACL of `original` is lost: std cannot read one.
 /// Returns why the rewrite must not replace the original, when it must not. The file is closed on
 /// return, which Windows needs before the rename. The mode comes after the group, since a change
 /// of group clears the set-id bits.
