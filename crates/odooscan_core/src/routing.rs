@@ -4,9 +4,12 @@
 //! first definition whatever an override says (18.0 `odoo/http.py:880-887`, 20.0
 //! `odoo/http/routing_map.py:345-352`).
 
+use std::collections::BTreeMap;
+
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextSize};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use serde::{Serialize, Serializer};
 
 use crate::facts::{ClassBase, ControllerFact, PyFacts, RouteDef, RouteKey, Spanned};
 use crate::index::class_file;
@@ -19,6 +22,15 @@ use crate::python::{BoundNames, Locator, declares_model, keyword, str_lit, tail_
 pub struct Table(FxHashMap<String, FxHashMap<String, Vec<ControllerFact>>>);
 
 static EMPTY: Table = Table(FxHashMap::with_hasher(FxBuildHasher));
+
+/// Sorted, as a map lists its keys in an order that also turns on how it was filled.
+impl Serialize for Table {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let addons = self.0.iter();
+        let sorted = addons.map(|(addon, files)| (addon, files.iter().collect::<BTreeMap<_, _>>()));
+        sorted.collect::<BTreeMap<_, _>>().serialize(s)
+    }
+}
 
 impl Table {
     /// The controllers of each Python file, given with its addon and its path relative to it.

@@ -1,7 +1,9 @@
 use std::fmt;
 
+use serde::Serialize;
+
 /// An Odoo release series such as 17.0, or 17.2 for saas~17.2 and 9.10 for 9.saas~10.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Series {
     pub major: u16,
     pub minor: u16,

@@ -4,6 +4,7 @@
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, CmpOp, Expr, Operator, Stmt};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::Serialize;
 
 use crate::facts::{
     ArgSlot, CallSite, FlowEdge, FlowOrigin, FlowSummary, FlowTarget, Pos, RawDiag, Receiver, RunsAs, Safe, Spanned,
@@ -18,14 +19,14 @@ use crate::series::Series;
 use crate::superuser;
 
 /// What the user controls in a tainted value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 enum Kind {
     Value,
     /// The keys of a mapping too, so that it can name any field of a record.
     Keys,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 enum Sink {
     Sql,
     Eval,
@@ -57,7 +58,7 @@ enum Sink {
 }
 
 /// The arguments of a call that a sink checks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 enum Arg {
     /// The first positional argument, or without one a keyword of `SINK_KEYWORDS`.
     First,
@@ -70,7 +71,7 @@ enum Arg {
 }
 
 /// What the argument a guard reads must be for a call to be the sink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 enum Test {
     /// A boolean literal, as `local=False` for `request.redirect()`.
     Is(bool),
@@ -85,7 +86,7 @@ enum Test {
 /// The argument at a keyword or position that tells whether a call is the sink. Before `since`
 /// the call is the sink whatever the argument: the callee lacks the parameter, or the parameter
 /// does not yet act as the test asks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct Guard {
     keyword: &'static str,
     pos: usize,
@@ -93,7 +94,7 @@ struct Guard {
     since: Option<Series>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct SinkRow {
     sink: Sink,
     arg: Arg,
@@ -107,7 +108,7 @@ struct SinkRow {
     python2: Option<Arg>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 enum Role {
     Source(Kind),
     Sink(SinkRow),
@@ -421,7 +422,7 @@ fn ends_with(pattern: &str, path: &[String]) -> bool {
 /// The rows a configuration adds to `TABLE`, matched by the same dotted patterns. They match
 /// first, so that a team's `sandbox.safe_eval` sanitizer wins over the built-in `safe_eval` sink.
 /// A configured source is read as a mapping, whose keys the user picks too.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TaintTable {
     rows: Vec<(String, Role)>,
 }
