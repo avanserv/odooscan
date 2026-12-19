@@ -6,6 +6,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 /// The prefixes of the methods Odoo runs only by a name it is given.
 pub const HOOK_PREFIXES: &[&str] = &["_compute_", "_inverse_", "_search_", "_onchange_", "onchange_"];
@@ -27,7 +28,7 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The words of some text, sorted and without repeats. They sit in one buffer, one per line, since
 /// a module holds tens of thousands and the index keeps those of every checked module.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Words {
     lines: String,
 }
@@ -66,7 +67,7 @@ impl Words {
 }
 
 /// The hook names of a file, sorted and without repeats.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mentions {
     /// The words that name a method whole.
     pub names: Vec<String>,

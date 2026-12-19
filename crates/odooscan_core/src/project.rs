@@ -6,6 +6,7 @@ use ignore::WalkBuilder;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 use crate::facts::{DataFacts, JsFacts, PoFacts, Pos, PyFacts, RawDiag, TemplateEntry, TemplateFacts};
 use crate::manifest::{self, Manifest, OdooReads, Rejection, Taken, normalize};
@@ -13,6 +14,7 @@ use crate::mentions::{Mentions, Words};
 use crate::module_state::UPGRADE_DIRS;
 use crate::rules::{RULES, Rule, UNUSED_SUPPRESSION};
 use crate::series::Series;
+use crate::stored::{self, Known, Methods};
 use crate::suppress::Suppressions;
 use crate::taint::TaintTable;
 use crate::{csvdata, decode, imports, index, js, owl, po, python, routing, sql, xml};
@@ -91,20 +93,6 @@ impl SourceFile<JsFacts> {
 impl SourceFile<TemplateFacts> {
     pub fn unread(&self) -> bool {
         self.facts.unreadable
-    }
-}
-
-impl SourceFile<()> {
-    fn with<T>(self, facts: T) -> SourceFile<T> {
-        SourceFile {
-            path: self.path,
-            rel: self.rel,
-            rank: self.rank,
-            demo: self.demo,
-            facts,
-            suppressions: self.suppressions,
-            mentions: self.mentions,
-        }
     }
 }
 
@@ -1092,7 +1080,7 @@ fn ranks(manifest: &Manifest, series: Option<Series>) -> FxHashMap<String, usize
 }
 
 /// What the scan lost of the text of some files that may name a method.
-#[derive(Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Loss {
     /// One does not decode or cannot be read.
     text: bool,
@@ -1101,7 +1089,8 @@ struct Loss {
     /// The hook names of those that do not decode, as `Loss::undecoded` reads them.
     mentions: Vec<Mentions>,
     /// What `Module::lost_renames` takes from them.
-    renames: Vec<&'static str>,
+    #[serde(with = "stored::List::<Methods>")]
+    renames: Vec<Known>,
 }
 
 impl Loss {
@@ -1156,6 +1145,71 @@ impl Loss {
     }
 }
 
+/// What the scan reads of one file. It holds no path, rank or demo flag, which `at` adds, but depends
+/// on more than the bytes of the file: the extension and whether the module is checked, and
+/// - for `python`, the series, the taint table, `rel` and whether the file is the manifest;
+/// - for `data`, the series, that of the database, whether the manifest loads the file, and for a
+///   CSV the model its name gives;
+/// - for `read_static`, whether `rel` is a test path, which clears `Loss::mentions` of a script.
+#[derive(Debug, Serialize, Deserialize)]
+struct FileRead<T> {
+    /// None for a file the scan does not keep.
+    facts: Option<T>,
+    suppressions: Suppressions,
+    mentions: Mentions,
+    words: Words,
+    loss: Loss,
+}
+
+impl<T> FileRead<T> {
+    /// A file that decodes as `text`. Only a checked module needs its suppressions and its words.
+    fn decoded(text: &str, checked: bool, facts: T) -> Self {
+        let checked = checked.then_some(text);
+        Self {
+            facts: Some(facts),
+            suppressions: checked.map(Suppressions::parse).unwrap_or_default(),
+            mentions: Mentions::scan(text),
+            words: checked.map(Words::scan).unwrap_or_default(),
+            loss: Loss::default(),
+        }
+    }
+
+    /// A file Odoo refuses to decode, read for the suppressions of its text with each byte that is
+    /// not UTF-8 replaced.
+    fn refused(bytes: &[u8], checked: bool, facts: T, loss: Loss) -> Self {
+        Self {
+            words: Words::default(),
+            loss,
+            ..Self::decoded(&String::from_utf8_lossy(bytes), checked, facts)
+        }
+    }
+
+    /// Any other file that does not decode, with the facts the scan keeps of it.
+    fn lost(facts: Option<T>, loss: Loss) -> Self {
+        Self {
+            facts,
+            suppressions: Suppressions::default(),
+            mentions: Mentions::default(),
+            words: Words::default(),
+            loss,
+        }
+    }
+
+    /// The file in its place in the module, what of its text is lost, and its words.
+    fn at(self, path: PathBuf, rel: String, rank: Option<usize>, demo: bool) -> (Option<SourceFile<T>>, Loss, Words) {
+        let file = self.facts.map(|facts| SourceFile {
+            path,
+            rel,
+            rank,
+            demo,
+            facts,
+            suppressions: self.suppressions,
+            mentions: self.mentions,
+        });
+        (file, self.loss, self.words)
+    }
+}
+
 /// What reading a file of a module takes, besides the file.
 struct ModuleContext<'a> {
     dir: &'a Path,
@@ -1176,69 +1230,77 @@ type ParsedFile = Result<SourceFile<PyFacts>, SourceFile<DataFacts>>;
 
 impl ModuleContext<'_> {
     /// Reads `path`, none when it cannot be read or is Python that does not decode and that Odoo does
-    /// not refuse, what of its text is lost, and its words in a checked module. A data file that does
-    /// not decode stays, since what it may define matters to the rules; one that decodes but does
-    /// not parse keeps its text.
+    /// not refuse, what of its text is lost, and its words in a checked module.
     fn file(&self, path: PathBuf) -> (Option<ParsedFile>, Loss, Words) {
-        // Odoo evaluates a manifest, which binds no method.
-        let manifest = path.parent() == Some(self.dir)
-            && MANIFESTS.contains(&path.file_name().and_then(|n| n.to_str()).unwrap_or_default());
-        let python = is_python(&path) && !manifest;
-        let Ok(bytes) = std::fs::read(&path) else {
+        let (Some(rel), Ok(bytes)) = (self.rel(&path), std::fs::read(&path)) else {
+            let python = is_python(&path) && self.binds(&path);
             let loss = if python { Loss::unread_python() } else { Loss::unread() };
             return (None, loss, Words::default());
         };
-        let Some(text) = decoded(&path, &bytes, self.series) else {
-            let loss = if python {
-                Loss::undecoded_python(&bytes)
-            } else {
-                Loss::undecoded(&bytes)
-            };
-            return (self.undecoded(path, &bytes), loss, Words::default());
-        };
-        let words = if self.checked {
-            Words::scan(&text)
-        } else {
-            Words::default()
-        };
-        (self.parsed(path, &text, &bytes), Loss::default(), words)
+        let rank = self.ranks.get(&rel).copied();
+        let demo = rank.is_some_and(|r| r >= self.data_entries);
+        if is_python(&path) {
+            let read = self.python(&path, &rel, &bytes);
+            let (file, loss, words) = read.at(path, rel, rank, demo);
+            return (file.map(Ok), loss, words);
+        }
+        let read = self.data(&path, rank.is_some(), &bytes);
+        let (file, loss, words) = read.at(path, rel, rank, demo);
+        (file.map(Err), loss, words)
     }
 
-    fn parsed(&self, path: PathBuf, text: &str, bytes: &[u8]) -> Option<ParsedFile> {
-        let source = self.source(path, Some(text))?;
-        if is_python(&source.path) {
+    /// Whether the Python file at `path` may bind a method: Odoo evaluates a manifest, which binds
+    /// none.
+    fn binds(&self, path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        path.parent() != Some(self.dir) || !MANIFESTS.contains(&name)
+    }
+
+    /// The Python file at `path`. One that does not decode is kept only when Odoo refuses it, for
+    /// the OD000 it gets where Odoo stops.
+    fn python(&self, path: &Path, rel: &str, bytes: &[u8]) -> FileRead<PyFacts> {
+        if let Some(text) = decoded(path, bytes, self.series) {
             let unread = python::FieldClasses::default();
             let scope = routing::Scope {
-                rel: &source.rel,
+                rel,
                 ..routing::Scope::default()
             };
-            let facts = python::analyze_with(text, self.series, &unread, self.taint, scope);
-            return Some(Ok(source.with(facts)));
+            let facts = python::analyze_with(&text, self.series, &unread, self.taint, scope);
+            return FileRead::decoded(&text, self.checked, facts);
         }
-        let facts = self.data_facts(&source, text, bytes);
-        Some(Err(source.with(facts)))
+        let loss = if self.binds(path) {
+            Loss::undecoded_python(bytes)
+        } else {
+            Loss::undecoded(bytes)
+        };
+        let Some(pos) = self.refused(path, bytes) else {
+            return FileRead::lost(None, loss);
+        };
+        let facts = python::undecoded(&String::from_utf8_lossy(bytes), pos, self.series, self.taint);
+        FileRead::refused(bytes, self.checked, facts, loss)
     }
 
-    /// A file that does not decode. One Odoo refuses gets OD000 where it stops, and is read for the
-    /// suppressions of its text with each byte that is not UTF-8 replaced.
-    fn undecoded(&self, path: PathBuf, bytes: &[u8]) -> Option<ParsedFile> {
-        let Some(pos) = self.refused(&path, bytes) else {
-            if is_python(&path) {
-                return None;
-            }
+    /// The data file at `path`, `ranked` when the manifest loads it. One that does not decode stays,
+    /// since what it may define matters to the rules, with OD000 where Odoo stops when it refuses
+    /// the file; one that decodes but does not parse keeps its text.
+    fn data(&self, path: &Path, ranked: bool, bytes: &[u8]) -> FileRead<DataFacts> {
+        if let Some(text) = decoded(path, bytes, self.series) {
+            return FileRead::decoded(&text, self.checked, self.data_facts(path, ranked, &text, bytes));
+        }
+        let loss = Loss::undecoded(bytes);
+        let Some(pos) = self.refused(path, bytes) else {
             let unreadable = DataFacts {
                 unreadable: true,
                 ..DataFacts::default()
             };
-            return Some(Err(self.source(path, None)?.with(unreadable)));
+            return FileRead::lost(Some(unreadable), loss);
         };
-        let lossy = String::from_utf8_lossy(bytes);
-        let source = self.source(path, Some(&lossy))?;
-        Some(match source.path.extension().and_then(|e| e.to_str()) {
-            Some("py") => Ok(source.with(python::undecoded(&lossy, pos, self.series, self.taint))),
-            Some("xml") => Err(source.with(xml::undecoded(pos))),
-            _ => Err(source.with(csvdata::undecoded(pos))),
-        })
+        let facts = if is_xml(path) {
+            xml::undecoded(pos)
+        } else {
+            csvdata::undecoded(pos)
+        };
+        FileRead::refused(bytes, self.checked, facts, loss)
     }
 
     /// Where Odoo stops decoding `bytes`: Python but the manifest, and a data file the manifest
@@ -1258,35 +1320,18 @@ impl ModuleContext<'_> {
         Some(normalize(&path.strip_prefix(self.dir).ok()?.to_string_lossy()))
     }
 
-    /// `path` as a file of the module, its facts to come.
-    fn source(&self, path: PathBuf, text: Option<&str>) -> Option<SourceFile<()>> {
-        let rel = self.rel(&path)?;
-        let rank = self.ranks.get(&rel).copied();
-        let suppressions = text.filter(|_| self.checked).map(Suppressions::parse);
-        Some(SourceFile {
-            demo: rank.is_some_and(|r| r >= self.data_entries),
-            facts: (),
-            path,
-            rel,
-            rank,
-            suppressions: suppressions.unwrap_or_default(),
-            mentions: text.map(Mentions::scan).unwrap_or_default(),
-        })
-    }
-
     /// The facts of a data file that decodes. A CSV the manifest loads is read as Odoo's import
     /// reads it from 11.0, which refuses what the series before leave to the reader, with the line
     /// breaks of every series the module may target.
-    fn data_facts(&self, source: &SourceFile<()>, text: &str, bytes: &[u8]) -> DataFacts {
-        let path = &source.path;
-        if path.extension().is_some_and(|e| e == "xml") {
+    fn data_facts(&self, path: &Path, ranked: bool, text: &str, bytes: &[u8]) -> DataFacts {
+        if is_xml(path) {
             let mut facts = xml::analyze_on(text, self.series, self.database);
             if text.as_bytes() != bytes {
                 facts.drop_fixes();
             }
             return facts;
         }
-        let strict = source.rank.is_some() && decode::csv_strict(self.series);
+        let strict = ranked && decode::csv_strict(self.series);
         let lines = if strict {
             csvdata::LineBreaks::of(self.series)
         } else {
@@ -1304,6 +1349,10 @@ fn lossy_text(bytes: &[u8]) -> Cow<'_, str> {
 
 fn is_python(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "py")
+}
+
+fn is_xml(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "xml")
 }
 
 /// The model a CSV at `path` loads into: `model-suffix.csv` loads into model, so one model can have
@@ -1515,45 +1564,34 @@ fn static_file<T>(
     let (Some(rel), Ok(bytes)) = (rel, std::fs::read(&path)) else {
         return (None, Loss::unread(), Words::default());
     };
+    read_static(&rel, &bytes, checked, analyze, undecoded).at(path, rel, None, false)
+}
+
+/// The file of `parse_static_files` at `rel`.
+fn read_static<T>(
+    rel: &str,
+    bytes: &[u8],
+    checked: bool,
+    analyze: fn(&str) -> T,
+    undecoded: Option<fn() -> T>,
+) -> FileRead<T> {
     // Odoo decodes assets as UTF-8 whatever they declare (18.0 `odoo/addons/base/models/assetsbundle.py:776`).
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        let mut loss = Loss::undecoded(&bytes);
-        // `hook_mentions` takes no name from a test script, which runs on a mock server. Only the
-        // path tells one here: the bundles that load the script are not known yet.
-        if path.extension().is_some_and(|e| e == "js") && test_path(&rel) {
-            loss.mentions.clear();
-        }
-        let file = undecoded.map(|facts| SourceFile {
-            rel,
-            rank: None,
-            demo: false,
-            suppressions: Suppressions::default(),
-            facts: facts(),
-            mentions: Mentions::default(),
-            path,
-        });
-        return (file, loss, Words::default());
-    };
-    let checked_text = checked.then_some(text);
-    let file = SourceFile {
-        rel,
-        rank: None,
-        demo: false,
-        suppressions: checked_text.map(Suppressions::parse).unwrap_or_default(),
-        facts: analyze(text),
-        mentions: Mentions::scan(text),
-        path,
-    };
-    (
-        Some(file),
-        Loss::default(),
-        checked_text.map(Words::scan).unwrap_or_default(),
-    )
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return FileRead::decoded(text, checked, analyze(text));
+    }
+    let mut loss = Loss::undecoded(bytes);
+    // `hook_mentions` takes no name from a test script, which runs on a mock server. Only the
+    // path tells one here: the bundles that load the script are not known yet.
+    if rel.ends_with(".js") && test_path(rel) {
+        loss.mentions.clear();
+    }
+    FileRead::lost(undecoded.map(|facts| facts()), loss)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stored::tests::{assert_kept, assert_table};
 
     #[test]
     fn only_module_code_builds_models() {
@@ -1593,6 +1631,43 @@ mod tests {
         ] {
             assert!(!file(rel).in_tests(), "{rel}");
         }
+    }
+
+    #[test]
+    fn a_read_file_reads_back_as_written() {
+        let taint = TaintTable::default();
+        let context = ModuleContext {
+            dir: Path::new("own"),
+            manifest: Path::new("own/__manifest__.py"),
+            ranks: FxHashMap::default(),
+            data_entries: 0,
+            series: None,
+            database: None,
+            checked: true,
+            taint: &taint,
+        };
+        let python = |rel: &str, bytes: &[u8]| {
+            let path = Path::new("own").join(rel);
+            let read = context.python(&path, rel, bytes);
+            assert_kept(&path, &read);
+            read
+        };
+        let read = python(
+            "a.py",
+            b"class A:\n    def flush(self):  # odooscan: ignore\n        pass\n",
+        );
+        assert!(read.facts.is_some() && read.words.iter().any(|w| w == "flush"));
+        let lost = python("b.py", b"# -*- coding: latin-1 -*-\nflush = '_compute_a'  # \xe9\n");
+        assert!(lost.facts.is_none() && lost.loss.text && !lost.loss.unread);
+        assert_eq!(lost.loss.renames, ["flush"]);
+        assert_eq!(lost.loss.mentions[0].names, ["_compute_a"]);
+        let refused = python("c.py", b"flush = '\xe9'  # odooscan: ignore\n");
+        assert_eq!(refused.facts.unwrap().diags[0].code, "OD000");
+        assert_eq!(refused.loss.renames, ["flush"]);
+        assert_table::<Methods, _>("renames", |w| Loss {
+            renames: vec![w],
+            ..Loss::default()
+        });
     }
 
     #[test]

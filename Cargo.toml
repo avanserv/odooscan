@@ -23,6 +23,7 @@ serde_json = "1"
 similar = "3"
 toml = "1"
 regex = "1"
+postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 winapi-util = "0.1"
 # oxc releases often and breaks its AST between minor versions, so it is pinned exactly; a bump goes
 # with an oracle run on Odoo core, like ruff.
@@ -39,7 +40,7 @@ ruff_python_ast = { git = "https://github.com/astral-sh/ruff", tag = "0.17.2" }
 ruff_python_parser = { git = "https://github.com/astral-sh/ruff", tag = "0.17.2" }
 ruff_python_stdlib = { git = "https://github.com/astral-sh/ruff", tag = "0.17.2" }
 ruff_source_file = { git = "https://github.com/astral-sh/ruff", tag = "0.17.2" }
-ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.2" }
+ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.2", features = ["serde"] }
 
 [profile.release]
 lto = "fat"

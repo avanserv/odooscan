@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use rustc_hash::FxHashSet;
+use serde::{Deserialize, Serialize};
 
 use crate::absent::Absent;
 use crate::facts::{Pos, RawDiag, Spanned, Step};
@@ -20,9 +21,10 @@ const SCRIPT_DIRECTIVES: &[&str] = &["eslint-", "@ts-", "prettier-ignore"];
 /// Inline suppressions: `odooscan: ignore[OD101,OD203]`, bare `odooscan: ignore`, or `noqa: OD101`,
 /// any number of them on a line. A comment alone on its line covers the next line; a trailing one
 /// covers its own line.
-#[derive(Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Suppressions(Vec<Comment>);
 
+#[derive(Debug, Serialize, Deserialize)]
 struct Comment {
     /// Of `odooscan:` or `noqa:`.
     pos: Pos,

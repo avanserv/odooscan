@@ -6,6 +6,7 @@ use ruff_python_ast::{self as ast, Expr, Number, Operator, Stmt, UnaryOp};
 use ruff_python_parser::parse_module;
 use ruff_text_size::{Ranged, TextSize};
 use rustc_hash::FxHashSet;
+use serde::{Deserialize, Serialize};
 
 use crate::decode;
 use crate::facts::{Pos, RawDiag, Spanned};
@@ -99,7 +100,7 @@ pub fn loaded_keys(series: Option<Series>) -> impl Iterator<Item = &'static str>
 
 /// The `auto_install` key as written: `True` waits on every depend. The index reads `Listed` by series,
 /// as only from `saas~12.4` does Odoo take a list for the depends it waits on.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutoInstall {
     #[default]
     Off,
@@ -125,7 +126,7 @@ impl AutoInstall {
 }
 
 /// What an entry of a bundle's list does to the bundle, as Odoo's asset loader names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Directive {
     Append,
     Prepend,
@@ -137,7 +138,7 @@ pub enum Directive {
 }
 
 /// An entry of a bundle's list, its path and target without a leading `/`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetEntry {
     pub directive: Directive,
     /// The file `before`, `after` and `replace` place the path relative to.
@@ -147,7 +148,7 @@ pub struct AssetEntry {
 }
 
 /// A bundle of the manifest's `assets`, at its key.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Bundle {
     pub name: Spanned<String>,
     /// The entries Odoo applies, in list order.
@@ -159,7 +160,7 @@ pub struct Bundle {
 }
 
 /// The `license` key's value, at the value.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 enum License {
     /// An empty string, `False` or `None`, which Odoo replaces with `LGPL-3` from saas~14.5 and
     /// stores as no license before.
@@ -170,7 +171,7 @@ enum License {
 }
 
 /// The manifest keys odooscan reads, evaluated as literals; the file is never executed.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: Option<Spanned<String>>,
     license: Option<Spanned<License>>,

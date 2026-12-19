@@ -92,6 +92,11 @@ goes in their `fix::Shared`. One that facts from other files can invalidate is r
 own `PyFacts` field, which a filter of `scan` in `lib.rs`, as `taken` or `overridden`, checks before
 `keeping` strips the edit, or drops its whole fix when the fix is wrong without it.
 
+The facts of a file must read back as they were written, as `stored.rs` describes: a type they reach
+derives `Serialize`, `Deserialize` and `Debug`, skips no field, and spells a `&'static str` as
+`Known`, with a shape of `stored.rs` over the table that holds its words, where a new table is
+added. A field no fixture sets gets a case in the round-trip tests there.
+
 Fixtures are written by hand. Nothing is copied from Odoo, Odoo Enterprise or a customer module.
 
 ## The false-positive oracle

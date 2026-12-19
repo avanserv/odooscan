@@ -29,3 +29,4 @@ ruff_text_size.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+postcard.workspace = true
