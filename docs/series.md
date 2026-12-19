@@ -99,8 +99,10 @@ one that opens its own window stalls the step until its deadline.
 
 Resolving the head gives up after a minute, and the fetch and the checkout after 30 minutes each; a
 step that runs out of time is killed with every process still running under it. On Linux and macOS,
-a step is killed the same way when `oscn` ends during it, by a CI cancel's SIGTERM or otherwise. A
-transfer also gives up when it stays below 1 kB/s for 30 seconds over HTTP. When the remote cannot
-be reached, a transfer stalls or runs out of time, the branch is missing, `git` cannot run or the
-cache cannot be written, a notice says why and the commit last fetched for the branch is used.
-Without one, `oscn` exits with status 2 and asks for `--addons-path`.
+a step is killed the same way when `oscn` ends during it, by a CI cancel's SIGTERM or otherwise. On
+Linux, the process that does so first checks that the step still runs. On macOS, where only `unsafe`
+code could check it for certain, a process given the id of a step that has just ended could be
+killed. A transfer also gives up when it stays below 1 kB/s for 30 seconds over HTTP. When the
+remote cannot be reached, a transfer stalls or runs out of time, the branch is missing, `git` cannot
+run or the cache cannot be written, a notice says why and the commit last fetched for the branch is
+used. Without one, `oscn` exits with status 2 and asks for `--addons-path`.
