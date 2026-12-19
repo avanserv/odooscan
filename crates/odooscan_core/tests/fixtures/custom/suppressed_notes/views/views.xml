@@ -1,0 +1,13 @@
+<odoo>
+    <record id="suppressed_note_view_list" model="ir.ui.view">
+        <field name="model">suppressed.note</field>
+        <field name="arch" type="xml">
+            <!-- odooscan: ignore[OD306] -->
+            <tree>
+                <field name="name"/> <!-- odooscan: ignore[OD304] -->
+                <!-- odooscan: ignore[OD304, OD305] -->
+                <field name="nope"/>
+            </tree>
+        </field>
+    </record>
+</odoo>

@@ -1,0 +1,18 @@
+# Catalog of Suppressed notes, made up for OD001.
+msgid ""
+msgstr ""
+"Project-Id-Version: Suppressed notes\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+# odooscan: ignore[OD802]
+#. module: suppressed_notes
+#: model:ir.model.fields,field_description:suppressed_notes.field_suppressed_note__name
+#, fuzzy
+msgid "Name"
+msgstr "Nom"
+
+# odooscan: ignore[OD801]
+#. module: suppressed_notes
+#: model:ir.model.fields,field_description:suppressed_notes.field_suppressed_note__partner_id
+msgid "Partner"
+msgstr "Partenaire"

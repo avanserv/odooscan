@@ -186,6 +186,7 @@ impl Settings {
             default_series: odoo_version,
             target_series: args.target_series,
             taint: file.taint.table()?,
+            require_reason: file.require_reason,
         };
         Ok(Self {
             scan,

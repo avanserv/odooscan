@@ -18,6 +18,7 @@ fn fixtures() {
         default_series: None,
         target_series: None,
         taint,
+        ..Default::default()
     });
     let lines: Vec<String> = report
         .diagnostics
@@ -1045,4 +1046,69 @@ fn a_dependency_nests_records_on_the_series_of_the_checked_modules() {
         assert_eq!(found(&[reader], None), [], "{reader}");
         assert_eq!(found(&["nested_reader150", reader], None), [], "beside {reader}");
     }
+}
+
+/// The OD001 findings in the custom modules `names`, as file, line and column.
+fn suppressions(names: &[&str], opts: ScanOptions) -> Vec<(String, u32, u32)> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/custom");
+    let report = scan(&ScanOptions {
+        paths: names.iter().map(|name| root.join(name)).collect(),
+        ..opts
+    });
+    let found = report.diagnostics.iter().filter(|d| d.code == "OD001");
+    let file = |d: &odooscan_core::Diagnostic| d.path.file_name().unwrap().to_string_lossy().into_owned();
+    found.map(|d| (file(d), d.line, d.column)).collect()
+}
+
+fn with_core() -> ScanOptions {
+    ScanOptions {
+        addons_paths: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core")],
+        ..Default::default()
+    }
+}
+
+/// The codes of `note.py` that name no rule.
+const UNKNOWN_NOTES: [(u32, u32); 4] = [(20, 57), (20, 64), (20, 71), (20, 86)];
+
+#[test]
+fn without_base_only_the_rules_that_read_one_file_are_judged() {
+    let mut found = suppressions(&["suppressed_notes"], ScanOptions::default());
+    assert_eq!(found.remove(0), ("__manifest__.py".to_owned(), 7, 46));
+    assert!(found.iter().all(|(file, ..)| file == "note.py"), "{found:?}");
+    let lines: Vec<u32> = found.iter().map(|f| f.1).collect();
+    // Line 9 names OD201, which needs the index.
+    assert_eq!(lines, [14, 17, 17, 20, 20, 20, 20, 25, 29, 47]);
+    let found = suppressions(&["suppressed_notes"], with_core());
+    assert!(found.contains(&("note.py".to_owned(), 9, 69)), "{found:?}");
+    assert!(found.iter().any(|(file, ..)| file == "views.xml"), "{found:?}");
+}
+
+#[test]
+fn a_target_series_judges_only_the_codes_that_name_no_rule() {
+    let opts = ScanOptions {
+        target_series: Series::parse("18.0"),
+        ..with_core()
+    };
+    let expected = UNKNOWN_NOTES.map(|(line, column)| ("note.py".to_owned(), line, column));
+    assert_eq!(suppressions(&["suppressed_notes"], opts), expected);
+}
+
+#[test]
+fn a_required_reason_is_asked_of_every_odooscan_comment_but_one_naming_od001() {
+    let opts = || ScanOptions {
+        require_reason: true,
+        ..with_core()
+    };
+    let found = suppressions(&["suppressed_notes"], opts());
+    let asked: Vec<u32> = found.iter().filter(|f| f.0 == "note.py").map(|f| f.1).collect();
+    // Line 10 gives a reason, lines 38 to 41 sit under OD001, and line 45 is a noqa.
+    for line in [10, 39, 41, 45] {
+        assert!(!asked.contains(&line), "{line}: {asked:?}");
+    }
+    for line in [9, 13, 14, 23, 25, 34, 35, 44, 47] {
+        assert!(asked.contains(&line), "{line}: {asked:?}");
+    }
+    let broken = suppressions(&["suppressed_manifest"], opts());
+    let lines: Vec<u32> = broken.iter().map(|f| f.1).collect();
+    assert_eq!(lines, [3, 3, 4]);
 }

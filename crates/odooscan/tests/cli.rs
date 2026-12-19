@@ -2513,3 +2513,458 @@ fn since_says_why_git_found_no_merge_base() {
     assert!(stderr.contains("the clone is shallow"), "{stderr}");
     assert!(stderr.contains("fetch-depth: 0"), "{stderr}");
 }
+
+/// `x.py` whose `f()` commits on line 8 and whose `g()` returns on line 12, with a suppression of the
+/// commit above each.
+const SUPPRESSED: &str = "from odoo import models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n    def f(self):\n        # odooscan: ignore[OD103]\n        self.env.cr.commit()\n\n    def g(self):\n        # odooscan: ignore[OD103]\n        return self\n";
+
+const UNUSED_LINE: &str = "mods/kept/models/x.py:11:28: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code (line 12)\n";
+
+#[test]
+fn a_suppression_is_judged_whatever_the_settings_report() {
+    let dir = scratch("suppress_select");
+    module(&dir, "kept", "18.0", &[("x.py", SUPPRESSED.as_bytes())]);
+    for flags in [&["--select", "OD001"][..], &["--ignore", "OD103"]] {
+        let (code, stdout, stderr) = run(check_in(&dir, &[&["mods"][..], flags].concat()));
+        assert_eq!((code, stdout.as_str()), (Some(1), UNUSED_LINE), "{flags:?} {stderr}");
+    }
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--ignore", "OD001"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+}
+
+#[test]
+fn the_require_reason_key_asks_why_a_comment_suppresses() {
+    let dir = scratch("suppress_reason");
+    let used = SUPPRESSED.replace("        # odooscan: ignore[OD103]\n        return", "        return");
+    let models = module(&dir, "kept", "18.0", &[("x.py", used.as_bytes())]);
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+    fs::write(dir.join("odooscan.toml"), "require-reason = true\n").unwrap();
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods"]));
+    assert_eq!(
+        (code, stdout.as_str()),
+        (
+            Some(1),
+            "mods/kept/models/x.py:7:11: OD001 the suppression gives no reason; write one at the end of the comment\n"
+        ),
+        "{stderr}"
+    );
+    fs::write(models.join("x.py"), used.replace("[OD103]", "[OD103] one batch")).unwrap();
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+}
+
+#[test]
+fn a_baseline_hides_an_unused_suppression_that_moves() {
+    let dir = scratch("suppress_baseline");
+    let models = module(&dir, "kept", "18.0", &[("x.py", SUPPRESSED.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    fs::write(models.join("x.py"), format!("# A line above.\n{SUPPRESSED}")).unwrap();
+    let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--baseline=odooscan-baseline.json"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+    assert!(!stderr.contains("are fixed"), "{stderr}");
+}
+
+#[test]
+fn since_reports_a_suppression_when_the_line_it_covers_changed() {
+    let dir = scratch("suppress_since");
+    let covered = |line: &str| SUPPRESSED.replace("        return self\n", line);
+    let before = covered("        self.env.cr.commit()\n");
+    let models = module(&dir, "kept", "18.0", &[("x.py", before.as_bytes())]);
+    committed_on_main(&dir);
+    fs::write(models.join("x.py"), SUPPRESSED).unwrap();
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!((code, stdout.as_str()), (Some(1), UNUSED_LINE), "{stderr}");
+    let untouched = SUPPRESSED.replace("_inherit = 'res.partner'\n", "_inherit = 'res.partner'\n\n");
+    fs::write(models.join("x.py"), SUPPRESSED).unwrap();
+    git(&dir, &["commit", "-q", "-am", "unused"]);
+    fs::write(models.join("x.py"), untouched).unwrap();
+    let (code, stdout, stderr) = run(since_in(&dir, &["mods", "--since", "main"]));
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+}
+
+const NAMES_MODEL: &str = "from odoo import models\n\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n    def f(self):\n        return self.env['res.partner']  # odooscan: ignore[OD206]\n";
+
+/// Without `base`, and under a target series, few codes are judged, so a finding on another is out
+/// of sight rather than fixed.
+#[test]
+fn baseline_prune_keeps_an_unused_suppression_the_run_cannot_judge() {
+    let dir = scratch("suppress_prune");
+    let core = fixtures().join("core");
+    let core = core.to_str().unwrap();
+    let models = module(&dir, "a", "18.0", &[("x.py", NAMES_MODEL.as_bytes())]);
+    let (code, _, stderr) = run(check_in(&dir, &["mods", "--addons-path", core, "--write-baseline"]));
+    assert_eq!(code, Some(0), "{stderr}");
+    let recorded = || fs::read_to_string(dir.join("odooscan-baseline.json")).unwrap();
+    assert!(recorded().contains("OD001"), "{}", recorded());
+    for flags in [&[][..], &["--addons-path", core, "--target-series", "18.0"]] {
+        let (code, _, stderr) = run(prune_in(&dir, &[&["mods"][..], flags].concat()));
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stderr.contains("nothing to prune in "), "{flags:?} {stderr}");
+        assert!(recorded().contains("OD001"), "{flags:?} {}", recorded());
+    }
+    fs::write(
+        models.join("x.py"),
+        NAMES_MODEL.replace("  # odooscan: ignore[OD206]", ""),
+    )
+    .unwrap();
+    let (code, _, stderr) = run(prune_in(&dir, &["mods", "--addons-path", core]));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+    assert!(!recorded().contains("OD001"), "{}", recorded());
+}
+
+/// The OD001 findings of `oscn check mods` in `dir` against the fixture core, each as its file and
+/// line.
+fn unused_in(dir: &Path, flags: &[&str]) -> Vec<String> {
+    let core = fixtures().join("core");
+    let args = [&["mods", "--addons-path", core.to_str().unwrap()][..], flags].concat();
+    let (_, stdout, stderr) = run(check_in(dir, &args));
+    assert!(!stderr.contains("is not indexed"), "{stderr}");
+    let found = stdout.lines().filter_map(|line| line.split_once(": OD001 "));
+    let place = |at: &str| at.rsplit_once(':').unwrap().0.trim_start_matches("mods/").to_owned();
+    found.map(|(at, _)| place(at)).collect()
+}
+
+/// A model class whose `partner_id`, on line 8, has a suppression that suppresses nothing, then
+/// `body`, and `head` before the class.
+fn beside_unused(head: &str, body: &str) -> String {
+    format!(
+        "from odoo import fields, models\n{head}\n\nclass X(models.Model):\n    _inherit = 'res.partner'\n\n\
+         \x20   # Nothing to suppress below.\n    partner_id = fields.Many2one('res.partner')  # odooscan: ignore[OD201]\n{body}"
+    )
+}
+
+/// `hr_payroll` and its models are nowhere in the scan, so each rule named gives up on its line, and
+/// would report it with that module on the addons path.
+#[test]
+fn a_line_naming_what_the_scan_lacks_keeps_its_suppressions() {
+    let dir = scratch("suppress_absent_line");
+    for (name, body) in [
+        ("ref", "self.env.ref('hr_payroll.x')  # odooscan: ignore[OD302]\n"),
+        // Odoo may install `hr_payroll` beside its dependencies on its own, which puts it in scope.
+        (
+            "group",
+            "self.env.user.has_group('hr_payroll.x')  # odooscan: ignore[OD301]\n",
+        ),
+        // `mail` is indexed outside `depends`, and nothing but the line hangs on the id.
+        ("outside", "self.env.ref('mail.x')  # odooscan: ignore[OD302]\n"),
+        (
+            "guarded",
+            "if 'hr.payslip' in self.env:\n            self.env.ref('mail.x')  # odooscan: ignore[OD302]\n",
+        ),
+        (
+            "guarded_absent",
+            "if 'hr.payslip' in self.env:\n            self.env.ref('hr_payroll.x')  # odooscan: ignore[OD302]\n",
+        ),
+        (
+            "guarded_module",
+            "if 'hr_payroll' in self.env['ir.module.module']._installed():\n            self.env.ref('mail.x')  # odooscan: ignore[OD302]\n",
+        ),
+        // `gap` and its model are indexed, and the `hr_payroll` it depends on is not. OD302 waits for
+        // that module only on an id that `mail` defines.
+        (
+            "guarded_partial",
+            "if 'gap' in self.env['ir.module.module']._installed():\n            self.env.ref('mail.mail_menu')  # odooscan: ignore[OD302]\n",
+        ),
+        (
+            "guarded_partial_model",
+            "if 'gap.slip' in self.env:\n            self.env.ref('mail.mail_menu')  # odooscan: ignore[OD302]\n",
+        ),
+        (
+            "sql",
+            "self.env.cr.execute('SELECT hr_payslip.total FROM hr_payslip')  # odooscan: ignore[OD224]\n",
+        ),
+        (
+            "domain",
+            "self.env['hr.payslip'].search([('total', '=', 1)])  # odooscan: ignore[OD206, OD210]\n",
+        ),
+        (
+            "flow",
+            "self.env['hr.payslip'].run(order)  # odooscan: ignore[OD206, OD701]\n",
+        ),
+    ] {
+        let source = beside_unused("", &format!("\n    def f(self, order):\n        {body}"));
+        module(&dir, name, "18.0", &[("x.py", source.as_bytes())]);
+    }
+    let source = beside_unused("", "");
+    for (name, data) in [
+        (
+            "function",
+            "<!-- odooscan: ignore[OD314] -->\n<function model=\"hr.payslip\" name=\"f\"/>\n",
+        ),
+        ("rule", NAMED_RULES),
+        ("rule_update", UPDATED_RULE),
+        ("server", NAMED_SERVERS),
+        ("server_update", UPDATED_SERVER),
+    ] {
+        let data = format!("<odoo>\n{data}</odoo>\n");
+        let files = [("x.py", source.as_bytes()), ("x.xml", data.as_bytes())];
+        load(&module(&dir, name, "18.0", &files), &["x.xml"]);
+    }
+    let row = "id,name,model_id,group_id/id,perm_read,perm_write,perm_create,perm_unlink\nx,read  # odooscan: ignore[OD404],hr.payslip,base.group_portal,1,0,0,0\n";
+    let files = [("x.py", source.as_bytes()), ("ir.model.access.csv", row.as_bytes())];
+    load(&module(&dir, "access", "18.0", &files), &["ir.model.access.csv"]);
+    // Below 10.0 Odoo compiles code only to run it, so OD319 waits for the `state` the module gives.
+    let data = format!(
+        "<odoo>\n{}</odoo>\n",
+        UPDATED_SERVER.replace("model.f()", "x = (").replace("OD320", "OD319")
+    );
+    let files = [("x.py", source.as_bytes()), ("x.xml", data.as_bytes())];
+    load(&module(&dir, "server_refused", "9.0", &files), &["x.xml"]);
+    let row = "id,domain_force\nhr_payroll.x,\"[('total', '=', 1)]  # odooscan: ignore[OD210]\"\n";
+    let files = [("x.py", source.as_bytes()), ("ir.rule.csv", row.as_bytes())];
+    load(&module(&dir, "rule_row", "18.0", &files), &["ir.rule.csv"]);
+    // A name the module builds may be any model, so OD603 says nothing of one the scan lacks.
+    let files = [("x.py", source.as_bytes()), ("y.py", BUILT.as_bytes())];
+    let root = module(&dir, "rpc", "18.0", &files).parent().unwrap().to_owned();
+    let call = "export const run = (orm) => orm.call(\n    \"hr.payslip\", // odooscan: ignore[OD603]\n    \"compute\", // odooscan: ignore[OD604]\n);\n";
+    bundled(&root, "static/src/x.js", "web.assets_backend", call);
+    let gap = dir.join("lib/gap");
+    fs::create_dir_all(&gap).unwrap();
+    let manifest = "{\"version\": \"18.0.1.0.0\", \"depends\": [\"base\", \"hr_payroll\"], \"license\": \"LGPL-3\"}\n";
+    fs::write(gap.join("__manifest__.py"), manifest).unwrap();
+    let slip = "from odoo import models\n\n\nclass Slip(models.Model):\n    _name = 'gap.slip'\n";
+    fs::write(gap.join("slip.py"), slip).unwrap();
+    let modules = [
+        "access",
+        "domain",
+        "flow",
+        "function",
+        "group",
+        "guarded",
+        "guarded_absent",
+        "guarded_module",
+        "guarded_partial",
+        "guarded_partial_model",
+        "outside",
+        "ref",
+        "rpc",
+        "rule",
+        "rule_row",
+        "rule_update",
+        "server",
+        "server_refused",
+        "server_update",
+        "sql",
+    ];
+    let expected = modules.map(|name| format!("{name}/models/x.py:8"));
+    assert_eq!(unused_in(&dir, &["--addons-path", "lib"]), expected);
+}
+
+/// A record rule of a module the scan lacks, whose model that module gives.
+const UPDATED_RULE: &str = r#"
+<record id="hr_payroll.payslip_rule" model="ir.rule">
+    <field name="domain_force">[('total', '=', 1)]</field> <!-- odooscan: ignore[OD210] -->
+</record>
+"#;
+
+/// A server action of a module the scan lacks, whose model and `state` that module gives.
+const UPDATED_SERVER: &str = r#"
+<record id="hr_payroll.payslip_action" model="ir.actions.server">
+    <field name="code">model.f()</field> <!-- odooscan: ignore[OD320] -->
+</record>
+"#;
+
+/// Record rules whose model the scan lacks, given by name on the record or on an earlier one of its
+/// id: OD405 reads that model at the domain or at the record, OD210 and OD407 at the domain.
+const NAMED_RULES: &str = r#"
+<record id="split" model="ir.rule">
+    <field name="model_id" search="[('model', '=', 'hr.payslip')]"/>
+    <!-- odooscan: ignore[OD210, OD405, OD407] -->
+    <field name="domain_force">[
+        ('total', '=', 1)]</field>
+</record>
+<!-- odooscan: ignore[OD405] -->
+<record model="ir.rule">
+    <field name="model_id" search="[('model', '=', 'hr.payslip')]"/>
+</record>
+<record id="split" model="ir.rule">
+    <field name="domain_force">[('state', '=', 1)]</field> <!-- odooscan: ignore[OD210] -->
+</record>
+"#;
+
+/// Server actions whose model the scan lacks, given by name on the record, on an earlier one of its
+/// id or on that of its parent.
+const NAMED_SERVERS: &str = r#"
+<record id="own" model="ir.actions.server">
+    <field name="model_id" search="[('model', '=', 'hr.payslip')]"/>
+    <field name="state">code</field>
+    <field name="code">model.f()</field> <!-- odooscan: ignore[OD320] -->
+</record>
+<record id="own" model="ir.actions.server">
+    <field name="code">model.g()</field> <!-- odooscan: ignore[OD320] -->
+</record>
+<record id="child" model="ir.actions.server">
+    <field name="parent_id" ref="own"/>
+    <field name="state">code</field>
+    <field name="code">model.h()</field> <!-- odooscan: ignore[OD320] -->
+</record>
+"#;
+
+/// A class whose model only a run names.
+const BUILT: &str =
+    "from odoo import models\nfrom .names import NAME\n\n\nclass Y(models.AbstractModel):\n    _name = NAME\n";
+
+/// Adds the script `file` to the module at `root`, in the bundle `bundle`, and `web` to its `depends`.
+fn bundled(root: &Path, file: &str, bundle: &str, text: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let manifest = fs::read_to_string(root.join("__manifest__.py")).unwrap();
+    let assets = format!("\"assets\": {{\"{bundle}\": [\"{name}/{file}\"]}}, \"depends\": [\"web\"");
+    let text = manifest.replace("\"depends\": [\"base\"", &assets);
+    fs::write(root.join("__manifest__.py"), text).unwrap();
+}
+
+/// No module code holds a class of a test, so what one imports matters on its own lines only.
+#[test]
+fn a_test_importing_what_the_scan_lacks_keeps_only_its_own_suppressions() {
+    let dir = scratch("suppress_absent_test");
+    let source = beside_unused("", "");
+    let root = |name: &str| {
+        let models = module(&dir, name, "18.0", &[("x.py", source.as_bytes())]);
+        models.parent().unwrap().to_owned()
+    };
+    let tests = root("python").join("tests");
+    fs::create_dir_all(&tests).unwrap();
+    let import = "from odoo.addons.hr_payroll.tests.common import Slip  # odooscan: ignore[OD518, OD519]\n";
+    fs::write(tests.join("test_x.py"), import).unwrap();
+    let import =
+        "import { Slip } from \"@hr_payroll/slip\"; // odooscan: ignore[OD601]\nexport const slips = [Slip];\n";
+    let file = "static/tests/x.test.js";
+    bundled(&root("script"), file, "web.assets_unit_tests", import);
+    assert_eq!(unused_in(&dir, &[]), ["python/models/x.py:8", "script/models/x.py:8"]);
+}
+
+/// What a class, a data file or a script names decides what the rules see in the other files too.
+#[test]
+fn a_module_built_on_what_the_scan_lacks_has_only_the_rules_of_one_file_judged() {
+    let dir = scratch("suppress_absent_module");
+    let commit = "\n    def f(self):\n        return self  # odooscan: ignore[OD103]\n";
+    for (name, head, body) in [
+        ("import", "from odoo.addons.hr_payroll.models.slip import Slip\n", ""),
+        (
+            "comodel",
+            "",
+            "    slip_id = fields.Many2one('hr.payslip')  # odooscan: ignore[OD201, OD202]\n",
+        ),
+        ("delegate", "", "    _inherits = {'hr.payslip': 'slip_id'}\n"),
+    ] {
+        let source = beside_unused(head, &format!("{body}{commit}"));
+        module(&dir, name, "18.0", &[("x.py", source.as_bytes())]);
+    }
+    // A name the module builds may be any model, so OD201 says nothing of one the scan lacks. That
+    // alone hides nothing else.
+    let source = beside_unused("", commit);
+    let cases = [
+        ("built", "", ""),
+        (
+            "built_comodel",
+            "\n\nclass Z(models.AbstractModel):\n    _name = 'x.z'\n    slip_id = fields.Many2one('hr.payslip')\n",
+            "",
+        ),
+        (
+            "built_parent",
+            "\n\nclass Z(models.AbstractModel):\n    _inherit = 'hr.payslip'\n",
+            "",
+        ),
+        ("built_record", "", "<record id=\"x\" model=\"hr.payslip\"/>"),
+        (
+            "built_view",
+            "",
+            "<record id=\"x\" model=\"ir.ui.view\"><field name=\"model\">hr.payslip</field></record>",
+        ),
+        (
+            "built_action",
+            "",
+            "<record id=\"x\" model=\"ir.actions.act_window\"><field name=\"res_model\">hr.payslip</field></record>",
+        ),
+    ];
+    for (name, class, record) in cases {
+        let built = format!("{BUILT}{class}").replace("import models", "import fields, models");
+        let data = format!("<odoo>\n{record}\n</odoo>\n");
+        let files = [
+            ("x.py", source.as_bytes()),
+            ("y.py", built.as_bytes()),
+            ("x.xml", data.as_bytes()),
+        ];
+        load(&module(&dir, name, "18.0", &files), &["x.xml"]);
+    }
+    let menu =
+        "<odoo>\n    <menuitem id=\"x\" parent=\"hr_payroll.menu\"/> <!-- odooscan: ignore[OD302] -->\n</odoo>\n";
+    let files = [("x.py", source.as_bytes()), ("x.xml", menu.as_bytes())];
+    load(&module(&dir, "data", "18.0", &files), &["x.xml"]);
+    let models = module(&dir, "script", "18.0", &[("x.py", source.as_bytes())]);
+    let import =
+        "import { Slip } from \"@hr_payroll/slip\"; // odooscan: ignore[OD601]\nexport const slips = [Slip];\n";
+    bundled(
+        models.parent().unwrap(),
+        "static/src/x.js",
+        "web.assets_backend",
+        import,
+    );
+    let expected = [
+        "built/models/x.py:8",
+        "built/models/x.py:11",
+        "built_action/models/x.py:11",
+        "built_comodel/models/x.py:11",
+        "built_parent/models/x.py:11",
+        "built_record/models/x.py:11",
+        "built_view/models/x.py:11",
+        "comodel/models/x.py:12",
+        "data/models/x.py:11",
+        "delegate/models/x.py:12",
+        "import/models/x.py:12",
+        "script/models/x.py:11",
+    ];
+    assert_eq!(unused_in(&dir, &[]), expected);
+}
+
+/// Odoo never loads a file no manifest lists, and `base` builds a custom model, whose name starts with
+/// `x_`, so neither names what a module the scan lacks would hold.
+#[test]
+fn an_unlisted_file_and_a_custom_model_leave_the_module_judged() {
+    let dir = scratch("suppress_absent_none");
+    let source = beside_unused("", "");
+    let files = [("x.py", source.as_bytes()), ("statement.csv", b"date,amount\n1,2\n")];
+    module(&dir, "unlisted", "18.0", &files);
+    let custom = "<odoo>\n<record id=\"model_visit\" model=\"ir.model\">\n    <field name=\"name\">Visit</field>\n    <field name=\"model\">x_visit</field>\n</record>\n<record id=\"v\" model=\"x_visit\"/>\n</odoo>\n";
+    let files = [("x.py", source.as_bytes()), ("x.xml", custom.as_bytes())];
+    load(&module(&dir, "custom_record", "18.0", &files), &["x.xml"]);
+    let source = beside_unused("", "    visit_id = fields.Many2one('x_visit')\n");
+    module(&dir, "custom_comodel", "18.0", &[("x.py", source.as_bytes())]);
+    let modules = ["custom_comodel", "custom_record", "unlisted"];
+    assert_eq!(
+        unused_in(&dir, &[]),
+        modules.map(|name| format!("{name}/models/x.py:8"))
+    );
+}
+
+/// OD121 waits for a series in `_handle_exception()`, OD508 on `OPL-1`, and OD134 to OD139 on the
+/// `self` of a class some series leave without a model. OD201 reads the index, where a rule may wait
+/// for the series too. OD103 and OD105 read the file alike on every series.
+#[test]
+fn a_module_of_unknown_series_keeps_the_suppressions_a_series_decides() {
+    let dir = scratch("suppress_seriesless");
+    let source = "from odoo import models\nfrom odoo.http import request\n\n\nclass H(models.AbstractModel):\n    _inherit = 'ir.http'\n\n    def _handle_exception(self, e):\n        request.env.cr.rollback()  # odooscan: ignore[OD121]\n        return None  # odooscan: ignore[OD103, OD105, OD201]\n\n\nclass A(models.Model):\n    _name = 'a.a'\n\n\nclass B(A):\n    def create(self, vals):  # odooscan: ignore[OD105]\n        for x in self:\n            self.search([])  # odooscan: ignore[OD134]\n            self.browse(x.id).name  # odooscan: ignore[OD135]\n            self.create({'a': 1})  # odooscan: ignore[OD136]\n        for x in self:\n            x.write({'a': 1})  # odooscan: ignore[OD137]\n        self.search([])[0]  # odooscan: ignore[OD139]\n        return len(self.search([]))  # odooscan: ignore[OD138]\n";
+    let http = "from odoo import models\n\n\nclass H(models.AbstractModel):\n    _name = 'ir.http'\n";
+    let files = [("a.py", http.as_bytes()), ("x.py", source.as_bytes())];
+    let models = module(&dir, "kept", "18.0", &files);
+    let manifest = models.parent().unwrap().join("__manifest__.py");
+    let text = "{\n    \"version\": \"1.0\",\n    \"depends\": [\"base\"],\n    \"license\": \"OPL-1\",  # odooscan: ignore[OD508]\n}\n";
+    fs::write(&manifest, text).unwrap();
+    assert_eq!(unused_in(&dir, &[]), ["kept/models/x.py:10"; 2]);
+    let known = unused_in(&dir, &["--odoo-version", "18.0"]);
+    assert_eq!(
+        known,
+        [
+            "kept/__manifest__.py:4",
+            "kept/models/x.py:10",
+            "kept/models/x.py:10",
+            "kept/models/x.py:10"
+        ]
+    );
+}

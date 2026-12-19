@@ -190,21 +190,29 @@ pub fn remove_before_comment(src: &str, start: usize, end: usize) -> Option<Edit
     Some(removal(src, line_start, line_end))
 }
 
-/// Whether `comment`, from its `#`, starts with `type:` or holds a word of `DIRECTIVES`, in any
-/// case. `odooscan:` and `noqa` count after any character, as `suppress.rs` reads them.
+/// Whether `comment`, from its `#`, holds a directive.
 fn directive(comment: &str) -> bool {
+    directive_at(&comment[1..]).is_some()
+}
+
+/// Where the first directive of `comment`, the text after its `#`, is: at its start when that is
+/// `type:`, or at a word of `DIRECTIVES`, in any case. `odooscan:` and `noqa` count after any
+/// character, as `suppress.rs` reads them.
+pub(crate) fn directive_at(comment: &str) -> Option<usize> {
     let lower = comment.to_ascii_lowercase();
-    if lower[1..].trim_start_matches([' ', '\t']).starts_with("type:") {
-        return true;
+    if lower.trim_start_matches([' ', '\t']).starts_with("type:") {
+        return Some(0);
     }
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    DIRECTIVES.iter().any(|d| {
+    let found = DIRECTIVES.iter().filter_map(|d| {
         let anywhere = matches!(*d, "odooscan:" | "noqa");
-        lower.match_indices(d).any(|(at, _)| {
+        let mut places = lower.match_indices(d).map(|(at, _)| at);
+        places.find(|&at| {
             (anywhere || !word(lower[..at].chars().next_back()))
                 && (d.ends_with(':') || !word(lower[at + d.len()..].chars().next()))
         })
-    })
+    });
+    found.min()
 }
 
 /// The start of the line of `start..end`, when the node spans one line and only blanks precede it.

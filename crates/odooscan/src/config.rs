@@ -9,7 +9,7 @@ const CONFIG_FILE: &str = "odooscan.toml";
 const PYPROJECT: &str = "pyproject.toml";
 
 /// The `[tool.odooscan]` table, or the whole of `odooscan.toml`. Keys mirror the `check` flags,
-/// but for `taint`, which no flag sets.
+/// but for `require-reason` and `taint`, which no flag sets.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Config {
@@ -19,6 +19,7 @@ pub struct Config {
     pub ignore: Vec<String>,
     pub exclude: Vec<String>,
     pub baseline: Option<PathBuf>,
+    pub require_reason: bool,
     pub taint: TaintConfig,
 }
 

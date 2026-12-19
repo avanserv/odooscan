@@ -16,7 +16,10 @@ to what the scan still finds and records no new finding. An entry the run cannot
 - one in a file the checked modules do not report on, or in a deleted module;
 - one of a rule outside the series the module is checked as, by its manifest, `--odoo-version` or
   `--target-series`;
-- one of a cross-module rule when `base` is not indexed, as without `--addons-path`.
+- one of a cross-module rule, or of [OD001](rules/OD001.md), when `base` is not indexed, as without
+  `--addons-path`;
+- one of OD001 when `--target-series` is given, or in a module whose series the run does not know, as
+  it judges few suppressions there.
 
 Some rules also depend on the series within their range, or on the addons path, so run prune with
 the `--odoo-version`, `--target-series` and addons path the baseline was written with. The notice of

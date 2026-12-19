@@ -1,0 +1,3 @@
+<templates>
+    <t t-name="suppressed_partial.Loose"/> <!-- odooscan: ignore[OD103, OD199] -->
+</templates>
