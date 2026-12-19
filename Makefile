@@ -62,13 +62,15 @@ oracle-fetch: ## Fetch the pinned Odoo core of SERIES (default 18.0) into .oracl
 		'**/static/**/*.sass' '**/static/**/*.less' '**/static/**/*.xml'
 	git -C $(ORACLE) checkout -q FETCH_HEAD
 
-# A fixed finding fails the gate as much as a new one, so the recorded list stays exact.
+# A fixed finding fails the gate as much as a new one, so the recorded list stays exact. The first
+# scan names the line of each new finding; the second finds each entry that no longer occurs, which
+# the notice of the first may leave out. Both run before either fails the gate.
 oracle: build ## Scan the fetched Odoo core of SERIES; fail unless the findings are those in tests/oracle/
 	cp tests/oracle/$(SERIES).json $(ORACLE)/baseline.json
-	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --no-cache --baseline $(ORACLE)/baseline.json \
-		2>$(ORACLE)/notices.txt || { cat $(ORACLE)/notices.txt; exit 1; }
-	cat $(ORACLE)/notices.txt
-	! grep -q 'are fixed' $(ORACLE)/notices.txt
+	new=0; \
+	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --no-cache --baseline $(ORACLE)/baseline.json || new=1; \
+	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --no-cache --baseline $(ORACLE)/found.json --write-baseline && \
+	diff -u tests/oracle/$(SERIES).json $(ORACLE)/found.json && test $$new -eq 0
 
 oracle-update: build ## Record the findings of the fetched Odoo core of SERIES in tests/oracle/
 	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --no-cache --baseline $(ORACLE)/baseline.json --write-baseline
