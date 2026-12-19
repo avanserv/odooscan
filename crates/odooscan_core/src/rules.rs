@@ -59,6 +59,25 @@ const UPSTREAM: &[&str] = &[
 /// `docs/fixing.md`.
 const FIXABLE: &[&str] = &["OD107", "OD108", "OD109", "OD125", "OD126", "OD306", "OD325"];
 
+/// The rule on the suppressions themselves, which `suppress.rs` raises.
+pub const UNUSED_SUPPRESSION: &str = "OD001";
+
+/// Rules that read one file, or one folder of catalogs, and nothing of the index, of the field
+/// classes of other modules or of the routes a controller inherits: where they report nothing,
+/// nothing is there, whatever the scan lacks. A rule left out costs a missed OD001; one added
+/// wrongly costs a false one.
+const ALONE: &[&str] = &[
+    "OD101", "OD102", "OD103", "OD105", "OD106", "OD107", "OD113", "OD117", "OD118", "OD119", "OD121", "OD131",
+    "OD132", "OD133", "OD134", "OD135", "OD136", "OD137", "OD138", "OD139", "OD140", "OD507", "OD508", "OD802",
+    "OD803",
+];
+
+/// Rules of `ALONE` without a series range that keep a finding back while the series is unknown:
+/// OD121 in `ir.http._handle_exception()`, OD508 on the `OPL-1` license, and OD134 to OD139 on the
+/// `self` of a class that gives no `_name` but extends a model class of its file, which only some
+/// series name. OD105 and OD119 read the methods of such a class whatever its name.
+const ALONE_BY_SERIES: &[&str] = &["OD121", "OD134", "OD135", "OD136", "OD137", "OD138", "OD139", "OD508"];
+
 /// Info-level security rules are hotspots: code to review, not a confirmed flaw.
 pub struct Rule {
     pub code: &'static str,
@@ -150,6 +169,12 @@ impl Rule {
         FIXABLE.contains(&self.code)
     }
 
+    /// Whether a module of `module_series` gets every finding of this rule there is, whatever the
+    /// scan lacks.
+    pub fn reads_alone(&self, module_series: Option<Series>) -> bool {
+        ALONE.contains(&self.code) && (module_series.is_some() || !ALONE_BY_SERIES.contains(&self.code))
+    }
+
     /// A module of unknown series gets only the rules that carry no range.
     pub fn applies_to(&self, module_series: Option<Series>) -> bool {
         match (self.series, module_series) {
@@ -177,6 +202,7 @@ macro_rules! rules {
 
 rules! {
     "OD000" "syntax-error" Correctness Error None, false, "The file does not parse.";
+    "OD001" "unused-suppression" Quality Warning None, false, "A suppression comment names a code that suppresses nothing, or gives no reason where one is required.";
     "OD101" "sql-injection" Security Error None, false, "cr.execute() receives a query built by string formatting.";
     "OD102" "translation-interpolated" Quality Warning None, false, "_() receives an already formatted string, so the source text cannot be translated.";
     "OD103" "cursor-commit" Correctness Warning None, false, "Business code commits the cursor, breaking the request's transaction.";

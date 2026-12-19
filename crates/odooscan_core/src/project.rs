@@ -11,7 +11,7 @@ use crate::facts::{DataFacts, JsFacts, PoFacts, Pos, PyFacts, RawDiag, TemplateE
 use crate::manifest::{self, Manifest, OdooReads, Rejection, Taken, normalize};
 use crate::mentions::{Mentions, Words};
 use crate::module_state::UPGRADE_DIRS;
-use crate::rules::RULES;
+use crate::rules::{RULES, Rule, UNUSED_SUPPRESSION};
 use crate::series::Series;
 use crate::suppress::Suppressions;
 use crate::taint::TaintTable;
@@ -66,6 +66,32 @@ fn test_path(rel: &str) -> bool {
             dirs.next_back();
             dirs.any(|d| d == "tests")
         })
+}
+
+impl SourceFile<PyFacts> {
+    /// Whether the file does not parse, or only as Python 2.
+    pub fn unread(&self) -> bool {
+        self.facts.python2.is_some() || self.facts.diags.iter().any(|d| d.code == "OD000")
+    }
+}
+
+impl SourceFile<DataFacts> {
+    /// Whether the file does not decode or parse, or is a CSV file Odoo refuses.
+    pub fn unread(&self) -> bool {
+        self.facts.unreadable
+    }
+}
+
+impl SourceFile<JsFacts> {
+    pub fn unread(&self) -> bool {
+        self.facts.syntax_error.is_some()
+    }
+}
+
+impl SourceFile<TemplateFacts> {
+    pub fn unread(&self) -> bool {
+        self.facts.unreadable
+    }
 }
 
 impl SourceFile<()> {
@@ -642,11 +668,13 @@ fn python2_notices(modules: &[Module], default_series: Option<Series>) -> Vec<St
 
 /// What the scan read and checked, so that a finding it no longer makes can be told fixed from out
 /// of its sight: the files of each checked module with the series its rules ran for, the directory
-/// of every module, whether `base` is indexed, and the first file of a checked module the scan could
-/// not read in full, or the module's directory when the file itself is not kept.
+/// of every module, whether `base` is indexed, whether a target series replaced the modules' own, and
+/// the first file of a checked module the scan could not read in full, or the module's directory when
+/// the file itself is not kept.
 pub struct Analysed {
     modules: Vec<ModuleSeen>,
     has_base: bool,
+    targeted: bool,
     unread: Option<PathBuf>,
     /// The canonical directories and files, by module, made on the first `covers`: only some runs
     /// ask.
@@ -662,8 +690,8 @@ struct ModuleSeen {
 }
 
 impl Analysed {
-    /// `default_series` and `has_base` are those `scan` checks the modules with.
-    pub(crate) fn of(modules: &[Module], default_series: Option<Series>, has_base: bool) -> Self {
+    /// `default_series`, `has_base` and `targeted` are those `scan` checks the modules with.
+    pub(crate) fn of(modules: &[Module], default_series: Option<Series>, has_base: bool, targeted: bool) -> Self {
         let read = |m: &Module| {
             let files = std::iter::once(&m.manifest_path)
                 .chain(m.python.iter().map(|f| &f.path))
@@ -682,6 +710,7 @@ impl Analysed {
         Self {
             modules: modules.iter().map(read).collect(),
             has_base,
+            targeted,
             unread: modules.iter().filter(|m| m.checked).filter_map(unread_in).min(),
             canonical: OnceLock::new(),
         }
@@ -695,9 +724,9 @@ impl Analysed {
     }
 
     /// Whether the scan would report a finding of `code` in `path`: the file is one a checked module
-    /// reports on, the rule applies to that module's series, and `base` is indexed if the rule needs
-    /// the index. A file deleted since counts when the nearest module directory above it is a
-    /// checked one. An unregistered code counts nowhere.
+    /// reports on, the rule applies to that module's series, and the scan had what it needs. A file
+    /// deleted since counts when the nearest module directory above it is a checked one. An
+    /// unregistered code counts nowhere.
     pub fn covers(&self, path: &Path, code: &str) -> bool {
         let Some(rule) = RULES.iter().find(|r| r.code == code) else {
             return false;
@@ -720,7 +749,18 @@ impl Analysed {
             Err(_) => None,
         };
         let module = module.map(|&i| &self.modules[i]);
-        module.is_some_and(|m| m.checked && rule.applies_to(m.series)) && (self.has_base || !rule.needs_index)
+        module.is_some_and(|m| m.checked && rule.applies_to(m.series) && self.runs(rule, m.series))
+    }
+
+    /// Whether the scan had what `rule` needs in a module of `series`. Without `base` or a series, or
+    /// under a target series, OD001 judges few codes, so one it no longer reports may still suppress
+    /// nothing.
+    fn runs(&self, rule: &Rule, series: Option<Series>) -> bool {
+        if rule.code == UNUSED_SUPPRESSION {
+            self.has_base && !self.targeted && series.is_some()
+        } else {
+            self.has_base || !rule.needs_index
+        }
     }
 }
 
@@ -729,19 +769,11 @@ impl Analysed {
 /// template that does not decode or parse, or a CSV file Odoo refuses. A file the scan does not keep
 /// because it does not decode, as a Python one, sets `lost_text`, so the module's directory stands
 /// for it.
-fn unread_in(module: &Module) -> Option<PathBuf> {
-    let python = module
-        .python
-        .iter()
-        .filter(|f| f.facts.python2.is_some() || f.facts.diags.iter().any(|d| d.code == "OD000"))
-        .map(|f| &f.path);
-    let data = module.data.iter().filter(|f| f.facts.unreadable).map(|f| &f.path);
-    let js = module
-        .js
-        .iter()
-        .filter(|f| f.facts.syntax_error.is_some())
-        .map(|f| &f.path);
-    let templates = module.templates.iter().filter(|f| f.facts.unreadable).map(|f| &f.path);
+pub(crate) fn unread_in(module: &Module) -> Option<PathBuf> {
+    let python = module.python.iter().filter(|f| f.unread()).map(|f| &f.path);
+    let data = module.data.iter().filter(|f| f.unread()).map(|f| &f.path);
+    let js = module.js.iter().filter(|f| f.unread()).map(|f| &f.path);
+    let templates = module.templates.iter().filter(|f| f.unread()).map(|f| &f.path);
     let first = python.chain(data).chain(js).chain(templates).min().cloned();
     first.or_else(|| module.lost_text.then(|| module.dir.clone()))
 }
@@ -2022,7 +2054,7 @@ mod tests {
             &TaintTable::default(),
         )
         .modules;
-        Analysed::of(&modules, default_series, false)
+        Analysed::of(&modules, default_series, false, false)
     }
 
     #[test]
@@ -2051,6 +2083,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(seen, [true, true, true, false, false, false, false, false, false]);
         assert_eq!(unread, None);
+    }
+
+    #[test]
+    fn od001_is_covered_only_where_the_scan_judges_every_code() {
+        let dir = scratch("analysed-suppressions");
+        let own = written(&dir, "own", "{'version': '18.0.1.0.0'}");
+        let manifest = own.join("__manifest__.py");
+        let modules = load(&[own], &[], None, None, &TaintTable::default()).modules;
+        let covers = |has_base, targeted| {
+            let analysed = Analysed::of(&modules, None, has_base, targeted);
+            assert!(analysed.covers(&manifest, "OD101"));
+            analysed.covers(&manifest, "OD001")
+        };
+        let mut seen = vec![covers(true, false), covers(false, false), covers(true, true)];
+        // Without a series no ranged rule runs, so an entry on one of their codes may still hold.
+        let unversioned = written(&dir, "unversioned", "{'version': '1.0'}");
+        let path = unversioned.join("__manifest__.py");
+        let modules = load(&[unversioned], &[], None, None, &TaintTable::default()).modules;
+        for default_series in [None, Series::parse("18.0")] {
+            let analysed = Analysed::of(&modules, default_series, true, false);
+            assert!(analysed.covers(&path, "OD101"));
+            seen.push(analysed.covers(&path, "OD001"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, [true, false, false, false, true]);
     }
 
     #[test]

@@ -58,13 +58,16 @@ one of the classes is one, and reads its arguments as a Many2many does, by keywo
 it keeps its rows in the table its `relation` names or, without one, in the table Odoo names after
 the tables of its model and comodel.
 
-## OD0: parsing
+## OD0: files and suppressions
 
-A file that does not parse. Nothing else is checked in it.
+A file that does not parse, whose code is not checked any further, and a comment that suppresses
+nothing or lacks a required reason. In a file that does not parse, OD001 still reads the comments,
+but only for a suppression that names no rule or lacks a required reason.
 
 | Code | Name | Reports |
 | --- | --- | --- |
 | [OD000](OD000.md) | `syntax-error` | The file does not parse. |
+| [OD001](OD001.md) | `unused-suppression` | A suppression comment names a code that suppresses nothing, or gives no reason where one is required. |
 
 ## OD1: Python, one file at a time
 

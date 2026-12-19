@@ -1,11 +1,11 @@
 from odoo import fields, models
 
 
-class LegacyLedger(models.Model):  # odooscan: ignore[OD401]
+class LegacyLedger(models.Model):
     _name = "legacy.ledger"
     _description = "Legacy ledger"
 
-    name = fields.Char()
+    name = fields.Char(group_operator="max")  # odooscan: ignore[OD108]
 
 
 class LegacyLedgerQuiet(models.Model):

@@ -1,0 +1,6 @@
+<odoo> <!-- odooscan: ignore[OD502] -->
+    <record id="suppressed_memo_title" model="ir.config_parameter">
+        <field name="key">suppressed.memo</field> <!-- odooscan: ignore[OD103, OD199] -->
+        <field name="value">memo</field>
+    </record>
+</odoo>

@@ -2561,7 +2561,7 @@ fn load_place(module: &Module, series: Option<Series>, def_rank: usize, rank: us
 /// start with `x_` (18.0
 /// `odoo/addons/base/models/ir_model.py:279-280`, `:482-483`, `:494-500`, `:515-517`; 20.0
 /// `odoo/addons/base/models/ir_model.py:293-294`, `:560-566`, `odoo/orm/model_classes.py:584-586`).
-const CUSTOM_MODEL_START: &str = "x_";
+pub(crate) const CUSTOM_MODEL_START: &str = "x_";
 
 /// The start of the `state = 'manual'` fields a custom model gains, beyond those of every model and
 /// of `MAIL_MIXINS`: `base` gives it no parents and no other fields (18.0

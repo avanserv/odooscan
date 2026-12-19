@@ -2283,6 +2283,36 @@ custom/supers/models/supers.py:299:21: OD211 no parent class of bad.super define
 custom/supers/models/supers.py:300:59: OD211 no parent class of bad.super defines '_and_other', so this super() call fails
 custom/supers/models/supers.py:311:24: OD211 no parent class of bad.super defines '_populate_sizes', so this super() call fails
 custom/supers/models/supers.py:318:24: OD211 '__lid' is private to class SuperSealLater: this super() call looks up '_SuperSealFirst__lid', which no parent class of bad.super defines, so it fails
+custom/suppressed_manifest/__manifest__.py:3:50: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_notes/__manifest__.py:7:46: OD001 OD508 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/i18n/fr.po:14:20: OD001 OD801 reports nothing on the line this comment covers, so it suppresses nothing; remove the code (line 17)
+custom/suppressed_notes/models/note.py:9:69: OD001 OD201 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/models/note.py:14:46: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/models/note.py:17:81: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/models/note.py:17:88: OD001 OD121 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/models/note.py:20:57: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_notes/models/note.py:20:64: OD001 'od103' names no rule, so it suppresses nothing; write OD103
+custom/suppressed_notes/models/note.py:20:71: OD001 'cursor-commit' names no rule, so it suppresses nothing; write OD103
+custom/suppressed_notes/models/note.py:20:86: OD001 'OD1' names no rule, so it suppresses nothing; a suppression takes whole codes, not a prefix
+custom/suppressed_notes/models/note.py:25:28: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code (line 26)
+custom/suppressed_notes/models/note.py:29:28: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code (line 30)
+custom/suppressed_notes/models/note.py:47:24: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/static/src/notes.js:3:21: OD001 OD601 reports nothing on the line this comment covers, so it suppresses nothing; remove the code (line 4)
+custom/suppressed_notes/static/src/notes.js:7:85: OD001 OD601 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/views/views.xml:7:60: OD001 OD304 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_notes/views/views.xml:8:46: OD001 OD305 reports nothing on the line this comment covers, so it suppresses nothing; remove the code (line 9)
+custom/suppressed_partial/broken.py:2:38: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_partial/broken.py:3:12: OD000 Expected a parameter or the end of the parameter list
+custom/suppressed_partial/memo.py:9:69: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_partial/static/src/loaded.js:1:46: OD001 OD103 reports nothing on the line this comment covers, so it suppresses nothing; remove the code
+custom/suppressed_partial/static/src/loose.js:1:52: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_partial/static/src/loose.xml:2:73: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_partial/static/src/unclosed.js:1:51: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_partial/static/src/unclosed.js:2:24: OD000 Unexpected token
+custom/suppressed_partial/static/src/unclosed.xml:2:38: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_partial/views/unclosed.xml:2:41: OD001 'OD199' names no rule, so it suppresses nothing
+custom/suppressed_partial/views/unclosed.xml:3:1: OD000 expected 'data' tag, not 'odoo' at 3:1
+custom/suppressed_partial/views/unlisted.xml:3:80: OD001 'OD199' names no rule, so it suppresses nothing
 custom/template_names_read/static/src/note.js:4:24: OD605 no indexed bundle defines template 'template_names_read.Gone'
 custom/template_names_read/static/src/note.xml:4:20: OD605 no indexed bundle defines template 'template_names_read.Absent'
 custom/template_names_read/static/src/note.xml:6:19: OD605 no indexed bundle defines template 'template_names_read.Absent'

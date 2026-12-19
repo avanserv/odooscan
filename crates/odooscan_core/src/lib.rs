@@ -1,3 +1,4 @@
+mod absent;
 mod api_table;
 mod async_names;
 mod bundles;
@@ -41,6 +42,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::facts::{RawDiag, Step};
@@ -64,6 +66,8 @@ pub struct ScanOptions {
     pub target_series: Option<Series>,
     /// Sources, sinks and sanitizers the OD7 rules follow besides their own.
     pub taint: TaintTable,
+    /// Report each `odooscan: ignore` comment that does not say why.
+    pub require_reason: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -233,93 +237,32 @@ pub fn scan(opts: &ScanOptions) -> Report {
         );
     }
     notices.extend(deep_gap_notices(&index));
-    // By module: its series, what its code binds, and what its tests bind. One test run imports the
-    // tests of every module it installs, so a test binding counts for the test files of the scan.
-    let bindings: Vec<(Option<Series>, Vec<&str>, Vec<&str>)> = modules
-        .iter()
-        .map(|m| {
-            let code = renamed_definitions(m, Loading::Module).chain(m.lost_renames.iter().copied());
-            let tests = renamed_definitions(m, Loading::Tests);
-            (m.series.or(default_series), code.collect(), tests.collect())
-        })
-        .collect();
+    let bindings = bindings(&modules, default_series);
+    let judge = suppress::Judge::new(&index, opts.target_series.is_some(), opts.require_reason);
     let mut diagnostics: Vec<Diagnostic> = modules
         .par_iter()
         .enumerate()
         .filter(|(_, m)| m.checked)
         .flat_map_iter(|(mi, module)| {
             let series = module.series.or(default_series);
-            // A module of another series cannot share a database with this one.
-            let sharing = bindings
-                .iter()
-                .filter(|(other, _, _)| series.is_none() || other.is_none() || *other == series);
-            let defined: Vec<&str> = sharing.clone().flat_map(|(_, code, _)| code.iter().copied()).collect();
-            let test_defined: Vec<&str> = sharing.flat_map(|(_, _, tests)| tests.iter().copied()).collect();
-            let local = module
-                .python
-                .iter()
-                .flat_map(|f| {
-                    // A dependent addon with unread imports may import this file and take `api`.
-                    let taken = f.facts.api_import_removal.as_ref().filter(|_| {
-                        index.has_unread_dependent(mi) || index.imports.may_take(&module.name, &f.rel, "api")
-                    });
-                    // A call on a receiver of unknown model may reach an override in any file that
-                    // loads with it: module code, and for a test file the other tests too.
-                    let tests = project::loading(&f.rel) == Loading::Tests;
-                    let overridden: Vec<&fix::Edit> = f
-                        .facts
-                        .method_renames
-                        .iter()
-                        .filter(|(method, _)| defined.contains(method) || (tests && test_defined.contains(method)))
-                        .map(|(_, edit)| edit)
-                        .collect();
-                    f.facts
-                        .diags
-                        .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, keeping(d, taken, &overridden)))
-                })
-                .chain(module.data.iter().flat_map(|f| {
-                    f.facts
-                        .diags
-                        .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, Cow::Borrowed(d)))
-                }))
-                .chain(module.translations.iter().flat_map(|f| {
-                    f.facts
-                        .diags
-                        .iter()
-                        .map(move |d| (f.path.as_path(), &f.suppressions, Cow::Borrowed(d)))
-                }))
-                .map(|(p, s, d): (&Path, _, Cow<RawDiag>)| (p.to_path_buf(), s.allows(d.pos.line, d.code), d));
-            let cross = checks::check_module(&index, mi, series).into_iter().map(|(p, d)| {
-                let allowed = module
-                    .python
-                    .iter()
-                    .map(|f| (&f.path, &f.suppressions))
-                    .chain(module.data.iter().map(|f| (&f.path, &f.suppressions)))
-                    .chain(module.js.iter().map(|f| (&f.path, &f.suppressions)))
-                    .chain(module.templates.iter().map(|f| (&f.path, &f.suppressions)))
-                    .chain(module.translations.iter().map(|f| (&f.path, &f.suppressions)))
-                    .chain(module.template.iter().map(|f| (&f.path, &f.suppressions)))
-                    .find(|(fp, _)| fp.as_path() == p)
-                    .is_none_or(|(_, s)| s.allows(d.pos.line, d.code));
-                (p.to_path_buf(), allowed, Cow::Owned(d))
-            });
-            let mut diags: Vec<_> = local
-                .chain(cross)
-                .filter(move |(_, allowed, d)| *allowed && rule(d.code).applies_to(series))
-                .map(|(path, _, d)| Diagnostic::new(path, &d, series))
+            let mut found = local_findings(&index, mi, series, &bindings);
+            let cross = checks::check_module(&index, mi, series).into_iter();
+            found.extend(cross.map(|(path, d)| (path, Cow::Owned(d))));
+            found.retain(|(_, d)| rule(d.code).applies_to(series));
+            let files = suppress::files(&index, mi);
+            let unused = judge.module(mi, series, &files, &found);
+            let comments: FxHashMap<&Path, _> = files.iter().map(|f| (f.path, f.comments)).collect();
+            found.retain(|(path, d)| comments.get(path).is_none_or(|c| c.allows(d.pos.line, d.code)));
+            let unused = unused.into_iter().map(|(path, d)| (path, Cow::Owned(d)));
+            let kept = found.into_iter().chain(unused);
+            let mut diags = kept
+                .map(|(path, d)| Diagnostic::new(path.to_path_buf(), &d, series))
                 .collect();
             drop_superseded(&mut diags);
             diags
         })
         .collect();
-    // Odoo cannot read the manifest, so the module is not loaded and this is all it gets.
-    let broken_diags = broken
-        .iter()
-        .filter(|b| b.suppressions.allows(b.diag.pos.line, b.diag.code) && rule(b.diag.code).applies_to(default_series))
-        .map(|b| Diagnostic::new(b.path.clone(), &b.diag, default_series));
-    diagnostics.extend(broken_diags);
+    diagnostics.extend(broken.iter().flat_map(|b| broken_findings(b, &judge, default_series)));
     diagnostics.sort_by(|a, b| (&a.path, a.line, a.column, a.code).cmp(&(&b.path, b.line, b.column, b.code)));
     Report {
         diagnostics,
@@ -330,8 +273,72 @@ pub fn scan(opts: &ScanOptions) -> Report {
             .map(|m| m.python.len() + m.data.len() + m.js.len() + m.templates.len() + m.translations.len())
             .sum(),
         notices,
-        analysed: Analysed::of(&modules, default_series, index.has_base),
+        analysed: Analysed::of(&modules, default_series, index.has_base, opts.target_series.is_some()),
     }
+}
+
+/// The series of a module, what its code binds, and what its tests bind.
+type Bindings<'m> = (Option<Series>, Vec<&'m str>, Vec<&'m str>);
+
+/// The `Bindings` of each module. One test run imports the tests of every module it installs, so a
+/// test binding counts for the test files of the scan.
+fn bindings(modules: &[project::Module], default_series: Option<Series>) -> Vec<Bindings<'_>> {
+    let of = |m| {
+        let code = renamed_definitions(m, Loading::Module).chain(m.lost_renames.iter().copied());
+        let tests = renamed_definitions(m, Loading::Tests);
+        (m.series.or(default_series), code.collect(), tests.collect())
+    };
+    modules.iter().map(of).collect()
+}
+
+/// What the files of module `mi` gave on their own, each fix as the other files leave it.
+fn local_findings<'m>(
+    index: &index::Index<'m>,
+    mi: usize,
+    series: Option<Series>,
+    bindings: &[Bindings],
+) -> Vec<(&'m Path, Cow<'m, RawDiag>)> {
+    let module = &index.modules[mi];
+    // A module of another series cannot share a database with this one.
+    let sharing = bindings
+        .iter()
+        .filter(|(other, _, _)| series.is_none() || other.is_none() || *other == series);
+    let defined: Vec<&str> = sharing.clone().flat_map(|(_, code, _)| code.iter().copied()).collect();
+    let test_defined: Vec<&str> = sharing.flat_map(|(_, _, tests)| tests.iter().copied()).collect();
+    let python = module.python.iter().flat_map(|f| {
+        // A dependent addon with unread imports may import this file and take `api`.
+        let taken = f
+            .facts
+            .api_import_removal
+            .as_ref()
+            .filter(|_| index.has_unread_dependent(mi) || index.imports.may_take(&module.name, &f.rel, "api"));
+        // A call on a receiver of unknown model may reach an override in any file that
+        // loads with it: module code, and for a test file the other tests too.
+        let tests = project::loading(&f.rel) == Loading::Tests;
+        let overridden: Vec<&fix::Edit> = f
+            .facts
+            .method_renames
+            .iter()
+            .filter(|(method, _)| defined.contains(method) || (tests && test_defined.contains(method)))
+            .map(|(_, edit)| edit)
+            .collect();
+        let diags = f.facts.diags.iter();
+        diags.map(move |d| (f.path.as_path(), keeping(d, taken, &overridden)))
+    });
+    let data = module.data.iter().map(|f| (&f.path, &f.facts.diags));
+    let translations = module.translations.iter().map(|f| (&f.path, &f.facts.diags));
+    let other = data.chain(translations);
+    let other = other.flat_map(|(path, diags)| diags.iter().map(move |d| (path.as_path(), Cow::Borrowed(d))));
+    python.chain(other).collect()
+}
+
+/// The findings on a manifest Odoo cannot read: the module is not loaded, so this is all it gets.
+fn broken_findings(broken: &project::Broken, judge: &suppress::Judge, series: Option<Series>) -> Vec<Diagnostic> {
+    let diag = &broken.diag;
+    let reported = broken.suppressions.allows(diag.pos.line, diag.code) && rule(diag.code).applies_to(series);
+    let unused = judge.broken(broken);
+    let found = reported.then_some(diag).into_iter().chain(&unused);
+    found.map(|d| Diagnostic::new(broken.path.clone(), d, series)).collect()
 }
 
 /// One notice per module the index lacks that a checked module reaches only through its

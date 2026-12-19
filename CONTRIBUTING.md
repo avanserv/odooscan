@@ -40,7 +40,13 @@ cargo-machete fails otherwise.
 A rule is registered in `crates/odooscan_core/src/rules.rs` with its code, series range, severity
 and category, and raised from the file that owns its facts: `python.rs`, `xml.rs`, `csvdata.rs`,
 `js.rs`, `owl.rs`, `manifest.rs`, `po.rs`, or `checks.rs` when it needs the index or the module's
-series, from facts the parser leaves to it, as OD116, OD120 and OD121 do for the series.
+series, from facts the parser leaves to it, as OD116, OD120 and OD121 do for the series. OD001 is
+raised from `suppress.rs`, once every other rule of the module has run. OD001 judges the suppressions
+of a rule whatever the scan lacks once `ALONE` in `rules.rs` lists it. A rule may join when every
+place that raises it reads one file, or one folder of catalogs, and nothing of other modules, and it
+joins `ALONE_BY_SERIES` too when it has no series range but keeps a finding back while the series is
+unknown. Leaving one out only costs a missed OD001. A rule that gives up on a name the index lacks
+needs that name covered in `absent.rs`, or OD001 reports its suppressions.
 
 Every rule comes with its page, `docs/rules/<code>.md`, and a row in `docs/rules/index.md`. A
 test holds each page's heading and facts table to the registry. The page's failing example must
