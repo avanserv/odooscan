@@ -370,10 +370,11 @@ pub(crate) mod tests {
         assert_table::<CalendarAttrs, _>("overwrites", |w| subview(vec![], vec![w]));
     }
 
-    /// The tests above miss a skipped field that none of them sets: it reads back as the default it
-    /// had.
+    /// The round-trip tests miss a skipped field of a fact that none of them sets: it reads back as
+    /// the default it had. An input is never read back, but a field it skips makes two inputs that
+    /// differ only there alike.
     #[test]
-    fn no_fact_skips_a_field() {
+    fn no_fact_or_input_skips_a_field() {
         let skipping = Regex::new(r"serde\([^\]]*\b(?:skip|default)").unwrap();
         for (file, text, skips) in [
             ("facts.rs", include_str!("facts.rs"), 0),
@@ -383,6 +384,12 @@ pub(crate) mod tests {
             ("mentions.rs", include_str!("mentions.rs"), 0),
             ("project.rs", include_str!("project.rs"), 0),
             ("suppress.rs", include_str!("suppress.rs"), 0),
+            // What the inputs of project.rs refer to.
+            ("po.rs", include_str!("po.rs"), 0),
+            ("python.rs", include_str!("python.rs"), 0),
+            ("routing.rs", include_str!("routing.rs"), 0),
+            ("series.rs", include_str!("series.rs"), 0),
+            ("taint.rs", include_str!("taint.rs"), 0),
         ] {
             assert_eq!(skipping.find_iter(text).count(), skips, "{file}");
         }

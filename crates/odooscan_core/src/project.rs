@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -6,7 +7,7 @@ use ignore::WalkBuilder;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::facts::{DataFacts, JsFacts, PoFacts, Pos, PyFacts, RawDiag, TemplateEntry, TemplateFacts};
 use crate::manifest::{self, Manifest, OdooReads, Rejection, Taken, normalize};
@@ -390,8 +391,11 @@ fn static_words(dir: &Path) -> Words {
         .collect();
     let words: Vec<Words> = paths
         .into_par_iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .map(|bytes| Words::scan(&String::from_utf8_lossy(&bytes)))
+        .filter_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
+            let rel = &relative(dir, &path);
+            Some(WordsInput { rel }.read(&bytes))
+        })
         .collect();
     Words::merge(&words)
 }
@@ -588,7 +592,9 @@ fn newest_checked(modules: &[Module], default_series: Option<Series>) -> Option<
 /// as each other one.
 fn unindexed(r: Rejected, series: &[Option<Series>]) -> (String, Unindexed) {
     let other = series.iter().copied().filter(|&s| s != r.rejection.series);
-    let again = other.map(|s| (s, manifest::taken_as(&r.bytes, s))).collect();
+    let rel = &r.path.file_name().unwrap_or_default().to_string_lossy();
+    let again = other.map(|series| (series, ManifestAgainInput { rel, series }.read(&r.bytes)));
+    let again = again.collect();
     let unindexed = Unindexed {
         rejection: r.rejection,
         again,
@@ -953,23 +959,23 @@ fn read_again(
 ) {
     let series = module.series.or(default_series);
     let addon = module.name.as_str();
-    let unread = python::FieldClasses::default();
     module.python.par_iter_mut().enumerate().for_each(|(fi, file)| {
         let known = known.of_file(fi);
         let calls_fields = file.facts.attr_calls.iter().any(|name| known.contains_key(name));
         if !(calls_fields || file.facts.inherits_routes) {
             return;
         }
-        // A file read again for its routes alone reads no field class of its scope, as the first
-        // pass did: they also decide the groups a call outside a class attribute references.
-        let fields = if calls_fields { known } else { &unread };
-        if let Ok(text) = std::fs::read_to_string(&file.path) {
-            let scope = routing::Scope {
-                table: routes,
-                addon,
-                rel: &file.rel,
-            };
-            file.facts = python::analyze_with(&text, series, fields, taint, scope);
+        let input = PythonAgainInput {
+            rel: &file.rel,
+            series,
+            taint,
+            addon,
+            known: calls_fields.then_some(known),
+            routes,
+        };
+        let bytes = std::fs::read(&file.path).ok();
+        if let Some(facts) = bytes.and_then(|bytes| input.read(&bytes)) {
+            file.facts = facts;
         }
     });
 }
@@ -1028,8 +1034,13 @@ fn read_module(
 ) -> Option<Result<Module, Unread>> {
     let manifest_path = manifest_in(&dir)?;
     let bytes = std::fs::read(&manifest_path).ok()?;
-    let series = |own: Option<Series>| target.filter(|_| checked).or(own).or(default_series);
-    let manifest = match manifest::read(&bytes, series) {
+    let target = target.filter(|_| checked);
+    let input = ManifestInput {
+        rel: &relative(&dir, &manifest_path),
+        target,
+        default_series,
+    };
+    let manifest = match input.read(&bytes) {
         Ok(manifest) => manifest,
         Err(rejection) => {
             return Some(Err(Unread::Rejected(Rejected {
@@ -1045,7 +1056,7 @@ fn read_module(
         return Some(Err(Unread::Uninstallable(name)));
     }
     Some(Ok(Module {
-        series: target.filter(|_| checked).or(manifest.series()),
+        series: target.or(manifest.series()),
         name,
         dir,
         manifest_path,
@@ -1145,12 +1156,8 @@ impl Loss {
     }
 }
 
-/// What the scan reads of one file. It holds no path, rank or demo flag, which `at` adds, but depends
-/// on more than the bytes of the file: the extension and whether the module is checked, and
-/// - for `python`, the series, the taint table, `rel` and whether the file is the manifest;
-/// - for `data`, the series, that of the database, whether the manifest loads the file, and for a
-///   CSV the model its name gives;
-/// - for `read_static`, whether `rel` is a test path, which clears `Loss::mentions` of a script.
+/// What the scan reads of one file, by its input and bytes alone. It holds no path, rank or demo flag,
+/// which `at` adds.
 #[derive(Debug, Serialize, Deserialize)]
 struct FileRead<T> {
     /// None for a file the scan does not keep.
@@ -1210,7 +1217,329 @@ impl<T> FileRead<T> {
     }
 }
 
-/// What reading a file of a module takes, besides the file.
+/// All that the reading of a file turns on besides its bytes, one type for each way the scan reads a
+/// file. The scan calls a parser from a `read` alone, which opens no file, so a parser that comes to
+/// need more finds it only in a field. The type, the input as written and the bytes must together
+/// identify a read, so that a stored read can be reused. The type counts, as `PotInput`, `SqlInput`
+/// and `WordsInput` with the same `rel` are written alike, and `rel` keeps apart the files of a module
+/// that hold the same bytes, also where the reading does not turn on it.
+///
+/// Equal inputs must be written to equal bytes, which the compiler does not check: write a hash map
+/// sorted. Only the suppressions of a rejected manifest are read without an input, as they turn on
+/// its bytes alone.
+trait Input: Serialize {
+    type Read;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read;
+}
+
+/// A module's manifest, read for the module.
+#[derive(Serialize)]
+struct ManifestInput<'a> {
+    rel: &'a str,
+    /// The target series of the scan, for a checked module alone.
+    target: Option<Series>,
+    default_series: Option<Series>,
+}
+
+impl Input for ManifestInput<'_> {
+    type Read = Result<Manifest, Rejection>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        manifest::read(bytes, |own| self.target.or(own).or(self.default_series))
+    }
+}
+
+/// A rejected manifest, read again as the Odoo of `series` takes it.
+#[derive(Serialize)]
+struct ManifestAgainInput<'a> {
+    rel: &'a str,
+    series: Option<Series>,
+}
+
+impl Input for ManifestAgainInput<'_> {
+    type Read = Taken;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        manifest::taken_as(bytes, self.series)
+    }
+}
+
+/// A Python file, the manifest among them.
+#[derive(Serialize)]
+struct PythonInput<'a> {
+    rel: &'a str,
+    series: Option<Series>,
+    taint: &'a TaintTable,
+    checked: bool,
+    /// It is the module's manifest, which Odoo may decode where it refuses other Python.
+    manifest: bool,
+}
+
+impl Input for PythonInput<'_> {
+    type Read = FileRead<PyFacts>;
+
+    /// A file that does not decode is kept only when Odoo refuses it, for the OD000 it gets where Odoo
+    /// stops.
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            let unread = python::FieldClasses::default();
+            let scope = routing::Scope {
+                rel: self.rel,
+                ..routing::Scope::default()
+            };
+            let facts = python::analyze_with(text, self.series, &unread, self.taint, scope);
+            return FileRead::decoded(text, self.checked, facts);
+        }
+        let loss = if binds(self.rel) {
+            Loss::undecoded_python(bytes)
+        } else {
+            Loss::undecoded(bytes)
+        };
+        let refused = if self.manifest {
+            None
+        } else {
+            decode::python_refused(bytes)
+        };
+        let Some(pos) = refused else {
+            return FileRead::lost(None, loss);
+        };
+        let facts = python::undecoded(&String::from_utf8_lossy(bytes), pos, self.series, self.taint);
+        FileRead::refused(bytes, self.checked, facts, loss)
+    }
+}
+
+/// A Python file of `PythonInput` that `read_again` reads with what other files define.
+#[derive(Serialize)]
+struct PythonAgainInput<'a> {
+    rel: &'a str,
+    series: Option<Series>,
+    taint: &'a TaintTable,
+    addon: &'a str,
+    /// The field classes the file may call. None for a file read again for its routes alone, which
+    /// reads no field class of its scope, as the first pass did: they also decide the groups a call
+    /// outside a class attribute references.
+    #[serde(serialize_with = "sorted")]
+    known: Option<&'a python::FieldClasses>,
+    routes: &'a routing::Table,
+}
+
+impl Input for PythonAgainInput<'_> {
+    /// None for a file that does not decode.
+    type Read = Option<PyFacts>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let unread = python::FieldClasses::default();
+        let known = self.known.unwrap_or(&unread);
+        let scope = routing::Scope {
+            table: self.routes,
+            addon: self.addon,
+            rel: self.rel,
+        };
+        Some(python::analyze_with(text, self.series, known, self.taint, scope))
+    }
+}
+
+/// Writes `known` sorted, as `routing::Table` is.
+fn sorted<S: Serializer>(known: &Option<&python::FieldClasses>, s: S) -> Result<S::Ok, S::Error> {
+    known.map(|known| known.iter().collect::<BTreeMap<_, _>>()).serialize(s)
+}
+
+/// An XML or CSV file outside `static/`.
+#[derive(Serialize)]
+struct DataInput<'a> {
+    rel: &'a str,
+    series: Option<Series>,
+    /// `ModuleContext::database`.
+    database: Option<Series>,
+    /// The manifest loads the file.
+    ranked: bool,
+    checked: bool,
+}
+
+impl Input for DataInput<'_> {
+    type Read = FileRead<DataFacts>;
+
+    /// A file that does not decode stays, since what it may define matters to the rules, with OD000
+    /// where Odoo stops when it refuses the file; one that decodes but does not parse keeps its text.
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        if let Some(text) = self.decoded(bytes) {
+            return FileRead::decoded(&text, self.checked, self.facts(&text, bytes));
+        }
+        let loss = Loss::undecoded(bytes);
+        let Some(pos) = self.refused(bytes) else {
+            let unreadable = DataFacts {
+                unreadable: true,
+                ..DataFacts::default()
+            };
+            return FileRead::lost(Some(unreadable), loss);
+        };
+        let facts = if self.xml() {
+            xml::undecoded(pos)
+        } else {
+            csvdata::undecoded(pos)
+        };
+        FileRead::refused(bytes, self.checked, facts, loss)
+    }
+}
+
+impl DataInput<'_> {
+    fn xml(&self) -> bool {
+        self.rel.ends_with(".xml")
+    }
+
+    /// An XML file in the encoding it declares, a CSV as the series reads it.
+    fn decoded<'b>(&self, bytes: &'b [u8]) -> Option<Cow<'b, str>> {
+        if self.xml() {
+            decode::xml_text(bytes)
+        } else {
+            decode::csv_text(bytes, self.series)
+        }
+    }
+
+    /// Where Odoo stops decoding `bytes`, in a file the manifest loads.
+    fn refused(&self, bytes: &[u8]) -> Option<Pos> {
+        if !self.ranked {
+            None
+        } else if self.xml() {
+            decode::xml_refused(bytes)
+        } else if decode::csv_strict(self.series) {
+            decode::invalid_utf8(bytes)
+        } else {
+            None
+        }
+    }
+
+    /// The facts of a file that decodes. A CSV the manifest loads is read as Odoo's import reads it
+    /// from 11.0, which refuses what the series before leave to the reader, with the line breaks of
+    /// every series the module may target.
+    fn facts(&self, text: &str, bytes: &[u8]) -> DataFacts {
+        if self.xml() {
+            let mut facts = xml::analyze_on(text, self.series, self.database);
+            if text.as_bytes() != bytes {
+                facts.drop_fixes();
+            }
+            return facts;
+        }
+        let lines = if self.ranked && decode::csv_strict(self.series) {
+            csvdata::LineBreaks::of(self.series)
+        } else {
+            &[]
+        };
+        csvdata::analyze_on(text, &loads_into(Path::new(self.rel)), lines, self.database)
+    }
+}
+
+/// A script under `static/src` or `static/tests`.
+#[derive(Serialize)]
+struct ScriptInput<'a> {
+    rel: &'a str,
+    checked: bool,
+}
+
+impl Input for ScriptInput<'_> {
+    type Read = FileRead<JsFacts>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        let mut read = read_asset(bytes, self.checked, js::analyze, None);
+        // `hook_mentions` takes no name from a test script, which runs on a mock server. Only the
+        // path tells one here: the bundles that load the script are not known yet.
+        if test_path(self.rel) {
+            read.loss.mentions.clear();
+        }
+        read
+    }
+}
+
+/// An XML file under `static/src`.
+#[derive(Serialize)]
+struct TemplateInput<'a> {
+    rel: &'a str,
+    checked: bool,
+}
+
+impl Input for TemplateInput<'_> {
+    type Read = FileRead<TemplateFacts>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        read_asset(bytes, self.checked, owl::analyze, Some(owl::undecoded()))
+    }
+}
+
+/// A script or template by `analyze`. One that is not UTF-8 gets the facts `undecoded`, and without
+/// them is not kept.
+fn read_asset<T>(bytes: &[u8], checked: bool, analyze: fn(&str) -> T, undecoded: Option<T>) -> FileRead<T> {
+    // Odoo decodes assets as UTF-8 whatever they declare (18.0 `odoo/addons/base/models/assetsbundle.py:776`).
+    match std::str::from_utf8(bytes) {
+        Ok(text) => FileRead::decoded(text, checked, analyze(text)),
+        Err(_) => FileRead::lost(undecoded, Loss::undecoded(bytes)),
+    }
+}
+
+/// The `<module>.pot` of a folder of catalogs.
+#[derive(Serialize)]
+struct PotInput<'a> {
+    rel: &'a str,
+}
+
+impl Input for PotInput<'_> {
+    /// None for a file that is not UTF-8.
+    type Read = Option<(po::Template, Vec<TemplateEntry>, Suppressions)>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        std::str::from_utf8(bytes).ok().map(po::template)
+    }
+}
+
+/// A `.po` file.
+#[derive(Serialize)]
+struct PoInput<'a> {
+    rel: &'a str,
+    /// What the template of its folder merges into it.
+    template: Option<&'a po::Template>,
+}
+
+impl Input for PoInput<'_> {
+    /// None for a file that is not UTF-8.
+    type Read = Option<(PoFacts, Suppressions)>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        let text = std::str::from_utf8(bytes).ok()?;
+        Some(po::analyze(text, self.template))
+    }
+}
+
+/// An SQL file the manifest loads.
+#[derive(Serialize)]
+struct SqlInput<'a> {
+    rel: &'a str,
+}
+
+impl Input for SqlInput<'_> {
+    /// The views it creates by name, none for a file that is not UTF-8.
+    type Read = Vec<String>;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        std::str::from_utf8(bytes).map(sql::file_views).unwrap_or_default()
+    }
+}
+
+/// A file of `static_words`.
+#[derive(Serialize)]
+struct WordsInput<'a> {
+    rel: &'a str,
+}
+
+impl Input for WordsInput<'_> {
+    type Read = Words;
+
+    fn read(&self, bytes: &[u8]) -> Self::Read {
+        Words::scan(&String::from_utf8_lossy(bytes))
+    }
+}
+
+/// What the inputs of the Python and data files of a module are filled from.
 struct ModuleContext<'a> {
     dir: &'a Path,
     manifest: &'a Path,
@@ -1232,113 +1561,49 @@ impl ModuleContext<'_> {
     /// Reads `path`, none when it cannot be read or is Python that does not decode and that Odoo does
     /// not refuse, what of its text is lost, and its words in a checked module.
     fn file(&self, path: PathBuf) -> (Option<ParsedFile>, Loss, Words) {
-        let (Some(rel), Ok(bytes)) = (self.rel(&path), std::fs::read(&path)) else {
-            let python = is_python(&path) && self.binds(&path);
-            let loss = if python { Loss::unread_python() } else { Loss::unread() };
+        let rel = relative(self.dir, &path);
+        let python = path.extension().is_some_and(|e| e == "py");
+        let Ok(bytes) = std::fs::read(&path) else {
+            let loss = if python && binds(&rel) {
+                Loss::unread_python()
+            } else {
+                Loss::unread()
+            };
             return (None, loss, Words::default());
         };
         let rank = self.ranks.get(&rel).copied();
         let demo = rank.is_some_and(|r| r >= self.data_entries);
-        if is_python(&path) {
-            let read = self.python(&path, &rel, &bytes);
-            let (file, loss, words) = read.at(path, rel, rank, demo);
+        if python {
+            let input = PythonInput {
+                rel: &rel,
+                series: self.series,
+                taint: self.taint,
+                checked: self.checked,
+                manifest: path == self.manifest,
+            };
+            let (file, loss, words) = input.read(&bytes).at(path, rel, rank, demo);
             return (file.map(Ok), loss, words);
         }
-        let read = self.data(&path, rank.is_some(), &bytes);
-        let (file, loss, words) = read.at(path, rel, rank, demo);
+        let input = DataInput {
+            rel: &rel,
+            series: self.series,
+            database: self.database,
+            ranked: rank.is_some(),
+            checked: self.checked,
+        };
+        let (file, loss, words) = input.read(&bytes).at(path, rel, rank, demo);
         (file.map(Err), loss, words)
     }
+}
 
-    /// Whether the Python file at `path` may bind a method: Odoo evaluates a manifest, which binds
-    /// none.
-    fn binds(&self, path: &Path) -> bool {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        path.parent() != Some(self.dir) || !MANIFESTS.contains(&name)
-    }
+/// Whether the Python file at `rel` may bind a method: Odoo evaluates a manifest, which binds none.
+fn binds(rel: &str) -> bool {
+    !MANIFESTS.contains(&rel)
+}
 
-    /// The Python file at `path`. One that does not decode is kept only when Odoo refuses it, for
-    /// the OD000 it gets where Odoo stops.
-    fn python(&self, path: &Path, rel: &str, bytes: &[u8]) -> FileRead<PyFacts> {
-        if let Some(text) = decoded(path, bytes, self.series) {
-            let unread = python::FieldClasses::default();
-            let scope = routing::Scope {
-                rel,
-                ..routing::Scope::default()
-            };
-            let facts = python::analyze_with(&text, self.series, &unread, self.taint, scope);
-            return FileRead::decoded(&text, self.checked, facts);
-        }
-        let loss = if self.binds(path) {
-            Loss::undecoded_python(bytes)
-        } else {
-            Loss::undecoded(bytes)
-        };
-        let Some(pos) = self.refused(path, bytes) else {
-            return FileRead::lost(None, loss);
-        };
-        let facts = python::undecoded(&String::from_utf8_lossy(bytes), pos, self.series, self.taint);
-        FileRead::refused(bytes, self.checked, facts, loss)
-    }
-
-    /// The data file at `path`, `ranked` when the manifest loads it. One that does not decode stays,
-    /// since what it may define matters to the rules, with OD000 where Odoo stops when it refuses
-    /// the file; one that decodes but does not parse keeps its text.
-    fn data(&self, path: &Path, ranked: bool, bytes: &[u8]) -> FileRead<DataFacts> {
-        if let Some(text) = decoded(path, bytes, self.series) {
-            return FileRead::decoded(&text, self.checked, self.data_facts(path, ranked, &text, bytes));
-        }
-        let loss = Loss::undecoded(bytes);
-        let Some(pos) = self.refused(path, bytes) else {
-            let unreadable = DataFacts {
-                unreadable: true,
-                ..DataFacts::default()
-            };
-            return FileRead::lost(Some(unreadable), loss);
-        };
-        let facts = if is_xml(path) {
-            xml::undecoded(pos)
-        } else {
-            csvdata::undecoded(pos)
-        };
-        FileRead::refused(bytes, self.checked, facts, loss)
-    }
-
-    /// Where Odoo stops decoding `bytes`: Python but the manifest, and a data file the manifest
-    /// loads.
-    fn refused(&self, path: &Path, bytes: &[u8]) -> Option<Pos> {
-        let loaded = || self.rel(path).is_some_and(|rel| self.ranks.contains_key(&rel));
-        match path.extension().and_then(|e| e.to_str())? {
-            "py" if path != self.manifest => decode::python_refused(bytes),
-            "xml" if loaded() => decode::xml_refused(bytes),
-            "csv" if loaded() && decode::csv_strict(self.series) => decode::invalid_utf8(bytes),
-            _ => None,
-        }
-    }
-
-    /// `path` relative to the module, as the manifest writes it.
-    fn rel(&self, path: &Path) -> Option<String> {
-        Some(normalize(&path.strip_prefix(self.dir).ok()?.to_string_lossy()))
-    }
-
-    /// The facts of a data file that decodes. A CSV the manifest loads is read as Odoo's import
-    /// reads it from 11.0, which refuses what the series before leave to the reader, with the line
-    /// breaks of every series the module may target.
-    fn data_facts(&self, path: &Path, ranked: bool, text: &str, bytes: &[u8]) -> DataFacts {
-        if is_xml(path) {
-            let mut facts = xml::analyze_on(text, self.series, self.database);
-            if text.as_bytes() != bytes {
-                facts.drop_fixes();
-            }
-            return facts;
-        }
-        let strict = ranked && decode::csv_strict(self.series);
-        let lines = if strict {
-            csvdata::LineBreaks::of(self.series)
-        } else {
-            &[]
-        };
-        csvdata::analyze_on(text, &loads_into(path), lines, self.database)
-    }
+/// The path of a file under `dir`, relative to it, as the manifest writes it.
+fn relative(dir: &Path, path: &Path) -> String {
+    normalize(&path.strip_prefix(dir).unwrap_or(path).to_string_lossy())
 }
 
 /// The text of `bytes` that do not decode, as UTF-16 or UTF-32 when `decode::wide_text` takes it,
@@ -1347,28 +1612,11 @@ fn lossy_text(bytes: &[u8]) -> Cow<'_, str> {
     decode::wide_text(bytes).map_or_else(|| String::from_utf8_lossy(bytes), Cow::Owned)
 }
 
-fn is_python(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "py")
-}
-
-fn is_xml(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "xml")
-}
-
 /// The model a CSV at `path` loads into: `model-suffix.csv` loads into model, so one model can have
 /// several files.
 fn loads_into(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     stem.split('-').next().unwrap_or_default().to_owned()
-}
-
-/// An XML file in the encoding it declares, a CSV as `series` reads it, any other as UTF-8.
-fn decoded<'b>(path: &Path, bytes: &'b [u8], series: Option<Series>) -> Option<Cow<'b, str>> {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("xml") => decode::xml_text(bytes),
-        Some("csv") => decode::csv_text(bytes, series),
-        _ => std::str::from_utf8(bytes).ok().map(Cow::Borrowed),
-    }
 }
 
 /// Reads the files of `module`, `newest` being the newest series of the checked modules.
@@ -1401,14 +1649,15 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, newes
     module
         .data
         .sort_by_key(|f| (f.rank.unwrap_or(usize::MAX), f.rel.clone()));
-    let (mut js, js_loss, js_words) = parse_static_files(&module.dir, "src", "js", checked, js::analyze, None);
+    let script = |rel: &str, bytes: &[u8]| ScriptInput { rel, checked }.read(bytes);
+    let (mut js, js_loss, js_words) = parse_static_files(&module.dir, "src", "js", script);
     // `static_words` reads the words of tests already, and a test that does not decode hides no hook
     // name, as `hook_mentions` takes no name from a test.
-    let (tests, _, _) = parse_static_files(&module.dir, "tests", "js", checked, js::analyze, None);
+    let (tests, _, _) = parse_static_files(&module.dir, "tests", "js", script);
     js.extend(tests);
     module.js = js;
-    let (templates, template_loss, template_words) =
-        parse_static_files(&module.dir, "src", "xml", checked, owl::analyze, Some(owl::undecoded));
+    let template = |rel: &str, bytes: &[u8]| TemplateInput { rel, checked }.read(bytes);
+    let (templates, template_loss, template_words) = parse_static_files(&module.dir, "src", "xml", template);
     module.templates = templates;
     loss.add(js_loss);
     loss.add(template_loss);
@@ -1435,11 +1684,12 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, newes
 
 /// The views the SQL files that a module's manifest loads in `series` create by name.
 fn sql_views(module: &Module, series: Option<Series>) -> Vec<String> {
-    let texts = module
-        .manifest
-        .sql_files(series)
-        .filter_map(|file| std::fs::read_to_string(module.dir.join(normalize(file))).ok());
-    texts.flat_map(|text| sql::file_views(&text)).collect()
+    let files = module.manifest.sql_files(series).filter_map(|file| {
+        let rel = &normalize(file);
+        let bytes = std::fs::read(module.dir.join(rel)).ok()?;
+        Some(SqlInput { rel }.read(&bytes))
+    });
+    files.flatten().collect()
 }
 
 /// The `.po` catalogs of the module `name` in `dir` that decode as UTF-8, each merged with the
@@ -1453,9 +1703,11 @@ fn translations(dir: &Path, name: &str) -> (Vec<SourceFile<PoFacts>>, Option<Sou
             let messages = folder == "i18n";
             let folder = dir.join(folder);
             let path = folder.join(format!("{name}.pot"));
-            let template = std::fs::read_to_string(&path).ok().map(|text| po::template(&text));
+            let rel = relative(dir, &path);
+            let bytes = std::fs::read(&path).ok();
+            let template = bytes.and_then(|bytes| PotInput { rel: &rel }.read(&bytes));
             let (merge, template) = match template {
-                Some((merge, entries, suppressions)) => (Some(merge), Some((path, entries, suppressions))),
+                Some((merge, entries, suppressions)) => (Some(merge), Some((path, rel, entries, suppressions))),
                 None => (None, None),
             };
             (catalogs(dir, &folder, merge.as_ref()), template.filter(|_| messages))
@@ -1468,16 +1720,14 @@ fn translations(dir: &Path, name: &str) -> (Vec<SourceFile<PoFacts>>, Option<Sou
         template = template.or(pot);
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    let template = template.and_then(|(path, entries, suppressions)| {
-        Some(SourceFile {
-            rel: normalize(&path.strip_prefix(dir).ok()?.to_string_lossy()),
-            rank: None,
-            demo: false,
-            suppressions,
-            facts: entries,
-            mentions: Mentions::default(),
-            path,
-        })
+    let template = template.map(|(path, rel, entries, suppressions)| SourceFile {
+        path,
+        rel,
+        rank: None,
+        demo: false,
+        facts: entries,
+        suppressions,
+        mentions: Mentions::default(),
     });
     (files, template)
 }
@@ -1491,16 +1741,17 @@ fn catalogs(dir: &Path, folder: &Path, template: Option<&po::Template>) -> Vec<S
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "po"));
     paths
         .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
-            let (facts, suppressions) = po::analyze(&text, template);
+            let rel = relative(dir, &path);
+            let bytes = std::fs::read(&path).ok()?;
+            let (facts, suppressions) = PoInput { rel: &rel, template }.read(&bytes)?;
             Some(SourceFile {
-                rel: normalize(&path.strip_prefix(dir).ok()?.to_string_lossy()),
+                path,
+                rel,
                 rank: None,
                 demo: false,
-                suppressions,
                 facts,
+                suppressions,
                 mentions: Mentions::default(),
-                path,
             })
         })
         .collect()
@@ -1523,21 +1774,18 @@ fn mark_unread(entries: &mut [TemplateEntry], python: &[SourceFile<PyFacts>], di
     }
 }
 
-/// The files of `extension` under `static/<folder>`, what of their text is lost, and their words
-/// when the module is checked. One that is not UTF-8 is kept with the facts `undecoded` gives, and
-/// dropped without it.
+/// The files of `extension` under `static/<folder>` as `read` gives them, what of their text is lost,
+/// and their words.
 fn parse_static_files<T: Send>(
     dir: &Path,
     folder: &str,
     extension: &str,
-    checked: bool,
-    analyze: fn(&str) -> T,
-    undecoded: Option<fn() -> T>,
+    read: impl Fn(&str, &[u8]) -> FileRead<T> + Sync,
 ) -> (Vec<SourceFile<T>>, Loss, Words) {
     let paths = static_files(dir, folder, extension);
     let read: Vec<_> = paths
         .into_par_iter()
-        .map(|path| static_file(dir, path, checked, analyze, undecoded))
+        .map(|path| static_file(dir, path, &read))
         .collect();
     let mut files = Vec::with_capacity(read.len());
     let mut loss = Loss::default();
@@ -1551,41 +1799,18 @@ fn parse_static_files<T: Send>(
     (files, loss, Words::merge(&words))
 }
 
-/// A file of `parse_static_files`, none when it cannot be read or is not UTF-8 without `undecoded`,
-/// what of its text is lost, and its words.
+/// A file of `parse_static_files`, none when it cannot be read or `read` keeps none, what of its text
+/// is lost, and its words.
 fn static_file<T>(
     dir: &Path,
     path: PathBuf,
-    checked: bool,
-    analyze: fn(&str) -> T,
-    undecoded: Option<fn() -> T>,
+    read: impl Fn(&str, &[u8]) -> FileRead<T>,
 ) -> (Option<SourceFile<T>>, Loss, Words) {
-    let rel = path.strip_prefix(dir).ok().map(|rel| normalize(&rel.to_string_lossy()));
-    let (Some(rel), Ok(bytes)) = (rel, std::fs::read(&path)) else {
+    let Ok(bytes) = std::fs::read(&path) else {
         return (None, Loss::unread(), Words::default());
     };
-    read_static(&rel, &bytes, checked, analyze, undecoded).at(path, rel, None, false)
-}
-
-/// The file of `parse_static_files` at `rel`.
-fn read_static<T>(
-    rel: &str,
-    bytes: &[u8],
-    checked: bool,
-    analyze: fn(&str) -> T,
-    undecoded: Option<fn() -> T>,
-) -> FileRead<T> {
-    // Odoo decodes assets as UTF-8 whatever they declare (18.0 `odoo/addons/base/models/assetsbundle.py:776`).
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return FileRead::decoded(text, checked, analyze(text));
-    }
-    let mut loss = Loss::undecoded(bytes);
-    // `hook_mentions` takes no name from a test script, which runs on a mock server. Only the
-    // path tells one here: the bundles that load the script are not known yet.
-    if rel.ends_with(".js") && test_path(rel) {
-        loss.mentions.clear();
-    }
-    FileRead::lost(undecoded.map(|facts| facts()), loss)
+    let rel = relative(dir, &path);
+    read(&rel, &bytes).at(path, rel, None, false)
 }
 
 #[cfg(test)]
@@ -1635,21 +1860,16 @@ mod tests {
 
     #[test]
     fn a_read_file_reads_back_as_written() {
-        let taint = TaintTable::default();
-        let context = ModuleContext {
-            dir: Path::new("own"),
-            manifest: Path::new("own/__manifest__.py"),
-            ranks: FxHashMap::default(),
-            data_entries: 0,
-            series: None,
-            database: None,
-            checked: true,
-            taint: &taint,
-        };
         let python = |rel: &str, bytes: &[u8]| {
-            let path = Path::new("own").join(rel);
-            let read = context.python(&path, rel, bytes);
-            assert_kept(&path, &read);
+            let input = PythonInput {
+                rel,
+                series: None,
+                taint: &TaintTable::default(),
+                checked: true,
+                manifest: false,
+            };
+            let read = input.read(bytes);
+            assert_kept(Path::new(rel), &read);
             read
         };
         let read = python(
@@ -1668,6 +1888,115 @@ mod tests {
             renames: vec![w],
             ..Loss::default()
         });
+    }
+
+    fn bytes_of(input: &impl Input) -> Vec<u8> {
+        postcard::to_stdvec(input).unwrap()
+    }
+
+    fn again<'a>(
+        taint: &'a TaintTable,
+        known: Option<&'a python::FieldClasses>,
+        routes: &'a routing::Table,
+    ) -> PythonAgainInput<'a> {
+        PythonAgainInput {
+            rel: "a.py",
+            series: None,
+            taint,
+            addon: "own",
+            known,
+            routes,
+        }
+    }
+
+    fn field_kind(ftype: &str) -> python::FieldKind {
+        python::FieldKind {
+            ftype: ftype.to_owned(),
+            own_init: false,
+            ancestors: std::collections::BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn an_input_is_written_alike_however_its_maps_were_filled() {
+        let names: Vec<String> = (0..40).map(|n| format!("n{n}")).collect();
+        let facts = python::analyze("class A(Controller):\n    pass\n", None);
+        let taint = TaintTable::default();
+        let known =
+            |names: &[String]| python::FieldClasses::from_iter(names.iter().map(|n| (n.clone(), field_kind(n))));
+        let routes = |names: &[String]| {
+            let files = names.iter().flat_map(|addon| names.iter().map(move |rel| (addon, rel)));
+            routing::Table::of(files.map(|(addon, rel)| (addon.as_str(), rel.as_str(), &facts)))
+        };
+        let template = |names: &[String]| {
+            let entries = names.iter().map(|n| format!("msgid \"{n}\"\nmsgstr \"\"\n"));
+            po::template(&entries.collect::<Vec<_>>().join("\n")).0
+        };
+        let turned: Vec<String> = names.iter().rev().cloned().collect();
+        let [one, other] = [&names, &turned].map(|names| (known(names), routes(names), template(names)));
+        let orders = |(known, routes, template): &(python::FieldClasses, routing::Table, po::Template)| {
+            let owned = |keys: &mut dyn Iterator<Item = &str>| keys.map(str::to_owned).collect::<Vec<_>>();
+            [
+                ("known", owned(&mut known.keys().map(String::as_str))),
+                ("addons", owned(&mut routes.addons())),
+                ("files", owned(&mut routes.module("n0").map(|class| class.rel))),
+                ("template", owned(&mut template.keys())),
+            ]
+        };
+        for (one, other) in orders(&one).iter().zip(&orders(&other)) {
+            assert_ne!(
+                one, other,
+                "the maps must differ in order for this test to hold anything"
+            );
+        }
+        let written = |(known, routes, template): &(python::FieldClasses, routing::Table, po::Template)| {
+            let po = PoInput {
+                rel: "i18n/fr.po",
+                template: Some(template),
+            };
+            (bytes_of(&again(&taint, Some(known), routes)), bytes_of(&po))
+        };
+        assert_eq!(written(&one), written(&other));
+    }
+
+    #[test]
+    fn an_input_is_written_with_what_it_refers_to() {
+        let pots =
+            ["", "msgid \"a\"\nmsgstr \"\"\n", "#~ msgid \"a\"\n#~ msgstr \"\"\n"].map(|text| po::template(text).0);
+        let templates = [None].into_iter().chain(pots.iter().map(Some));
+        let rel = "i18n/fr.po";
+        let mut written: Vec<Vec<u8>> = templates.map(|template| bytes_of(&PoInput { rel, template })).collect();
+        let sources = |patterns: &[&str]| {
+            let mut table = TaintTable::default();
+            patterns.iter().for_each(|p| table.source(p).unwrap());
+            table
+        };
+        let mut sanitizer = TaintTable::default();
+        sanitizer.sanitizer("a.b").unwrap();
+        let tables = [
+            sources(&[]),
+            sources(&["a.b"]),
+            sources(&["a.b", "c.d"]),
+            sources(&["c.d", "a.b"]),
+            sanitizer,
+        ];
+        let routed = |class: &str| {
+            let facts = python::analyze(&format!("class {class}(Controller):\n    pass\n"), None);
+            routing::Table::of([("own", "a.py", &facts)].into_iter())
+        };
+        let (none, a, b) = (routing::Table::default(), routed("A"), routed("B"));
+        let known = [vec![], vec![("T", "Char")], vec![("T", "Text")]].map(|kinds| {
+            let kinds = kinds
+                .into_iter()
+                .map(|(name, ftype)| (name.to_owned(), field_kind(ftype)));
+            python::FieldClasses::from_iter(kinds)
+        });
+        let [plain, ..] = &tables;
+        written.extend(tables.iter().map(|taint| bytes_of(&again(taint, None, &none))));
+        written.extend([&a, &b].map(|routes| bytes_of(&again(plain, None, routes))));
+        written.extend(known.iter().map(|known| bytes_of(&again(plain, Some(known), &none))));
+        let distinct: FxHashSet<&Vec<u8>> = written.iter().collect();
+        assert_eq!(distinct.len(), written.len());
     }
 
     #[test]

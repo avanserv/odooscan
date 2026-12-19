@@ -1,7 +1,10 @@
 //! Translation catalogs: the `.po` files of `i18n/` and `i18n_extra/` and their `.pot` templates,
 //! read as Odoo reads them with polib, and the rules on their entries.
 
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashMap;
+use serde::{Serialize, Serializer};
 
 use crate::facts::{PoFacts, Pos, RawDiag, Step, TemplateEntry};
 use crate::placeholders::{self, Fields, Specs};
@@ -207,10 +210,22 @@ fn unquote(text: &str) -> String {
 /// turns obsolete and one it holds takes its obsolete mark, a `#~` entry being revived.
 pub(crate) struct Template(FxHashMap<String, bool>);
 
+/// Sorted, as `routing::Table` is.
+impl Serialize for Template {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.iter().collect::<BTreeMap<_, _>>().serialize(s)
+    }
+}
+
 impl Template {
     #[cfg(test)]
     fn parse(text: &str) -> Self {
         Self::of(&entries(text))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
     }
 
     fn of(entries: &[Entry]) -> Self {

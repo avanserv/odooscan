@@ -10,6 +10,7 @@ use ruff_python_parser::{Mode, parse_expression_range, parse_module, parse_unche
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::Serialize;
 
 use crate::api_table::{self, Kind};
 use crate::facts::{
@@ -75,7 +76,7 @@ pub type FieldClasses = FxHashMap<String, FieldKind>;
 /// What a call of a field class tells: its field type, whether its chain below the ORM's base
 /// binds `__init__`, and the classes it derives from. Odoo builds a field from the keywords
 /// `__init__` hands to `Field.__init__`, so an own one may give any attribute from any argument.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct FieldKind {
     pub ftype: String,
     pub own_init: bool,

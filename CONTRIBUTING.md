@@ -97,6 +97,11 @@ derives `Serialize`, `Deserialize` and `Debug`, skips no field, and spells a `&'
 `Known`, with a shape of `stored.rs` over the table that holds its words, where a new table is
 added. A field no fixture sets gets a case in the round-trip tests there.
 
+What the reading of a file needs besides its bytes is a field of its `Input` in `project.rs`, whose
+`read` opens no file. An input is written out too, so it skips no field and writes a hash map sorted.
+A source file that declares a type an input reaches joins the list in
+`no_fact_or_input_skips_a_field`, in `stored.rs`.
+
 Fixtures are written by hand. Nothing is copied from Odoo, Odoo Enterprise or a customer module.
 
 ## The false-positive oracle
