@@ -89,8 +89,20 @@ jobs:
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # cargo passes when a filter matches no test, so each filter is counted: a rename fails the job.
       - name: Run the hard-link and cache tests
-        run: cargo test --locked --workspace -- hard_link cache::tests facts_cache
+        shell: bash
+        run: |
+          filters=(hard_link cache::tests facts_cache)
+          cargo test --locked --workspace -- "${filters[@]}" | tee "$RUNNER_TEMP/tests.log"
+          for filter in "${filters[@]}"; do
+            ran=$(grep -c "^test .*$filter.* \.\.\. ok" "$RUNNER_TEMP/tests.log" || true)
+            echo "$filter: $ran passed"
+            if test "$ran" -eq 0; then
+              echo "::error::No test passed for the filter $filter"
+              exit 1
+            fi
+          done
 
   # Odoo core is correct code, so its findings are recorded in tests/oracle/ and any change to them,
   # new or fixed, fails here until the pull request records and explains it.
