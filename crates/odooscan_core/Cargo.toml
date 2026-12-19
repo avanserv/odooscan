@@ -26,7 +26,8 @@ ruff_python_parser.workspace = true
 ruff_python_stdlib.workspace = true
 ruff_source_file.workspace = true
 ruff_text_size.workspace = true
+postcard.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-postcard.workspace = true

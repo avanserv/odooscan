@@ -2,7 +2,7 @@
 
 `oscn check --fix` rewrites the reported findings that have a mechanical fix in place, then
 reports the findings left. `oscn check --diff` prints the same rewrites as a unified diff and
-writes nothing.
+changes no scanned file.
 
 ```sh
 oscn check path/to/module --addons-path ~/repos/odoo/odoo --diff > fixes.patch

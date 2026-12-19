@@ -33,8 +33,10 @@ page in the terminal.
 
 ## Layout
 
-- `crates/odooscan_core/src/project.rs` finds modules, parses every file in parallel, and keeps
+- `crates/odooscan_core/src/project.rs` finds modules, reads every file in parallel, and keeps
   per-file facts.
+  - `cache.rs` keeps those facts between runs, so that a file is parsed only when it or what its
+    reading turns on changed, or when it is the `.pot` file a changed `.po` file is merged with.
   - `python.rs`, `xml.rs`, `csvdata.rs`, `js.rs` and `manifest.rs` extract those facts and raise
     the single-file rules, and `po.rs` reads the translation catalogs of `i18n/` and
     `i18n_extra/` and raises the OD8 rules of a single catalog.

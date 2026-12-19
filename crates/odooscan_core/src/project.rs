@@ -2,13 +2,16 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use ignore::WalkBuilder;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::ser::Error as _;
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::cache::{Cache, Digest, Input, Pack, Packs, digest};
 use crate::facts::{DataFacts, JsFacts, PoFacts, Pos, PyFacts, RawDiag, TemplateEntry, TemplateFacts};
 use crate::manifest::{self, Manifest, OdooReads, Rejection, Taken, normalize};
 use crate::mentions::{Mentions, Words};
@@ -35,6 +38,7 @@ pub const ASSET_EXTENSIONS: [&str; 6] = ["js", "css", "scss", "sass", "less", "x
 /// Module subdirectories that hold neither models nor data loaded from the manifest.
 const SKIPPED_DIRS: &[&str] = &["static", "node_modules", "__pycache__"];
 
+#[derive(Debug)]
 pub struct SourceFile<T> {
     pub path: PathBuf,
     /// Path relative to the module directory, with `/` separators, as the manifest writes it.
@@ -97,6 +101,7 @@ impl SourceFile<TemplateFacts> {
     }
 }
 
+#[derive(Debug)]
 pub struct Module {
     pub name: String,
     pub dir: PathBuf,
@@ -303,7 +308,7 @@ fn checkout_series(release: &Path) -> Option<Series> {
 
 /// One notice per checkout on the addons path whose series is not the target, since its core is
 /// what the checked modules are held to. Only an entry that is a whole checkout counts: its
-/// `odoo/addons` alone does not hold `release.py`, and the scan reads nothing outside its paths.
+/// `odoo/addons` alone does not hold `release.py`, and the scan does not look above an entry for it.
 fn checkout_notices(addons_paths: &[PathBuf], target: Series) -> Vec<String> {
     let mut seen = FxHashSet::default();
     let differing = addons_paths.iter().filter(|p| is_checkout(p)).filter_map(|p| {
@@ -375,7 +380,7 @@ fn static_files(dir: &Path, folder: &str, extension: &str) -> Vec<PathBuf> {
 /// The words of the scripts and templates under `dir/static` outside `static/src`, which the scan
 /// reads already, and the third-party `static/lib`. A tour under `static/tests` that a test bundle
 /// loads uses a module as `static/src` does. Words are ASCII, so a file that is not UTF-8 loses none.
-fn static_words(dir: &Path) -> Words {
+fn static_words(dir: &Path, pack: &Pack) -> Words {
     let root = dir.join("static");
     if !root.is_dir() {
         return Words::default();
@@ -394,7 +399,7 @@ fn static_words(dir: &Path) -> Words {
         .filter_map(|path| {
             let bytes = std::fs::read(&path).ok()?;
             let rel = &relative(dir, &path);
-            Some(WordsInput { rel }.read(&bytes))
+            Some(pack.read(&WordsInput { rel }, &path, &bytes))
         })
         .collect();
     Words::merge(&words)
@@ -461,6 +466,10 @@ pub struct Discovery {
     /// installs them, by name. A rejected one is not among them: whether it is installable
     /// depends on the series reading it (`Unindexed::on`).
     pub uninstallable: FxHashSet<String>,
+    /// `Report::parsed`.
+    pub parsed: Vec<PathBuf>,
+    /// `Report::reused`.
+    pub reused: bool,
 }
 
 /// The manifest of a checked module that Odoo cannot read, so the module is not loaded.
@@ -504,7 +513,8 @@ enum Unread {
     Uninstallable(String),
 }
 
-/// Reads the modules, `target` standing for the series of each checked one.
+/// `load_with` without a cache.
+#[cfg(test)]
 pub fn load(
     paths: &[PathBuf],
     addons_paths: &[PathBuf],
@@ -512,14 +522,43 @@ pub fn load(
     target: Option<Series>,
     taint: &TaintTable,
 ) -> Discovery {
+    load_with(paths, addons_paths, default_series, target, taint, None)
+}
+
+/// Reads the modules, `target` standing for the series of each checked one, and the files `cache`
+/// holds from there.
+pub fn load_with(
+    paths: &[PathBuf],
+    addons_paths: &[PathBuf],
+    default_series: Option<Series>,
+    target: Option<Series>,
+    taint: &TaintTable,
+    cache: Option<&Cache>,
+) -> Discovery {
     let mut notices = target.map_or_else(Vec::new, |t| checkout_notices(addons_paths, t));
-    let (mut modules, unread): (Vec<Module>, Vec<Unread>) = candidates(paths, addons_paths)
-        .into_par_iter()
-        .filter_map(|(name, dir, checked)| read_module(name, dir, checked, target, default_series))
-        .partition_map(|read| match read {
-            Ok(module) => Either::Left(module),
-            Err(unread) => Either::Right(unread),
+    let packs = cache.and_then(Cache::open);
+    // `database`, on which the data files of an indexed module turn, names its pack too, so that scans
+    // for other series over one core do not replace each other's facts.
+    let read = |found: Vec<(String, PathBuf, bool)>, database: Option<Series>| {
+        let read = found.into_par_iter().filter_map(|(name, dir, checked)| {
+            let named = (checked, default_series, target, taint, database);
+            let pack = packs.as_ref().map(|p| p.pack(&dir, &named)).unwrap_or_default();
+            let read = read_module(name, dir, checked, target, default_series, &pack)?;
+            Some((read, pack))
         });
+        read.partition_map::<Vec<_>, Vec<_>, _, _, _>(|(read, pack)| match read {
+            Ok(module) => Either::Left((module, pack)),
+            Err(unread) => Either::Right((unread, pack)),
+        })
+    };
+    let (checked, indexed) = candidates(paths, addons_paths).into_iter().partition(|c| c.2);
+    let (mut loaded, mut unloaded) = read(checked, None);
+    let newest = newest_checked(loaded.iter().map(|(module, _)| module), default_series);
+    let (others, unloaded_others) = read(indexed, newest);
+    loaded.extend(others);
+    unloaded.extend(unloaded_others);
+    let (mut modules, mut kept): (Vec<Module>, Vec<Pack>) = loaded.into_iter().unzip();
+    let (unread, unread_packs): (Vec<Unread>, Vec<Pack>) = unloaded.into_iter().unzip();
     let (rejected, uninstallable) = split_unread(unread);
     for m in modules.iter().filter(|_| default_series.is_none()) {
         if m.checked && m.series.is_none() {
@@ -529,16 +568,19 @@ pub fn load(
             ));
         }
     }
-    let newest = newest_checked(&modules, default_series);
     modules
         .par_iter_mut()
-        .for_each(|module| parse_module_files(module, default_series, newest, taint));
+        .zip(&kept)
+        .for_each(|(module, pack)| parse_module_files(module, default_series, newest, taint, pack));
     let known = module_field_classes(&modules, default_series);
-    let routes = routing::Table::of_modules(&modules);
+    let routes = Digested::new(routing::Table::of_modules(&modules));
     modules
         .par_iter_mut()
         .zip(&known)
-        .for_each(|(module, known)| read_again(module, default_series, known, &routes, taint));
+        .zip(&kept)
+        .for_each(|((module, known), pack)| read_again(module, default_series, known, &routes, taint, pack));
+    kept.extend(unread_packs);
+    let (parsed, reused) = close(packs.as_ref(), kept);
     fill_named_elsewhere(&mut modules);
     notices.extend(python2_notices(&modules, default_series));
     let (broken, rejected_notices) = rejected_manifests(&rejected);
@@ -551,7 +593,24 @@ pub fn load(
         broken,
         rejected: unindexed,
         uninstallable,
+        parsed,
+        reused,
     }
+}
+
+/// Writes the `kept` packs of `packs`, then sweeps it. Gives the files the scan parsed, and whether
+/// it took any from the cache.
+fn close(packs: Option<&Packs>, kept: Vec<Pack>) -> (Vec<PathBuf>, bool) {
+    let now = SystemTime::now();
+    let closed: Vec<_> = kept.into_par_iter().map(|pack| pack.close(now)).collect();
+    if let Some(packs) = packs {
+        packs.sweep(now);
+    }
+    let reused = closed.iter().any(|c| c.reused);
+    let mut parsed: Vec<PathBuf> = closed.into_iter().flat_map(|c| c.parsed).collect();
+    parsed.sort_unstable();
+    parsed.dedup();
+    (parsed, reused)
 }
 
 /// The rejected manifests of `unread`, and the names of the other modules, which are not
@@ -571,8 +630,11 @@ fn split_unread(unread: Vec<Unread>) -> (Vec<Rejected>, FxHashSet<String>) {
 }
 
 /// The series of the checked modules, sorted and each once.
-fn checked_series(modules: &[Module], default_series: Option<Series>) -> Vec<Option<Series>> {
-    let checked = modules.iter().filter(|m| m.checked);
+fn checked_series<'a>(
+    modules: impl IntoIterator<Item = &'a Module>,
+    default_series: Option<Series>,
+) -> Vec<Option<Series>> {
+    let checked = modules.into_iter().filter(|m| m.checked);
     let mut series: Vec<_> = checked.map(|m| m.series.or(default_series)).collect();
     series.sort_unstable();
     series.dedup();
@@ -581,7 +643,7 @@ fn checked_series(modules: &[Module], default_series: Option<Series>) -> Vec<Opt
 
 /// The newest series of the checked modules, none when one of them names none, as that one may run
 /// on any.
-fn newest_checked(modules: &[Module], default_series: Option<Series>) -> Option<Series> {
+fn newest_checked<'a>(modules: impl IntoIterator<Item = &'a Module>, default_series: Option<Series>) -> Option<Series> {
     let series: Option<Vec<Series>> = checked_series(modules, default_series).into_iter().collect();
     series?.pop()
 }
@@ -776,17 +838,17 @@ pub(crate) fn unread_in(module: &Module) -> Option<PathBuf> {
 #[derive(Default)]
 struct ScopedFieldClasses {
     /// Those of the module's scope.
-    module: python::FieldClasses,
+    module: Digested<Classes>,
     /// Those of the module's scope widened by the addons that a group of its files, which Odoo does
     /// not load with the module, imports outside that scope.
-    widened: Vec<python::FieldClasses>,
+    widened: Vec<Digested<Classes>>,
     /// By file index, the index in `widened` of the classes a file of such a group may call.
     files: FxHashMap<usize, usize>,
 }
 
 impl ScopedFieldClasses {
     /// The field classes the file at index `fi` may call.
-    fn of_file(&self, fi: usize) -> &python::FieldClasses {
+    fn of_file(&self, fi: usize) -> &Digested<Classes> {
         self.files.get(&fi).map_or(&self.module, |&w| &self.widened[w])
     }
 }
@@ -895,7 +957,7 @@ impl FieldScope<'_> {
             .collect();
         let (scope, classes) = self.classes(seeds.iter().copied());
         let mut scoped = ScopedFieldClasses {
-            module: classes,
+            module: Digested::new(Classes(classes)),
             ..ScopedFieldClasses::default()
         };
         for group in unloaded_groups(module) {
@@ -909,7 +971,7 @@ impl FieldScope<'_> {
             let widened = self.classes(seeds.iter().copied().chain(imported)).1;
             let slot = scoped.widened.len();
             scoped.files.extend(callers.into_iter().map(|fi| (fi, slot)));
-            scoped.widened.push(widened);
+            scoped.widened.push(Digested::new(Classes(widened)));
         }
         scoped
     }
@@ -954,14 +1016,19 @@ fn read_again(
     module: &mut Module,
     default_series: Option<Series>,
     known: &ScopedFieldClasses,
-    routes: &routing::Table,
+    routes: &Digested<routing::Table>,
     taint: &TaintTable,
+    pack: &Pack,
 ) {
     let series = module.series.or(default_series);
     let addon = module.name.as_str();
     module.python.par_iter_mut().enumerate().for_each(|(fi, file)| {
         let known = known.of_file(fi);
-        let calls_fields = file.facts.attr_calls.iter().any(|name| known.contains_key(name));
+        let calls_fields = file
+            .facts
+            .attr_calls
+            .iter()
+            .any(|name| known.value.0.contains_key(name));
         if !(calls_fields || file.facts.inherits_routes) {
             return;
         }
@@ -974,7 +1041,7 @@ fn read_again(
             routes,
         };
         let bytes = std::fs::read(&file.path).ok();
-        if let Some(facts) = bytes.and_then(|bytes| input.read(&bytes)) {
+        if let Some(facts) = bytes.and_then(|bytes| pack.read(&input, &file.path, &bytes)) {
             file.facts = facts;
         }
     });
@@ -1031,6 +1098,7 @@ fn read_module(
     checked: bool,
     target: Option<Series>,
     default_series: Option<Series>,
+    pack: &Pack,
 ) -> Option<Result<Module, Unread>> {
     let manifest_path = manifest_in(&dir)?;
     let bytes = std::fs::read(&manifest_path).ok()?;
@@ -1040,7 +1108,7 @@ fn read_module(
         target,
         default_series,
     };
-    let manifest = match input.read(&bytes) {
+    let manifest = match pack.try_read(&input, &manifest_path, &bytes) {
         Ok(manifest) => manifest,
         Err(rejection) => {
             return Some(Err(Unread::Rejected(Rejected {
@@ -1217,22 +1285,6 @@ impl<T> FileRead<T> {
     }
 }
 
-/// All that the reading of a file turns on besides its bytes, one type for each way the scan reads a
-/// file. The scan calls a parser from a `read` alone, which opens no file, so a parser that comes to
-/// need more finds it only in a field. The type, the input as written and the bytes must together
-/// identify a read, so that a stored read can be reused. The type counts, as `PotInput`, `SqlInput`
-/// and `WordsInput` with the same `rel` are written alike, and `rel` keeps apart the files of a module
-/// that hold the same bytes, also where the reading does not turn on it.
-///
-/// Equal inputs must be written to equal bytes, which the compiler does not check: write a hash map
-/// sorted. Only the suppressions of a rejected manifest are read without an input, as they turn on
-/// its bytes alone.
-trait Input: Serialize {
-    type Read;
-
-    fn read(&self, bytes: &[u8]) -> Self::Read;
-}
-
 /// A module's manifest, read for the module.
 #[derive(Serialize)]
 struct ManifestInput<'a> {
@@ -1243,6 +1295,8 @@ struct ManifestInput<'a> {
 }
 
 impl Input for ManifestInput<'_> {
+    const KIND: &str = "manifest";
+
     type Read = Result<Manifest, Rejection>;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
@@ -1258,6 +1312,8 @@ struct ManifestAgainInput<'a> {
 }
 
 impl Input for ManifestAgainInput<'_> {
+    const KIND: &str = "manifest again";
+
     type Read = Taken;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
@@ -1277,6 +1333,8 @@ struct PythonInput<'a> {
 }
 
 impl Input for PythonInput<'_> {
+    const KIND: &str = "python";
+
     type Read = FileRead<PyFacts>;
 
     /// A file that does not decode is kept only when Odoo refuses it, for the OD000 it gets where Odoo
@@ -1319,21 +1377,22 @@ struct PythonAgainInput<'a> {
     /// The field classes the file may call. None for a file read again for its routes alone, which
     /// reads no field class of its scope, as the first pass did: they also decide the groups a call
     /// outside a class attribute references.
-    #[serde(serialize_with = "sorted")]
-    known: Option<&'a python::FieldClasses>,
-    routes: &'a routing::Table,
+    known: Option<&'a Digested<Classes>>,
+    routes: &'a Digested<routing::Table>,
 }
 
 impl Input for PythonAgainInput<'_> {
+    const KIND: &str = "python again";
+
     /// None for a file that does not decode.
     type Read = Option<PyFacts>;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
         let text = std::str::from_utf8(bytes).ok()?;
         let unread = python::FieldClasses::default();
-        let known = self.known.unwrap_or(&unread);
+        let known = self.known.map_or(&unread, |known| &known.value.0);
         let scope = routing::Scope {
-            table: self.routes,
+            table: &self.routes.value,
             addon: self.addon,
             rel: self.rel,
         };
@@ -1341,9 +1400,40 @@ impl Input for PythonAgainInput<'_> {
     }
 }
 
-/// Writes `known` sorted, as `routing::Table` is.
-fn sorted<S: Serializer>(known: &Option<&python::FieldClasses>, s: S) -> Result<S::Ok, S::Error> {
-    known.map(|known| known.iter().collect::<BTreeMap<_, _>>()).serialize(s)
+/// Field classes, written sorted as `routing::Table` is.
+#[derive(Default)]
+struct Classes(python::FieldClasses);
+
+impl Serialize for Classes {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.iter().collect::<BTreeMap<_, _>>().serialize(s)
+    }
+}
+
+/// A value the inputs of many files refer to. It is written as the digest of all it writes itself,
+/// made once, so that not each of their keys writes it whole.
+#[derive(Default)]
+struct Digested<T> {
+    value: T,
+    /// None for a value that cannot be written, so that no input that refers to it can be either.
+    digest: OnceLock<Option<Digest>>,
+}
+
+impl<T> Digested<T> {
+    fn new(value: T) -> Self {
+        Self {
+            value,
+            digest: OnceLock::new(),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for Digested<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let write = || Some(digest(&[&postcard::to_stdvec(&self.value).ok()?]));
+        let digest = self.digest.get_or_init(write).as_ref();
+        digest.ok_or_else(|| S::Error::custom("unwritable"))?.serialize(s)
+    }
 }
 
 /// An XML or CSV file outside `static/`.
@@ -1359,6 +1449,8 @@ struct DataInput<'a> {
 }
 
 impl Input for DataInput<'_> {
+    const KIND: &str = "data";
+
     type Read = FileRead<DataFacts>;
 
     /// A file that does not decode stays, since what it may define matters to the rules, with OD000
@@ -1439,6 +1531,8 @@ struct ScriptInput<'a> {
 }
 
 impl Input for ScriptInput<'_> {
+    const KIND: &str = "script";
+
     type Read = FileRead<JsFacts>;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
@@ -1460,6 +1554,8 @@ struct TemplateInput<'a> {
 }
 
 impl Input for TemplateInput<'_> {
+    const KIND: &str = "template";
+
     type Read = FileRead<TemplateFacts>;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
@@ -1477,18 +1573,51 @@ fn read_asset<T>(bytes: &[u8], checked: bool, analyze: fn(&str) -> T, undecoded:
     }
 }
 
-/// The `<module>.pot` of a folder of catalogs.
+/// The `<module>.pot` of a folder of catalogs, read for its messages.
 #[derive(Serialize)]
 struct PotInput<'a> {
     rel: &'a str,
 }
 
 impl Input for PotInput<'_> {
+    const KIND: &str = "pot";
+
     /// None for a file that is not UTF-8.
-    type Read = Option<(po::Template, Vec<TemplateEntry>, Suppressions)>;
+    type Read = Option<(Vec<TemplateEntry>, Suppressions)>;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
-        std::str::from_utf8(bytes).ok().map(po::template)
+        std::str::from_utf8(bytes).ok().map(po::messages)
+    }
+}
+
+/// The `<module>.pot` of a folder as Odoo merges it into each `.po` file there. It is written as the
+/// digest of its bytes and parsed only for a `.po` file to read, so that a scan that finds them all in
+/// the cache parses neither.
+struct Pot {
+    bytes: Vec<u8>,
+    digest: OnceLock<Digest>,
+    /// None for a file that is not UTF-8.
+    template: OnceLock<Option<po::Template>>,
+}
+
+impl Pot {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            digest: OnceLock::new(),
+            template: OnceLock::new(),
+        }
+    }
+
+    fn template(&self) -> Option<&po::Template> {
+        let parse = || std::str::from_utf8(&self.bytes).ok().map(po::Template::parse);
+        self.template.get_or_init(parse).as_ref()
+    }
+}
+
+impl Serialize for Pot {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.digest.get_or_init(|| digest(&[&self.bytes])).serialize(s)
     }
 }
 
@@ -1496,17 +1625,19 @@ impl Input for PotInput<'_> {
 #[derive(Serialize)]
 struct PoInput<'a> {
     rel: &'a str,
-    /// What the template of its folder merges into it.
-    template: Option<&'a po::Template>,
+    /// The template of its folder.
+    pot: Option<&'a Pot>,
 }
 
 impl Input for PoInput<'_> {
+    const KIND: &str = "po";
+
     /// None for a file that is not UTF-8.
     type Read = Option<(PoFacts, Suppressions)>;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
         let text = std::str::from_utf8(bytes).ok()?;
-        Some(po::analyze(text, self.template))
+        Some(po::analyze(text, self.pot.and_then(Pot::template)))
     }
 }
 
@@ -1517,6 +1648,8 @@ struct SqlInput<'a> {
 }
 
 impl Input for SqlInput<'_> {
+    const KIND: &str = "sql";
+
     /// The views it creates by name, none for a file that is not UTF-8.
     type Read = Vec<String>;
 
@@ -1532,6 +1665,8 @@ struct WordsInput<'a> {
 }
 
 impl Input for WordsInput<'_> {
+    const KIND: &str = "words";
+
     type Read = Words;
 
     fn read(&self, bytes: &[u8]) -> Self::Read {
@@ -1552,6 +1687,7 @@ struct ModuleContext<'a> {
     database: Option<Series>,
     checked: bool,
     taint: &'a TaintTable,
+    pack: &'a Pack,
 }
 
 /// A Python file on the left, a data file on the right.
@@ -1581,7 +1717,7 @@ impl ModuleContext<'_> {
                 checked: self.checked,
                 manifest: path == self.manifest,
             };
-            let (file, loss, words) = input.read(&bytes).at(path, rel, rank, demo);
+            let (file, loss, words) = self.pack.read(&input, &path, &bytes).at(path, rel, rank, demo);
             return (file.map(Ok), loss, words);
         }
         let input = DataInput {
@@ -1591,7 +1727,7 @@ impl ModuleContext<'_> {
             ranked: rank.is_some(),
             checked: self.checked,
         };
-        let (file, loss, words) = input.read(&bytes).at(path, rel, rank, demo);
+        let (file, loss, words) = self.pack.read(&input, &path, &bytes).at(path, rel, rank, demo);
         (file.map(Err), loss, words)
     }
 }
@@ -1620,7 +1756,13 @@ fn loads_into(path: &Path) -> String {
 }
 
 /// Reads the files of `module`, `newest` being the newest series of the checked modules.
-fn parse_module_files(module: &mut Module, default_series: Option<Series>, newest: Option<Series>, taint: &TaintTable) {
+fn parse_module_files(
+    module: &mut Module,
+    default_series: Option<Series>,
+    newest: Option<Series>,
+    taint: &TaintTable,
+    pack: &Pack,
+) {
     let series = module.series.or(default_series);
     let checked = module.checked;
     let context = ModuleContext {
@@ -1632,6 +1774,7 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, newes
         database: if checked { series } else { newest },
         checked,
         taint,
+        pack,
     };
     let files = module_files(&module.dir);
     let parsed: Vec<_> = files.into_par_iter().map(|path| context.file(path)).collect();
@@ -1649,14 +1792,14 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, newes
     module
         .data
         .sort_by_key(|f| (f.rank.unwrap_or(usize::MAX), f.rel.clone()));
-    let script = |rel: &str, bytes: &[u8]| ScriptInput { rel, checked }.read(bytes);
+    let script = |rel: &str, path: &Path, bytes: &[u8]| pack.read(&ScriptInput { rel, checked }, path, bytes);
     let (mut js, js_loss, js_words) = parse_static_files(&module.dir, "src", "js", script);
     // `static_words` reads the words of tests already, and a test that does not decode hides no hook
     // name, as `hook_mentions` takes no name from a test.
     let (tests, _, _) = parse_static_files(&module.dir, "tests", "js", script);
     js.extend(tests);
     module.js = js;
-    let template = |rel: &str, bytes: &[u8]| TemplateInput { rel, checked }.read(bytes);
+    let template = |rel: &str, path: &Path, bytes: &[u8]| pack.read(&TemplateInput { rel, checked }, path, bytes);
     let (templates, template_loss, template_words) = parse_static_files(&module.dir, "src", "xml", template);
     module.templates = templates;
     loss.add(js_loss);
@@ -1664,18 +1807,18 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, newes
     loss.into_module(module);
     words.extend([js_words, template_words]);
     if checked {
-        words.push(static_words(&module.dir));
+        words.push(static_words(&module.dir, pack));
     }
     module.words = Words::merge(&words);
     if checked {
-        let (translations, template) = translations(&module.dir, &module.name);
+        let (translations, template) = translations(&module.dir, &module.name, pack);
         module.translations = translations;
         module.template = template.map(|mut template| {
             mark_unread(&mut template.facts, &module.python, &module.dir, &module.name);
             template
         });
     }
-    module.sql_views = sql_views(module, series);
+    module.sql_views = sql_views(module, series, pack);
     if module.reads_static_assets() {
         module.static_assets = static_assets(&module.dir, &module.name);
         module.outside_assets = outside_assets(module);
@@ -1683,11 +1826,12 @@ fn parse_module_files(module: &mut Module, default_series: Option<Series>, newes
 }
 
 /// The views the SQL files that a module's manifest loads in `series` create by name.
-fn sql_views(module: &Module, series: Option<Series>) -> Vec<String> {
+fn sql_views(module: &Module, series: Option<Series>, pack: &Pack) -> Vec<String> {
     let files = module.manifest.sql_files(series).filter_map(|file| {
         let rel = &normalize(file);
-        let bytes = std::fs::read(module.dir.join(rel)).ok()?;
-        Some(SqlInput { rel }.read(&bytes))
+        let path = module.dir.join(rel);
+        let bytes = std::fs::read(&path).ok()?;
+        Some(pack.read(&SqlInput { rel }, &path, &bytes))
     });
     files.flatten().collect()
 }
@@ -1696,21 +1840,24 @@ fn sql_views(module: &Module, series: Option<Series>) -> Vec<String> {
 /// `<name>.pot` of its folder as Odoo merges them, and the template of `i18n/`. Odoo names the
 /// template after the module's folder (18.0 `odoo/tools/translate.py:807-809`), which `dir` does
 /// not name when it is `.`. Their words name no hook, so they add none.
-fn translations(dir: &Path, name: &str) -> (Vec<SourceFile<PoFacts>>, Option<SourceFile<Vec<TemplateEntry>>>) {
+fn translations(
+    dir: &Path,
+    name: &str,
+    pack: &Pack,
+) -> (Vec<SourceFile<PoFacts>>, Option<SourceFile<Vec<TemplateEntry>>>) {
     let read: Vec<_> = ["i18n", "i18n_extra"]
         .par_iter()
         .map(|&folder| {
             let messages = folder == "i18n";
             let folder = dir.join(folder);
             let path = folder.join(format!("{name}.pot"));
-            let rel = relative(dir, &path);
-            let bytes = std::fs::read(&path).ok();
-            let template = bytes.and_then(|bytes| PotInput { rel: &rel }.read(&bytes));
-            let (merge, template) = match template {
-                Some((merge, entries, suppressions)) => (Some(merge), Some((path, rel, entries, suppressions))),
-                None => (None, None),
-            };
-            (catalogs(dir, &folder, merge.as_ref()), template.filter(|_| messages))
+            let pot = std::fs::read(&path).ok().map(Pot::new);
+            let catalogs = catalogs(dir, &folder, pot.as_ref(), pack);
+            if pot.as_ref().is_some_and(|pot| pot.template.get().is_some()) {
+                pack.note_parsed(&path);
+            }
+            let pot = pot.filter(|_| messages);
+            (catalogs, pot.and_then(|pot| template(dir, path, &pot.bytes, pack)))
         })
         .collect();
     let mut files = vec![];
@@ -1720,20 +1867,18 @@ fn translations(dir: &Path, name: &str) -> (Vec<SourceFile<PoFacts>>, Option<Sou
         template = template.or(pot);
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    let template = template.map(|(path, rel, entries, suppressions)| SourceFile {
-        path,
-        rel,
-        rank: None,
-        demo: false,
-        facts: entries,
-        suppressions,
-        mentions: Mentions::default(),
-    });
     (files, template)
 }
 
-/// The `.po` files directly in `folder` of the module in `dir`, merged with `template`.
-fn catalogs(dir: &Path, folder: &Path, template: Option<&po::Template>) -> Vec<SourceFile<PoFacts>> {
+/// The messages of the template at `path` of the module in `dir`, none for one that is not UTF-8.
+fn template(dir: &Path, path: PathBuf, bytes: &[u8], pack: &Pack) -> Option<SourceFile<Vec<TemplateEntry>>> {
+    let rel = relative(dir, &path);
+    let (facts, suppressions) = pack.read(&PotInput { rel: &rel }, &path, bytes)?;
+    Some(catalog(path, rel, facts, suppressions))
+}
+
+/// The `.po` files directly in `folder` of the module in `dir`, merged with `pot`.
+fn catalogs(dir: &Path, folder: &Path, pot: Option<&Pot>, pack: &Pack) -> Vec<SourceFile<PoFacts>> {
     let paths = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -1743,18 +1888,23 @@ fn catalogs(dir: &Path, folder: &Path, template: Option<&po::Template>) -> Vec<S
         .filter_map(|path| {
             let rel = relative(dir, &path);
             let bytes = std::fs::read(&path).ok()?;
-            let (facts, suppressions) = PoInput { rel: &rel, template }.read(&bytes)?;
-            Some(SourceFile {
-                path,
-                rel,
-                rank: None,
-                demo: false,
-                facts,
-                suppressions,
-                mentions: Mentions::default(),
-            })
+            let (facts, suppressions) = pack.read(&PoInput { rel: &rel, pot }, &path, &bytes)?;
+            Some(catalog(path, rel, facts, suppressions))
         })
         .collect()
+}
+
+/// A catalog or template, whose words name no hook.
+fn catalog<T>(path: PathBuf, rel: String, facts: T, suppressions: Suppressions) -> SourceFile<T> {
+    SourceFile {
+        path,
+        rel,
+        rank: None,
+        demo: false,
+        facts,
+        suppressions,
+        mentions: Mentions::default(),
+    }
 }
 
 /// Marks each entry of the template of the module `name` in `dir` with a reference to one of its
@@ -1780,7 +1930,7 @@ fn parse_static_files<T: Send>(
     dir: &Path,
     folder: &str,
     extension: &str,
-    read: impl Fn(&str, &[u8]) -> FileRead<T> + Sync,
+    read: impl Fn(&str, &Path, &[u8]) -> FileRead<T> + Sync,
 ) -> (Vec<SourceFile<T>>, Loss, Words) {
     let paths = static_files(dir, folder, extension);
     let read: Vec<_> = paths
@@ -1804,18 +1954,19 @@ fn parse_static_files<T: Send>(
 fn static_file<T>(
     dir: &Path,
     path: PathBuf,
-    read: impl Fn(&str, &[u8]) -> FileRead<T>,
+    read: impl Fn(&str, &Path, &[u8]) -> FileRead<T>,
 ) -> (Option<SourceFile<T>>, Loss, Words) {
     let Ok(bytes) = std::fs::read(&path) else {
         return (None, Loss::unread(), Words::default());
     };
     let rel = relative(dir, &path);
-    read(&rel, &bytes).at(path, rel, None, false)
+    read(&rel, &path, &bytes).at(path, rel, None, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::key;
     use crate::stored::tests::{assert_kept, assert_table};
 
     #[test]
@@ -1896,8 +2047,8 @@ mod tests {
 
     fn again<'a>(
         taint: &'a TaintTable,
-        known: Option<&'a python::FieldClasses>,
-        routes: &'a routing::Table,
+        known: Option<&'a Digested<Classes>>,
+        routes: &'a Digested<routing::Table>,
     ) -> PythonAgainInput<'a> {
         PythonAgainInput {
             rel: "a.py",
@@ -1917,30 +2068,31 @@ mod tests {
         }
     }
 
+    /// Field classes of these names, each with its type.
+    fn classes(kinds: &[(&str, &str)]) -> Digested<Classes> {
+        let kinds = kinds.iter().map(|&(name, ftype)| (name.to_owned(), field_kind(ftype)));
+        Digested::new(Classes(kinds.collect()))
+    }
+
     #[test]
     fn an_input_is_written_alike_however_its_maps_were_filled() {
         let names: Vec<String> = (0..40).map(|n| format!("n{n}")).collect();
         let facts = python::analyze("class A(Controller):\n    pass\n", None);
         let taint = TaintTable::default();
-        let known =
-            |names: &[String]| python::FieldClasses::from_iter(names.iter().map(|n| (n.clone(), field_kind(n))));
+        let known = |names: &[String]| classes(&names.iter().map(|n| (n.as_str(), n.as_str())).collect::<Vec<_>>());
         let routes = |names: &[String]| {
             let files = names.iter().flat_map(|addon| names.iter().map(move |rel| (addon, rel)));
-            routing::Table::of(files.map(|(addon, rel)| (addon.as_str(), rel.as_str(), &facts)))
-        };
-        let template = |names: &[String]| {
-            let entries = names.iter().map(|n| format!("msgid \"{n}\"\nmsgstr \"\"\n"));
-            po::template(&entries.collect::<Vec<_>>().join("\n")).0
+            let files = files.map(|(addon, rel)| (addon.as_str(), rel.as_str(), &facts));
+            Digested::new(routing::Table::of(files))
         };
         let turned: Vec<String> = names.iter().rev().cloned().collect();
-        let [one, other] = [&names, &turned].map(|names| (known(names), routes(names), template(names)));
-        let orders = |(known, routes, template): &(python::FieldClasses, routing::Table, po::Template)| {
+        let [one, other] = [&names, &turned].map(|names| (known(names), routes(names)));
+        let orders = |(known, routes): &(Digested<Classes>, Digested<routing::Table>)| {
             let owned = |keys: &mut dyn Iterator<Item = &str>| keys.map(str::to_owned).collect::<Vec<_>>();
             [
-                ("known", owned(&mut known.keys().map(String::as_str))),
-                ("addons", owned(&mut routes.addons())),
-                ("files", owned(&mut routes.module("n0").map(|class| class.rel))),
-                ("template", owned(&mut template.keys())),
+                ("known", owned(&mut known.value.0.keys().map(String::as_str))),
+                ("addons", owned(&mut routes.value.addons())),
+                ("files", owned(&mut routes.value.module("n0").map(|class| class.rel))),
             ]
         };
         for (one, other) in orders(&one).iter().zip(&orders(&other)) {
@@ -1949,23 +2101,18 @@ mod tests {
                 "the maps must differ in order for this test to hold anything"
             );
         }
-        let written = |(known, routes, template): &(python::FieldClasses, routing::Table, po::Template)| {
-            let po = PoInput {
-                rel: "i18n/fr.po",
-                template: Some(template),
-            };
-            (bytes_of(&again(&taint, Some(known), routes)), bytes_of(&po))
+        let written = |(known, routes): &(Digested<Classes>, Digested<routing::Table>)| {
+            bytes_of(&again(&taint, Some(known), routes))
         };
         assert_eq!(written(&one), written(&other));
     }
 
     #[test]
     fn an_input_is_written_with_what_it_refers_to() {
-        let pots =
-            ["", "msgid \"a\"\nmsgstr \"\"\n", "#~ msgid \"a\"\n#~ msgstr \"\"\n"].map(|text| po::template(text).0);
-        let templates = [None].into_iter().chain(pots.iter().map(Some));
+        let pots = ["", "msgid \"a\"\nmsgstr \"\"\n"].map(|text| Pot::new(text.into()));
+        let pots = [None].into_iter().chain(pots.iter().map(Some));
         let rel = "i18n/fr.po";
-        let mut written: Vec<Vec<u8>> = templates.map(|template| bytes_of(&PoInput { rel, template })).collect();
+        let mut written: Vec<Vec<u8>> = pots.map(|pot| bytes_of(&PoInput { rel, pot })).collect();
         let sources = |patterns: &[&str]| {
             let mut table = TaintTable::default();
             patterns.iter().for_each(|p| table.source(p).unwrap());
@@ -1980,23 +2127,158 @@ mod tests {
             sources(&["c.d", "a.b"]),
             sanitizer,
         ];
-        let routed = |class: &str| {
-            let facts = python::analyze(&format!("class {class}(Controller):\n    pass\n"), None);
-            routing::Table::of([("own", "a.py", &facts)].into_iter())
-        };
-        let (none, a, b) = (routing::Table::default(), routed("A"), routed("B"));
-        let known = [vec![], vec![("T", "Char")], vec![("T", "Text")]].map(|kinds| {
-            let kinds = kinds
-                .into_iter()
-                .map(|(name, ftype)| (name.to_owned(), field_kind(ftype)));
-            python::FieldClasses::from_iter(kinds)
+        let [a, b] = ["A", "B"].map(|class| {
+            let text = format!("class {class}(Controller):\n    pass\n");
+            python::analyze(&text, None)
         });
+        let routed = |files: &[(&str, &str, &PyFacts)]| Digested::new(routing::Table::of(files.iter().copied()));
+        let none = Digested::default();
+        // Each entry of a map counts, in a map of more than one too.
+        let routes = [
+            routed(&[("own", "a.py", &a)]),
+            routed(&[("own", "a.py", &b)]),
+            routed(&[("own", "a.py", &a), ("own", "b.py", &a)]),
+            routed(&[("own", "a.py", &a), ("own", "b.py", &b)]),
+            routed(&[("own", "a.py", &a), ("own", "c.py", &b)]),
+            routed(&[("own", "a.py", &a), ("other", "b.py", &b)]),
+        ];
+        let known = [
+            classes(&[]),
+            classes(&[("T", "Char")]),
+            classes(&[("T", "Text")]),
+            classes(&[("T", "Char"), ("U", "Char")]),
+            classes(&[("T", "Char"), ("U", "Text")]),
+            classes(&[("T", "Char"), ("V", "Text")]),
+        ];
         let [plain, ..] = &tables;
         written.extend(tables.iter().map(|taint| bytes_of(&again(taint, None, &none))));
-        written.extend([&a, &b].map(|routes| bytes_of(&again(plain, None, routes))));
+        written.extend(routes.iter().map(|routes| bytes_of(&again(plain, None, routes))));
         written.extend(known.iter().map(|known| bytes_of(&again(plain, Some(known), &none))));
         let distinct: FxHashSet<&Vec<u8>> = written.iter().collect();
         assert_eq!(distinct.len(), written.len());
+    }
+
+    /// Each input differs from the first of its type in one field, so each field and the type must reach
+    /// the key. Some can give no other facts by themselves, or also name the pack: the key holds them
+    /// all, so that none has to be argued for.
+    #[test]
+    fn no_two_inputs_share_a_key() {
+        let rel = "a";
+        let [old, new] = ["17.0", "18.0"].map(Series::parse);
+        let (plain, mut rows) = (TaintTable::default(), TaintTable::default());
+        rows.source("a.b").unwrap();
+        let facts = python::analyze("class A(Controller):\n    pass\n", None);
+        let (none, routes) = (
+            Digested::default(),
+            Digested::new(routing::Table::of([("own", "a.py", &facts)].into_iter())),
+        );
+        let known = classes(&[("T", "Char")]);
+        let pots = ["a", "b"].map(|text| Pot::new(text.into()));
+        let mut keys = vec![];
+        let manifest = |rel, target, default_series| {
+            let input = ManifestInput {
+                rel,
+                target,
+                default_series,
+            };
+            key(&input, b"")
+        };
+        keys.extend([
+            manifest(rel, None, None),
+            manifest("b", None, None),
+            manifest(rel, old, None),
+            manifest(rel, None, old),
+        ]);
+        let manifest_again = |rel, series| key(&ManifestAgainInput { rel, series }, b"");
+        keys.extend([
+            manifest_again(rel, None),
+            manifest_again("b", None),
+            manifest_again(rel, old),
+        ]);
+        let python = |rel, series, taint, checked, manifest| {
+            let input = PythonInput {
+                rel,
+                series,
+                taint,
+                checked,
+                manifest,
+            };
+            key(&input, b"")
+        };
+        keys.extend([
+            python(rel, old, &plain, false, false),
+            python("b", old, &plain, false, false),
+            python(rel, new, &plain, false, false),
+            python(rel, old, &rows, false, false),
+            python(rel, old, &plain, true, false),
+            python(rel, old, &plain, false, true),
+        ]);
+        let python_again = |rel, series, taint, addon, known, routes| {
+            let input = PythonAgainInput {
+                rel,
+                series,
+                taint,
+                addon,
+                known,
+                routes,
+            };
+            key(&input, b"")
+        };
+        keys.extend([
+            python_again(rel, old, &plain, "own", None, &none),
+            python_again("b", old, &plain, "own", None, &none),
+            python_again(rel, new, &plain, "own", None, &none),
+            python_again(rel, old, &rows, "own", None, &none),
+            python_again(rel, old, &plain, "other", None, &none),
+            python_again(rel, old, &plain, "own", Some(&known), &none),
+            python_again(rel, old, &plain, "own", None, &routes),
+        ]);
+        let data = |rel, series, database, ranked, checked| {
+            let input = DataInput {
+                rel,
+                series,
+                database,
+                ranked,
+                checked,
+            };
+            key(&input, b"")
+        };
+        keys.extend([
+            data(rel, old, old, false, false),
+            data("b", old, old, false, false),
+            data(rel, new, old, false, false),
+            data(rel, old, new, false, false),
+            data(rel, old, old, true, false),
+            data(rel, old, old, false, true),
+        ]);
+        let script = |rel, checked| key(&ScriptInput { rel, checked }, b"");
+        keys.extend([script(rel, false), script("b", false), script(rel, true)]);
+        let template = |rel, checked| key(&TemplateInput { rel, checked }, b"");
+        keys.extend([template(rel, false), template("b", false), template(rel, true)]);
+        let po = |rel, pot| key(&PoInput { rel, pot }, b"");
+        let [a, b] = pots.each_ref().map(Some);
+        keys.extend([po(rel, None), po("b", None), po(rel, a), po(rel, b)]);
+        for rel in [rel, "b"] {
+            keys.extend([
+                key(&PotInput { rel }, b""),
+                key(&SqlInput { rel }, b""),
+                key(&WordsInput { rel }, b""),
+            ]);
+        }
+        keys.push(key(&WordsInput { rel }, b"b"));
+        let distinct: FxHashSet<_> = keys.iter().flatten().collect();
+        assert_eq!(distinct.len(), keys.len());
+    }
+
+    /// Two types with other fields may be written alike too, so each needs a kind of its own.
+    #[test]
+    fn each_input_has_a_kind_of_its_own() {
+        let source = include_str!("project.rs");
+        let kind = regex::Regex::new(r#"(?m)^    const KIND: &str = "(.+)";$"#).unwrap();
+        let kinds: Vec<&str> = kind.captures_iter(source).map(|c| c.get(1).unwrap().as_str()).collect();
+        let inputs = regex::Regex::new(r"(?m)^impl Input for ").unwrap();
+        assert_eq!(kinds.len(), inputs.find_iter(source).count());
+        assert_eq!(kinds.iter().collect::<FxHashSet<_>>().len(), kinds.len(), "{kinds:?}");
     }
 
     #[test]

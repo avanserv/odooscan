@@ -69,8 +69,9 @@ jobs:
       - name: Run the tests
         run: make test
 
-  # Only the hard-link tests run on Windows: the link count there comes from winapi-util, which no
-  # Linux job compiles. The rest of the suite, Windows-specific routes included, is held to Linux.
+  # Only the hard-link and cache tests run on Windows: the link count there comes from winapi-util,
+  # which no Linux job compiles, and a rename over a file another run reads acts differently there.
+  # The rest of the suite, Windows-specific routes included, is held to Linux.
   windows-tests:
     name: Tests (Windows)
     runs-on: windows-latest
@@ -88,8 +89,8 @@ jobs:
       - name: Cache the build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Run the hard-link tests
-        run: cargo test --locked -p odooscan -- hard_link
+      - name: Run the hard-link and cache tests
+        run: cargo test --locked --workspace -- hard_link cache::tests facts_cache
 
   # Odoo core is correct code, so its findings are recorded in tests/oracle/ and any change to them,
   # new or fixed, fails here until the pull request records and explains it.

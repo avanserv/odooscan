@@ -26,7 +26,8 @@ zizmor, schema and timeout checks).
 ## How the workspace is laid out
 
 - `odooscan_core` holds the parsers, the index and every rule. It never prints, and never reads
-  anything but the paths it is given.
+  anything but the paths it is given and, in the cache directory it is given, the facts it kept
+  there (`cache.rs`).
 - `odooscan` is the CLI, built as the `oscn` executable: flags, output formats, the exit status,
   fetching the core of `--target-series` with git into the user cache, and rewriting files with the
   fixes of `--fix` (`fixes.rs`), and reading the lines `--since` changed from git (`since.rs`). It
@@ -98,9 +99,11 @@ derives `Serialize`, `Deserialize` and `Debug`, skips no field, and spells a `&'
 added. A field no fixture sets gets a case in the round-trip tests there.
 
 What the reading of a file needs besides its bytes is a field of its `Input` in `project.rs`, whose
-`read` opens no file. An input is written out too, so it skips no field and writes a hash map sorted.
-A source file that declares a type an input reaches joins the list in
-`no_fact_or_input_skips_a_field`, in `stored.rs`.
+`read` opens no file. The input, its `KIND` and the bytes are the key its facts are cached under, so
+a parser that reads anything else gives stale findings. An input skips no field and writes a hash
+map sorted. A new field or input joins `no_two_inputs_share_a_key`, in `project.rs`. When the reading
+of a file turns on another one, a test of `cache.rs` edits that other file. A source file that
+declares a type an input reaches joins the list in `no_fact_or_input_skips_a_field`, in `stored.rs`.
 
 Fixtures are written by hand. Nothing is copied from Odoo, Odoo Enterprise or a customer module.
 
@@ -118,7 +121,8 @@ make oracle-fetch oracle SERIES=18.0    # and SERIES=20.0
 When a change is meant to alter what core reports, `make oracle-update SERIES=...` rewrites the
 file. Read every changed entry and explain each new one in the pull request: an index-aware finding
 on core is a false positive until shown otherwise. To bump a pinned commit, change it in the
-`Makefile`, then fetch and update the same way.
+`Makefile`, then fetch and update the same way. `make oracle` and `make oracle-update` scan with
+`--no-cache`, so that they test the parsers on every file.
 
 A comment or doc that cites Odoo source cites a path, with or without a line, in an
 `.oracle/<series>` checkout the `Makefile` pins. An odoo/odoo commit hash may date a series bound.

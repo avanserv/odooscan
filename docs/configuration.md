@@ -29,6 +29,52 @@ directive there, such as `# noqa: E501`, is none.
 A comment that names OD001 needs no reason, nor does one on the same line as it or on the line it
 covers. Neither does a `noqa:`, as other linters read it too. No flag sets the key.
 
+## Cache
+
+`oscn check` and `oscn baseline prune` keep what they read from each file, its findings and the
+names it defines and uses, in the `facts/` folder of the cache directory. The next run parses only
+the files that changed, those whose reading turns on one that did and the `.pot` file a changed
+`.po` file is merged with, and reports the same. A manifest `oscn` refuses is parsed on every run.
+The summary then counts the files it parsed, here for a second check of commit `2ad2a6f07e0d` of
+Odoo 18.0 with `--odoo-version 18.0`:
+
+```text
+1423 diagnostics in 653 modules (653 indexed, 15452 files, 0 parsed) in 1.35s
+```
+
+The files parsed are not a share of the files counted before them, as they include some that count
+leaves out: `.pot` and SQL files, files under `static/` read for their words alone, such as the XML
+of `static/tests`, and the manifests of modules that are not installable or that `oscn` refuses.
+
+A file is found again by its contents, its path in the module, the directory of the module and the
+settings of the scan, never by its modification time. A second checkout, or a CI job with a new
+directory each time, therefore parses everything again. Another version or build of `oscn` reads
+none of it and replaces it.
+
+When no file has changed, that check takes a little over half the time it takes with `--no-cache`:
+1.6 s against 2.8 s. The first run takes 2.9 s and writes 89 MB. The times are the medians of ten
+rounds, each running the three in turn, with a development build of `oscn` 0.16.1 on 8 cores on
+2026-12-19.
+
+Each set of series flags and each taint table keeps facts of its own, and so does each newest series
+of the checked modules for the modules on the addons path.
+
+The cache directory is `$ODOOSCAN_CACHE_DIR`, else `$XDG_CACHE_HOME/odooscan` for an absolute
+`XDG_CACHE_HOME`, `%LOCALAPPDATA%\odooscan` on Windows, or `~/.cache/odooscan`. Each run removes
+from `facts/` the files it wrote there that no run has read for 30 days, and what an interrupted run
+left a day ago. Deleting the folder is safe at any time. A cache that is damaged or cannot be written
+costs time alone: the files are parsed. `facts/` must be a directory, not a symbolic link, or no
+facts are kept. Nor are any on Linux when `oscn` is started through the dynamic loader, as
+`ld-linux-x86-64.so.2 oscn check` does.
+
+Facts spell out parts of the scanned code, so on Linux and macOS `oscn` creates the folder and its
+files for your user alone. Whoever can write to the folder can hide or invent findings: share or
+restore it only where you trust everyone who writes to it.
+
+`--no-cache` parses every file and neither reads nor writes facts. The core `--target-series`
+fetches is kept in the same cache directory and is still used. No key of the configuration file
+turns the facts off.
+
 ## Taint table
 
 The `[taint]` table (`[tool.odooscan.taint]` in `pyproject.toml`) adds

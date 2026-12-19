@@ -24,6 +24,7 @@ similar = "3"
 toml = "1"
 regex = "1"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+sha2 = { version = "0.11", default-features = false }
 winapi-util = "0.1"
 # oxc releases often and breaks its AST between minor versions, so it is pinned exactly; a bump goes
 # with an oracle run on Odoo core, like ruff.
