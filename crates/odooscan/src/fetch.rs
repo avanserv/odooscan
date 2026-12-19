@@ -522,7 +522,8 @@ impl Drop for Guard {
 /// The `fetch-guard` subcommand: kills the tree of `step` once stdin closes without a byte. It acts
 /// only on a sibling, so that a pid typed by hand is killed only when it names a process of the
 /// guard's own parent. oscn ending during the scan reparents guard and step at once, so the step's
-/// parent may match the guard's parent as read before the scan or as read after it.
+/// parent may match the guard's parent as read before the scan or as read after it. On Linux, the
+/// step is held before the scan, so that a process given its id in between is never taken for it.
 #[cfg(unix)]
 pub fn guard(step: u32) -> std::process::ExitCode {
     // Run as `/proc/self/exe`, the guard is named `exe` in `pgrep` and `top`, whatever argv[0] says.
@@ -535,16 +536,70 @@ pub fn guard(step: u32) -> std::process::ExitCode {
     {
         let _ = std::fs::write("/proc/self/comm", name.as_encoded_bytes());
     }
+    let held = Held::open(step);
     let before = std::os::unix::process::parent_id();
     let all = processes();
     let after = std::os::unix::process::parent_id();
     let sibling = all
         .iter()
         .any(|&(pid, parent)| pid == step && (parent == before || parent == after));
-    if sibling && abandoned(std::io::stdin().lock()) {
+    if sibling && held.orphaned(std::io::stdin().lock()) {
         kill_tree(step);
     }
     std::process::ExitCode::SUCCESS
+}
+
+/// On Linux, the step's `/proc/<pid>/stat`, open. The open file stays tied to the process: it fails
+/// with ESRCH once the process is reaped, whoever has the id by then, and neither `exec` nor a new
+/// parent changes that. Comparing parents again could not tell the step from a process that init
+/// has adopted, as init adopts both. Elsewhere it is always an error: no file stays tied to a
+/// process, and `ps` gives its start time only to the second.
+#[cfg(unix)]
+struct Held(std::io::Result<std::fs::File>);
+
+#[cfg(unix)]
+impl Held {
+    fn open(step: u32) -> Self {
+        Self(if cfg!(target_os = "linux") {
+            std::fs::File::open(format!("/proc/{step}/stat"))
+        } else {
+            Err(ErrorKind::Unsupported.into())
+        })
+    }
+
+    /// An error that does not say the step is gone, such as ENFILE, leaves the decision to the scan.
+    /// A step that has exited counts as ended before oscn reaps it: its children already have
+    /// another parent, so a kill would find nothing under it, and its id is free once init reaps it.
+    /// A process whose first thread ended before the others reads the same, but no git step does that.
+    fn runs(&self) -> bool {
+        use std::os::unix::fs::FileExt;
+        const ESRCH: i32 = 3;
+        let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(ESRCH);
+        // Room for the id and the command name, which the state follows.
+        let mut start = [0; 128];
+        match self.0.as_ref().map(|stat| stat.read_at(&mut start, 0)) {
+            Ok(Ok(len)) => !exited(&String::from_utf8_lossy(&start[..len])),
+            Ok(Err(e)) => !gone(&e),
+            Err(e) => !gone(e),
+        }
+    }
+
+    /// Whether `input` closed without a byte while the step still runs. The step is checked last,
+    /// since it may end during the wait. Another process can still take the step's id in two
+    /// instants: before the guard opens the stat, when oscn is already dead, and between the check
+    /// and the kill. Closing the second takes a signal sent through a pidfd, unstable in Rust
+    /// 1.100.1 (`linux_pidfd`).
+    fn orphaned(&self, input: impl Read) -> bool {
+        abandoned(input) && self.runs()
+    }
+}
+
+/// Whether the state in a `/proc/<pid>/stat` is that of a process that ended, reaped or not. It
+/// follows the last `)`, as `parent_in` says.
+#[cfg(unix)]
+fn exited(stat: &str) -> bool {
+    stat.rsplit_once(") ")
+        .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X']))
 }
 
 /// Whether `input` closed before giving a byte. A read error is not taken for oscn's end, since a
@@ -1008,6 +1063,86 @@ mod tests {
     fn only_a_pipe_closed_without_a_byte_is_abandoned() {
         assert!(abandoned(&b""[..]));
         assert!(!abandoned(&b"x"[..]));
+    }
+
+    /// A `sleep` killed and reaped when dropped. std does not signal a child it has already reaped.
+    #[cfg(target_os = "linux")]
+    struct Step(Child);
+
+    #[cfg(target_os = "linux")]
+    impl Step {
+        fn start() -> Self {
+            Self(Command::new("sleep").arg("30").spawn().unwrap())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Step {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The step ends during the guard's wait: the read that meets the closed pipe reaps it first.
+    #[cfg(target_os = "linux")]
+    impl Read for Step {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            self.0.kill()?;
+            self.0.wait()?;
+            Ok(0)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_step_that_outlives_oscn_is_orphaned() {
+        let mut step = Step::start();
+        let held = Held::open(step.0.id());
+        assert!(held.orphaned(&b""[..]));
+        assert!(!held.orphaned(&b"x"[..]));
+        assert!(!held.orphaned(&mut step));
+    }
+
+    /// The step stays a zombie, its id its own, until the test drops it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_that_exited_is_not_orphaned_before_it_is_reaped() {
+        let mut step = Step::start();
+        let held = Held::open(step.0.id());
+        step.0.kill().unwrap();
+        let start = Instant::now();
+        while held.orphaned(&b""[..]) {
+            assert!(start.elapsed() < Duration::from_secs(10), "a zombie counts as running");
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Linux gives no process the id `u32::MAX`, so nothing can take it while the test runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_gone_before_the_guard_looks_is_not_orphaned() {
+        assert!(!Held::open(u32::MAX).orphaned(&b""[..]));
+    }
+
+    /// 3 is ESRCH, 12 ENOMEM and 23 ENFILE. A directory opens and fails every read with EISDIR.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_an_error_that_says_the_step_is_gone_spares_it() {
+        let failed = |code| Held(Err(std::io::Error::from_raw_os_error(code)));
+        assert!(!failed(3).orphaned(&b""[..]));
+        assert!(failed(12).orphaned(&b""[..]));
+        assert!(failed(23).orphaned(&b""[..]));
+        assert!(Held(std::fs::File::open("/")).orphaned(&b""[..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_follows_the_last_parenthesis_of_a_stat() {
+        assert!(exited("12 (a) S) Z 7"));
+        assert!(exited("12 (a) X 7"));
+        assert!(!exited("12 (a) Z) T 7"));
+        assert!(!exited(""));
     }
 
     #[cfg(target_os = "linux")]

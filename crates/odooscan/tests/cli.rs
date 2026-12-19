@@ -918,9 +918,10 @@ fn running(pid: &str) -> bool {
     !stat.trim().is_empty() && !stat.trim().starts_with('Z')
 }
 
+/// Signals `pid`, or the process group `pid` names with a `-` before it.
 #[cfg(unix)]
 fn send(signal: &str, pid: &str) {
-    let kill = format!("kill -s {signal} \"$1\"");
+    let kill = format!("kill -s {signal} -- \"$1\"");
     let _ = Command::new("sh").args(["-c", &kill, "sh", pid]).status();
 }
 
@@ -936,38 +937,110 @@ fn within(secs: u64, mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// The fake ssh outlasts the 60 s deadline of `ls-remote`, so only the guard ends it within the
-/// test.
+/// `oscn check` in a process group of its own, held in a fetch step by a fake ssh that outlasts the
+/// 60 s deadline of `ls-remote`, so only the guard ends the step within a test. The group is killed
+/// before oscn is reaped, while its id can name no other group.
+#[cfg(unix)]
+struct HeldFetch(Option<std::process::Child>);
+
+#[cfg(unix)]
+impl HeldFetch {
+    /// Returns once the ssh and the guard both run: a signal before the guard starts finds the step
+    /// unguarded.
+    fn start(name: &str) -> Self {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let dir = scratch(name);
+        script(&dir.join("bin/ssh"), "exec sleep 120");
+        let child = ssh_fetch(&dir, false)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let held = Self(Some(child));
+        let ready = within(30, || {
+            held.member("sleep").is_some() && held.member("fetch-guard").is_some()
+        });
+        assert!(ready, "{:?}", held.members());
+        held
+    }
+
+    fn id(&self) -> String {
+        self.0.as_ref().unwrap().id().to_string()
+    }
+
+    /// The id and the arguments of each process of the group that runs. oscn waiting to be reaped
+    /// is a zombie, which does not.
+    fn members(&self) -> Vec<(String, Vec<String>)> {
+        let group = self.id();
+        let out = Command::new("ps")
+            .args(["-A", "-ww", "-o", "pid=", "-o", "pgid=", "-o", "stat=", "-o", "args="])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut words = l.split_whitespace().map(str::to_owned);
+                let (pid, pgid, stat) = (words.next()?, words.next()?, words.next()?);
+                (pgid == group && !stat.starts_with('Z')).then(|| (pid, words.collect()))
+            })
+            .collect()
+    }
+
+    /// The id of the process with an argument equal to `arg`.
+    fn member(&self, arg: &str) -> Option<String> {
+        self.members()
+            .into_iter()
+            .find(|(_, args)| args.iter().any(|a| a == arg))
+            .map(|(pid, _)| pid)
+    }
+
+    /// Kills what is left of the group, then returns the status oscn ended with. A drop calls it
+    /// while a failed test unwinds, so it must not panic.
+    fn end(&mut self) -> Option<std::process::ExitStatus> {
+        let mut oscn = self.0.take()?;
+        send("KILL", &format!("-{}", oscn.id()));
+        oscn.wait().ok()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HeldFetch {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn a_terminated_fetch_leaves_no_git_process_behind() {
+fn a_fetch_ended_by_a_signal_leaves_no_git_process_behind() {
     use std::os::unix::process::ExitStatusExt;
-    use std::process::Stdio;
-    let dir = scratch("target_fetch_terminated");
-    let ids = dir.join("ids");
-    let body = format!(
-        "echo \"$$ $PPID\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 120",
-        ids.display()
-    );
-    script(&dir.join("bin/ssh"), &body);
-    let mut oscn = ssh_fetch(&dir, false)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let started = within(30, || ids.is_file());
-    send("TERM", &oscn.id().to_string());
-    let status = oscn.wait().unwrap();
-    let ids = fs::read_to_string(&ids).unwrap_or_default();
-    let ids: Vec<&str> = ids.split_whitespace().collect();
-    let gone = within(10, || !ids.iter().any(|id| running(id)));
-    for id in ids.iter().filter(|id| running(id)) {
-        send("KILL", id);
+    for (signal, number) in [("TERM", 15), ("KILL", 9)] {
+        let mut fetch = HeldFetch::start(&format!("target_fetch_{}", signal.to_lowercase()));
+        send(signal, &fetch.id());
+        let gone = within(10, || fetch.members().is_empty());
+        assert!(gone, "{:?} still run after {signal}", fetch.members());
+        assert_eq!(fetch.end().and_then(|s| s.signal()), Some(number));
     }
-    assert!(started && ids.len() == 2, "{ids:?}");
-    assert_eq!(status.signal(), Some(15));
-    assert!(gone, "{ids:?} still run");
+}
+
+/// The guard runs as `/proc/self/exe`, which would name it `exe` in `ps`, `top` and `pgrep`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fetch_guard_carries_the_name_of_oscn() {
+    let fetch = HeldFetch::start("target_fetch_name");
+    let proc = Path::new("/proc").join(fetch.member("fetch-guard").unwrap());
+    let cmdline = fs::read_to_string(proc.join("cmdline")).unwrap();
+    assert_eq!(cmdline.split('\0').next(), Some(env!("CARGO_BIN_EXE_oscn")));
+    let mut comm = String::new();
+    let named = within(10, || {
+        comm = fs::read_to_string(proc.join("comm")).unwrap();
+        comm == "oscn\n"
+    });
+    assert!(named, "{comm:?}");
 }
 
 /// A child killed and reaped when dropped, after the process `under` it, so that a failed assertion
@@ -1025,6 +1098,56 @@ fn a_fetch_guard_kills_only_a_process_of_its_own_parent() {
     sh.under = Some(nephew.to_owned());
     assert!(guard(nephew).success());
     assert!(running(nephew), "the guard killed {nephew}");
+}
+
+/// What a guard asks of `sh` when its pipe closes, with the step reaped first when `reaped`. The
+/// `sh` on the guard's `PATH` is a fake that records its arguments, so no guard signals anything,
+/// even one that takes a reaped id for the step.
+#[cfg(target_os = "linux")]
+fn signals_of_a_guard(name: &str, reaped: bool) -> String {
+    use std::process::Stdio;
+    let dir = scratch(name);
+    let record = dir.join("record");
+    script(
+        &dir.join("bin/sh"),
+        &format!("printf '%s\\n' \"$*\" >> '{}'", record.display()),
+    );
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut step = Reaped { child, under: None };
+    let pid = step.child.id().to_string();
+    let child = Command::new(env!("CARGO_BIN_EXE_oscn"))
+        .args(["fetch-guard", &pid])
+        .env("PATH", dir.join("bin"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut guard = Reaped { child, under: None };
+    // The guard sleeps with the stat open once it waits on its pipe.
+    let proc = Path::new("/proc").join(guard.child.id().to_string());
+    let stat = Path::new("/proc").join(&pid).join("stat");
+    let waits = within(10, || {
+        let holds = fs::read_dir(proc.join("fd"))
+            .unwrap()
+            .flatten()
+            .any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == stat));
+        holds && fs::read_to_string(proc.join("stat")).unwrap().contains(") S ")
+    });
+    assert!(waits, "the guard does not wait on its pipe");
+    if reaped {
+        step.child.kill().unwrap();
+        step.child.wait().unwrap();
+    }
+    drop(guard.child.stdin.take());
+    assert!(guard.child.wait().unwrap().success());
+    fs::read_to_string(record).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fetch_guard_signals_nothing_once_its_step_is_reaped() {
+    let live = signals_of_a_guard("guard_step_live", false);
+    assert!(live.contains("-s STOP") && live.contains("-s KILL"), "{live}");
+    assert_eq!(signals_of_a_guard("guard_step_reaped", true), "");
 }
 
 #[test]
