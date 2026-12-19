@@ -2,6 +2,7 @@ mod absent;
 mod api_table;
 mod async_names;
 mod bundles;
+pub mod cache;
 mod checks;
 mod csvdata;
 mod decode;
@@ -46,6 +47,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
+use crate::cache::Cache;
 use crate::facts::{RawDiag, Step};
 use crate::fix::Fix;
 pub use crate::project::Analysed;
@@ -69,6 +71,8 @@ pub struct ScanOptions {
     pub taint: TaintTable,
     /// Report each `odooscan: ignore` comment that does not say why.
     pub require_reason: bool,
+    /// Where to keep the facts of files between scans. The report is the same without one.
+    pub cache: Option<Cache>,
 }
 
 #[derive(Debug, Serialize)]
@@ -182,6 +186,11 @@ pub struct Report {
     pub files: usize,
     pub notices: Vec<String>,
     pub analysed: Analysed,
+    /// The files the scan parsed, each once, rather than taking their facts from the cache. Manifests
+    /// count, and so does any file `files` leaves out, such as an SQL file.
+    pub parsed: Vec<PathBuf>,
+    /// Whether the scan took the facts of any file from the cache.
+    pub reused: bool,
 }
 
 /// Whether `opts` give an Odoo core for the cross-module rules to check against.
@@ -218,12 +227,13 @@ fn renamed_definitions(module: &project::Module, loading: Loading) -> impl Itera
 
 pub fn scan(opts: &ScanOptions) -> Report {
     let default_series = opts.target_series.or(opts.default_series);
-    let discovery = project::load(
+    let discovery = project::load_with(
         &opts.paths,
         &opts.addons_paths,
         default_series,
         opts.target_series,
         &opts.taint,
+        opts.cache.as_ref(),
     );
     let mut notices = discovery.notices;
     let modules = discovery.modules;
@@ -275,6 +285,8 @@ pub fn scan(opts: &ScanOptions) -> Report {
             .sum(),
         notices,
         analysed: Analysed::of(&modules, default_series, index.has_base, opts.target_series.is_some()),
+        parsed: discovery.parsed,
+        reused: discovery.reused,
     }
 }
 

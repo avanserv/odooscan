@@ -57,7 +57,7 @@ saas~15.1 or for a child server action from saas~18.2, depends on the series of 
 instead, as [OD301](rules/OD301.md) describes. So does whether the `/id` cell of a nested CSV column
 defines an id, from saas~13.1. When an addons path entry is the root of an Odoo checkout and its
 `odoo/release.py` names another series, a notice says so; an entry such as the checkout's
-`odoo/addons` gives none, since the scan reads nothing outside the paths it is given. The flag
+`odoo/addons` gives none, since the scan does not look above an entry for `release.py`. The flag
 conflicts with `--odoo-version` and has no configuration key.
 
 A summary then counts the findings per kind and per rule. A deprecation rule reporting at error
@@ -86,9 +86,8 @@ scripts and templates. Each commit is a directory of `core/` in the cache. The b
 newest commit and the one before it, so that a run still reading the one before keeps it. A run
 that brings the cache up to the head then removes leftovers untouched for a day: what an
 interrupted run left, and commit directories no branch records. A run that falls back to the cache
-removes nothing. The cache is `$ODOOSCAN_CACHE_DIR`, else
-`$XDG_CACHE_HOME/odooscan` for an absolute `XDG_CACHE_HOME`, `%LOCALAPPDATA%\odooscan` on Windows,
-or `~/.cache/odooscan`. On Windows, a cache in a deep directory may need `git config --global
+removes nothing. [Cache](configuration.md#cache) says where the cache is; `--no-cache` leaves the
+fetched core in use. On Windows, a cache in a deep directory may need `git config --global
 core.longpaths true`. `ODOOSCAN_ODOO_REMOTE` replaces `https://github.com/odoo/odoo`, for a mirror
 or a local clone. An ssh remote never prompts, gives up on a host that does not answer within 30
 seconds and drops a connection silent for about 45 seconds, unless `GIT_SSH_COMMAND`, `GIT_SSH` or

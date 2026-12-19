@@ -3,10 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn oscn(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_oscn"))
-        .args(args)
-        .output()
-        .expect("oscn runs")
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    oscn_in(tmp, args).output().expect("oscn runs")
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -17,8 +15,8 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// `oscn` in `dir`, with that directory as the home directory. A core it would fetch comes from a
-/// remote that does not exist, so no test reaches the network, and the cache it would fill gets no
-/// more than an empty `core/`.
+/// remote that does not exist, so no test reaches the network or the user's own cache, and the cache
+/// it would fill gets no more than an empty `core/`, as `check_in` and `prune_in` keep no facts.
 fn oscn_in(dir: &Path, args: &[&str]) -> Command {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_oscn"));
@@ -34,9 +32,9 @@ fn oscn_in(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// `oscn check` in `dir`, as `oscn_in` runs it.
+/// `oscn check` in `dir`, as `oscn_in` runs it, without the facts of another run.
 fn check_in(dir: &Path, args: &[&str]) -> Command {
-    oscn_in(dir, &[&["check"][..], args].concat())
+    oscn_in(dir, &[&["check", "--no-cache"][..], args].concat())
 }
 
 fn file_url(path: &Path) -> String {
@@ -1592,7 +1590,7 @@ fn no_baseline_refuses_the_flags_that_name_a_baseline() {
 }
 
 fn prune_in(dir: &Path, args: &[&str]) -> Command {
-    oscn_in(dir, &[&["baseline", "prune"][..], args].concat())
+    oscn_in(dir, &[&["baseline", "prune", "--no-cache"][..], args].concat())
 }
 
 #[test]
@@ -2967,4 +2965,230 @@ fn a_module_of_unknown_series_keeps_the_suppressions_a_series_decides() {
             "kept/models/x.py:10"
         ]
     );
+}
+
+/// The runs that keep facts, each test's in a cache of its own. The Windows job of CI runs these, so
+/// none fetches a core.
+mod facts_cache {
+    use super::*;
+
+    /// `oscn <args>` in `dir`, with its cache in `dir/cache`.
+    fn cached(dir: &Path, args: &[&str]) -> Command {
+        let mut command = oscn_in(dir, args);
+        command.env("ODOOSCAN_CACHE_DIR", dir.join("cache"));
+        command
+    }
+
+    /// Gives `command` the environment `other` sets.
+    fn set_env(command: &mut Command, other: &Command) {
+        for (name, value) in other.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+    }
+
+    /// A scratch directory with the module `mods/own`, which has one fixable finding.
+    fn own(name: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(&format!("facts_{name}"));
+        let file = module(&dir, "own", "18.0", &[("x.py", AVERAGED.as_bytes())]).join("x.py");
+        (dir, file)
+    }
+
+    /// What the summary says the scan read, between its parentheses.
+    pub fn read(stderr: &str) -> &str {
+        let (_, rest) = stderr.rsplit_once(" indexed, ").unwrap();
+        rest.split_once(')').unwrap().0
+    }
+
+    pub fn packs(dir: &Path) -> usize {
+        fs::read_dir(dir.join("cache/facts")).map_or(0, Iterator::count)
+    }
+
+    #[test]
+    fn a_second_check_parses_no_file_and_prints_the_same() {
+        let (dir, file) = own("second");
+        let check = |args: &[&str]| {
+            run(cached(
+                &dir,
+                &[&["check", "mods", "--format", "json"][..], args].concat(),
+            ))
+        };
+        let (code, uncached, stderr) = check(&["--no-cache"]);
+        assert_eq!((code, read(&stderr)), (Some(1), "2 files"), "{stderr}");
+        assert!(!dir.join("cache").exists());
+        let (code, cold, stderr) = check(&[]);
+        assert_eq!((code, read(&stderr)), (Some(1), "2 files"), "{stderr}");
+        let (code, warm, stderr) = check(&[]);
+        assert_eq!((code, read(&stderr)), (Some(1), "2 files, 0 parsed"), "{stderr}");
+        assert!(uncached == cold && uncached == warm, "{uncached}\n{cold}\n{warm}");
+        let (_, _, stderr) = check(&["--no-cache"]);
+        assert_eq!(read(&stderr), "2 files", "{stderr}");
+        fs::write(&file, AVERAGED.replace("group_operator", "aggregator")).unwrap();
+        let (code, _, stderr) = check(&[]);
+        assert_eq!((code, read(&stderr)), (Some(0), "2 files, 1 parsed"), "{stderr}");
+        assert_eq!(packs(&dir), 1);
+    }
+
+    /// The codes of `x.py` after each edit of it: the first finding turns into another, one is added,
+    /// then one goes, each with the facts of the edit before in the cache.
+    #[test]
+    fn an_edit_changes_adds_and_removes_findings_as_without_the_cache() {
+        let (dir, file) = own("edits");
+        let tracked = AVERAGED.replace("group_operator='avg'", "track_visibility='onchange'");
+        let committed = format!("{tracked}\n    def f(self):\n        self.env.cr.commit()\n");
+        for (text, expected) in [
+            (AVERAGED, &["OD108"][..]),
+            (&tracked, &["OD125"]),
+            (&committed, &["OD125", "OD103"]),
+            (&committed.replace("track_visibility='onchange'", ""), &["OD103"]),
+        ] {
+            fs::write(&file, text).unwrap();
+            let check = |args: &[&str]| run(cached(&dir, &[&["check", "mods", "--format", "json"], args].concat()));
+            let (_, uncached, _) = check(&["--no-cache"]);
+            let (_, found, stderr) = check(&[]);
+            assert_eq!(found, uncached, "{stderr}");
+            if text != AVERAGED {
+                assert_eq!(read(&stderr), "2 files, 1 parsed", "{stderr}");
+            }
+            let found: Vec<serde_json::Value> = serde_json::from_str(&found).unwrap();
+            let codes: Vec<&str> = found.iter().map(|d| d["code"].as_str().unwrap()).collect();
+            assert_eq!(codes, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_fix_reports_what_is_left_of_the_files_it_rewrote() {
+        let (dir, file) = own("fix");
+        run(cached(&dir, &["check", "mods"]));
+        let (code, _, stderr) = run(cached(&dir, &["check", "mods", "--fix"]));
+        assert_eq!((code, read(&stderr)), (Some(0), "2 files, 1 parsed"), "{stderr}");
+        assert!(fs::read_to_string(&file).unwrap().contains("aggregator"));
+    }
+
+    #[test]
+    fn a_prune_reads_the_facts_of_a_check_unless_told_not_to() {
+        let (dir, file) = own("prune");
+        run(cached(&dir, &["check", "mods", "--no-cache", "--write-baseline"]));
+        fs::write(&file, AVERAGED.replace("group_operator", "aggregator")).unwrap();
+        let (code, _, stderr) = run(cached(&dir, &["baseline", "prune", "mods", "--no-cache"]));
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stderr.contains("pruned 1 finding from "), "{stderr}");
+        assert!(!dir.join("cache").exists());
+        let (code, _, stderr) = run(cached(&dir, &["baseline", "prune", "mods"]));
+        assert_eq!(code, Some(0), "{stderr}");
+        let (_, _, stderr) = run(cached(&dir, &["check", "mods"]));
+        assert_eq!(read(&stderr), "2 files, 0 parsed", "{stderr}");
+    }
+
+    /// A byte after the end of an executable changes nothing of what it does.
+    #[test]
+    fn another_build_reads_no_facts_of_the_one_before() {
+        let (dir, _) = own("build");
+        run(cached(&dir, &["check", "mods"]));
+        let build = dir.join(format!("other{}", std::env::consts::EXE_SUFFIX));
+        let bytes = fs::read(env!("CARGO_BIN_EXE_oscn")).unwrap();
+        fs::write(&build, [&bytes[..], b"\0"].concat()).unwrap();
+        let mode = fs::metadata(env!("CARGO_BIN_EXE_oscn")).unwrap().permissions();
+        fs::set_permissions(&build, mode).unwrap();
+        // Linux runs no file open for writing, as a child another test forks meanwhile holds it.
+        let busy = |e: std::io::Error| e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+        while Command::new(&build).arg("--version").output().is_err_and(busy) {}
+        let check = || {
+            let mut command = Command::new(&build);
+            command.args(["check", "mods"]).current_dir(&dir);
+            set_env(&mut command, &cached(&dir, &[]));
+            run(command)
+        };
+        for expected in ["2 files", "2 files, 0 parsed"] {
+            let (code, _, stderr) = check();
+            assert_eq!((code, read(&stderr)), (Some(1), expected), "{stderr}");
+        }
+        assert_eq!(packs(&dir), 1);
+    }
+
+    /// `/proc/self/exe` then names the loader, which tells no two builds apart.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_build_started_through_the_dynamic_loader_keeps_no_facts() {
+        let (dir, _) = own("loader");
+        let maps = fs::read_to_string("/proc/self/maps").unwrap();
+        let mapped = maps.lines().filter_map(|l| Some(&l[l.find('/')?..]));
+        let is_loader = |path: &&str| path.rsplit('/').next().is_some_and(|name| name.starts_with("ld"));
+        let loader = mapped
+            .into_iter()
+            .find(is_loader)
+            .expect("the test is linked dynamically");
+        for _ in 0..2 {
+            let direct = cached(&dir, &["check", "mods"]);
+            let mut command = Command::new(loader);
+            command
+                .arg(direct.get_program())
+                .args(direct.get_args())
+                .current_dir(&dir);
+            set_env(&mut command, &direct);
+            let (code, _, stderr) = run(command);
+            assert_eq!((code, read(&stderr)), (Some(1), "2 files"), "{stderr}");
+        }
+        assert_eq!(packs(&dir), 0);
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_made_changes_nothing_but_the_time() {
+        let (dir, _) = own("file");
+        fs::write(dir.join("cache"), "a file").unwrap();
+        for _ in 0..2 {
+            let (code, _, stderr) = run(cached(&dir, &["check", "mods"]));
+            assert_eq!((code, read(&stderr)), (Some(1), "2 files"), "{stderr}");
+        }
+        assert_eq!(fs::read_to_string(dir.join("cache")).unwrap(), "a file");
+    }
+
+    #[test]
+    fn checks_at_once_print_what_a_lone_one_does() {
+        let (dir, _) = own("parallel");
+        let (_, alone, _) = run(cached(&dir, &["check", "mods", "--no-cache", "--format", "json"]));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..3 {
+                        let (code, found, stderr) = run(cached(&dir, &["check", "mods", "--format", "json"]));
+                        assert_eq!((code, &found), (Some(1), &alone), "{stderr}");
+                    }
+                });
+            }
+        });
+        assert_eq!(packs(&dir), 1);
+    }
+}
+
+/// Two commits of a core share its packs, and `--no-cache` still fetches into the cache.
+#[test]
+fn an_updated_core_parses_only_what_changed() {
+    let dir = scratch("facts_core");
+    let remote = odoo_remote(&dir, "18.0", RELEASE_18);
+    let port = |args: &[&str]| {
+        let target = ["check", "target/port17", "--target-series", "18.0"];
+        let mut command = oscn_in(&fixtures(), &[&target[..], args].concat());
+        command
+            .env("ODOOSCAN_ODOO_REMOTE", file_url(&remote))
+            .env("ODOOSCAN_CACHE_DIR", dir.join("cache"));
+        run(command)
+    };
+    let (_, uncached, stderr) = port(&["--no-cache"]);
+    assert!(
+        dir.join("cache/core").is_dir() && facts_cache::packs(&dir) == 0,
+        "{stderr}"
+    );
+    port(&[]);
+    let before = facts_cache::packs(&dir);
+    fs::write(remote.join("odoo/addons/base/added.py"), "a = 1\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "added"]);
+    let (_, found, stderr) = port(&[]);
+    assert!(stderr.contains("fetching the 18.0 core"), "{stderr}");
+    assert!(facts_cache::read(&stderr).ends_with(", 1 parsed"), "{stderr}");
+    assert_eq!(facts_cache::packs(&dir), before);
+    assert_eq!(found, uncached);
 }

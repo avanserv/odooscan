@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use odooscan_core::cache::Cache;
 use odooscan_core::rules::RULES;
 use odooscan_core::series::Series;
 use odooscan_core::{Analysed, Diagnostic, Report, ScanOptions, scan};
@@ -90,6 +91,10 @@ struct ScanArgs {
     /// Settings file; by default the nearest odooscan.toml, or pyproject.toml with [tool.odooscan].
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Parse every file, neither reading nor writing the facts kept in the user cache between runs.
+    /// The core --target-series fetched there is still used.
+    #[arg(long)]
+    no_cache: bool,
 }
 
 #[derive(Args)]
@@ -116,7 +121,8 @@ struct CheckArgs {
     /// The whole project is still scanned.
     #[arg(long, value_name = "REF", value_parser = parse_ref, conflicts_with = "write_baseline")]
     since: Option<String>,
-    /// Print the rewrites of --fix as a unified diff instead of the findings, and write nothing.
+    /// Print the rewrites of --fix as a unified diff instead of the findings, and change no scanned
+    /// file.
     #[arg(long, conflicts_with_all = ["format", "statistics", "write_baseline"])]
     diff: bool,
 }
@@ -187,6 +193,7 @@ impl Settings {
             target_series: args.target_series,
             taint: file.taint.table()?,
             require_reason: file.require_reason,
+            cache: if args.no_cache { None } else { facts_cache() },
         };
         Ok(Self {
             scan,
@@ -213,6 +220,35 @@ impl Settings {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.selects(code) && !self.exclude.matches_canonical(&canonical) && analysed.covers(path, code)
     }
+}
+
+/// Stands in the executable of this version and in no other file.
+#[repr(align(64))]
+struct Mark([u8; 64]);
+
+static MARK: Mark = {
+    let text = concat!("the executable of oscn ", env!("CARGO_PKG_VERSION")).as_bytes();
+    let mut mark = [0; 64];
+    mark.split_at_mut(text.len()).0.copy_from_slice(text);
+    Mark(mark)
+};
+
+/// Whether `file` holds `MARK`. An executable is mapped by pages, so the mark is aligned in the file
+/// as it is in memory.
+fn marked(file: &[u8]) -> bool {
+    // Compared with a constant, the mark could be compiled away into the comparison.
+    let mark = std::hint::black_box(&MARK);
+    file.chunks_exact(mark.0.len()).any(|chunk| chunk == mark.0)
+}
+
+/// The facts this build keeps in the user cache, none when the cache directory or the executable is
+/// unknown: `/proc/self/exe` names the dynamic loader when oscn is started through it, and every build
+/// shares that one. Off Linux, another build of the same version that replaces the file between the
+/// start and this read passes for this one, which only a development build can meet.
+fn facts_cache() -> Option<Cache> {
+    let root = fetch::cache_root()?;
+    let executable = std::fs::read(fetch::running_exe()?).ok()?;
+    marked(&executable).then(|| Cache::new(root, env!("CARGO_PKG_VERSION"), &executable))
 }
 
 /// The flag, else the file, else the default name beside the file when `wanted` asks for it.
@@ -375,8 +411,13 @@ fn finish(
 ) -> ExitCode {
     print(args, settings, diags, cwd);
     print_summary(args, diags);
+    let parsed = if report.reused {
+        format!(", {} parsed", report.parsed.len())
+    } else {
+        String::new()
+    };
     eprintln!(
-        "{} in {} ({} indexed, {}) in {:.2?}",
+        "{} in {} ({} indexed, {}{parsed}) in {:.2?}",
         output::count(diags.len(), "diagnostic"),
         output::count(report.modules_checked, "module"),
         report.modules_indexed,

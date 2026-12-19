@@ -1,10 +1,7 @@
 //! Translation catalogs: the `.po` files of `i18n/` and `i18n_extra/` and their `.pot` templates,
 //! read as Odoo reads them with polib, and the rules on their entries.
 
-use std::collections::BTreeMap;
-
 use rustc_hash::FxHashMap;
-use serde::{Serialize, Serializer};
 
 use crate::facts::{PoFacts, Pos, RawDiag, Step, TemplateEntry};
 use crate::placeholders::{self, Fields, Specs};
@@ -210,27 +207,11 @@ fn unquote(text: &str) -> String {
 /// turns obsolete and one it holds takes its obsolete mark, a `#~` entry being revived.
 pub(crate) struct Template(FxHashMap<String, bool>);
 
-/// Sorted, as `routing::Table` is.
-impl Serialize for Template {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.iter().collect::<BTreeMap<_, _>>().serialize(s)
-    }
-}
-
 impl Template {
-    #[cfg(test)]
-    fn parse(text: &str) -> Self {
-        Self::of(&entries(text))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
-    }
-
-    fn of(entries: &[Entry]) -> Self {
+    /// The template `text` of a folder of catalogs.
+    pub(crate) fn parse(text: &str) -> Self {
         // The last entry of a message wins, as polib merges the template's entries in order.
-        Self(entries.iter().map(|e| (e.key(), e.obsolete)).collect())
+        Self(entries(text).iter().map(|e| (e.key(), e.obsolete)).collect())
     }
 
     fn loads(&self, entry: &Entry) -> bool {
@@ -262,9 +243,9 @@ pub(crate) fn analyze(text: &str, template: Option<&Template>) -> (PoFacts, Supp
     (PoFacts { diags }, suppressions(text, &all))
 }
 
-/// The template `text` of a folder: what it merges into each `.po` file beside it, its messages,
-/// obsolete ones left out, and its suppressions, which `analyze` reads alike.
-pub(crate) fn template(text: &str) -> (Template, Vec<TemplateEntry>, Suppressions) {
+/// The messages of the template `text` of a folder, obsolete ones left out, and its suppressions,
+/// which `analyze` reads alike.
+pub(crate) fn messages(text: &str) -> (Vec<TemplateEntry>, Suppressions) {
     let all = entries(text);
     let messages = all
         .iter()
@@ -277,7 +258,7 @@ pub(crate) fn template(text: &str) -> (Template, Vec<TemplateEntry>, Suppression
             unread: false,
         })
         .collect();
-    (Template::of(&all), messages, suppressions(text, &all))
+    (messages, suppressions(text, &all))
 }
 
 /// The path of a `#:` reference such as `code:addons/sale/models/sale_order.py:0`, without the line
@@ -794,7 +775,7 @@ msgstr "a""#;
     fn a_template_keeps_its_live_messages_and_its_suppressions() {
         let text = "msgid \"\"\nmsgstr \"\"\n\n# odooscan: ignore[OD805]\n#. odoo-python\n\
             #: code:addons/kiosk/a.py:0\nmsgid \"Stand\"\nmsgstr \"\"\n\n#~ msgid \"Gone\"\n#~ msgstr \"\"\n";
-        let (_, messages, suppressions) = template(text);
+        let (messages, suppressions) = messages(text);
         let entry = TemplateEntry {
             msgid: "Stand".to_owned(),
             line: 7,

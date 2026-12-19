@@ -1,6 +1,6 @@
 //! How the facts of a file are written out and read back, where serde alone does not do: a word of
-//! one of the scanner's own tables, and a fix. The facts are meant for a positional format, which
-//! names no field, so no type they reach may skip one.
+//! one of the scanner's own tables, and a fix. `cache.rs` writes the facts with postcard, a positional
+//! format, which names no field, so no type they reach may skip one.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -385,7 +385,6 @@ pub(crate) mod tests {
             ("project.rs", include_str!("project.rs"), 0),
             ("suppress.rs", include_str!("suppress.rs"), 0),
             // What the inputs of project.rs refer to.
-            ("po.rs", include_str!("po.rs"), 0),
             ("python.rs", include_str!("python.rs"), 0),
             ("routing.rs", include_str!("routing.rs"), 0),
             ("series.rs", include_str!("series.rs"), 0),

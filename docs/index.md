@@ -41,6 +41,8 @@ Other options:
   upgrade, as [Series](series.md) describes. Unless an addons path entry is an Odoo checkout or a
   `base` module is on the addons path or among the checked paths, it fetches the series' core from
   odoo/odoo with git.
+- `--no-cache` parses every file rather than take from the cache what the last run read of it, as
+  [Cache](configuration.md#cache) describes.
 - `--since main` reports only the findings on lines changed since the branch left `main`, as
   [Checking what a branch changes](baseline.md#checking-what-a-branch-changes) describes.
 

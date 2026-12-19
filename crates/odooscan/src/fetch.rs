@@ -1,11 +1,10 @@
 //! The Odoo core of a target series, fetched from odoo/odoo with git when the scan is given none.
 //!
-//! The cache holds `core/<commit>`, a sparse checkout of the modules and `odoo/release.py`, and
-//! `core/heads/<branch>`, the commit last fetched for the branch and the one before it. Each run
+//! `core/` of the cache holds `<commit>`, a sparse checkout of the modules and `odoo/release.py`, and
+//! `heads/<branch>`, the commit last fetched for the branch and the one before it. Each run
 //! resolves the branch head, so a moved branch is fetched again. The commit before stays for one
 //! more update, since a run that resolved it earlier may still be reading it.
 
-use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -13,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
+use odooscan_core::cache::{is_stale, temporary};
 use odooscan_core::series::Series;
 
 const DEFAULT_REMOTE: &str = "https://github.com/odoo/odoo";
@@ -81,8 +81,14 @@ const LINGER: Duration = Duration::from_secs(2);
 /// fetch run, so that a sweep never takes one from under a concurrent run.
 const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The odooscan cache directory, absolute, none without a home directory or a variable naming one.
+pub fn cache_root() -> Option<PathBuf> {
+    let root = cache_root_from(|n| std::env::var(n).ok(), std::env::home_dir())?;
+    Some(std::path::absolute(&root).unwrap_or(root))
+}
+
 /// The odooscan cache directory, from the environment `var` reads and the home directory.
-pub fn cache_root_from(var: impl Fn(&str) -> Option<String>, home: Option<PathBuf>) -> Option<PathBuf> {
+fn cache_root_from(var: impl Fn(&str) -> Option<String>, home: Option<PathBuf>) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(dir) = set("ODOOSCAN_CACHE_DIR") {
         return Some(dir);
@@ -131,10 +137,9 @@ pub fn core(series: Series) -> Result<PathBuf, String> {
         )
     };
     let remote = remote_from(var.clone()).map_err(|why| fail(var.as_deref().unwrap_or_default(), &why))?;
-    let root = cache_root_from(|n| std::env::var(n).ok(), std::env::home_dir())
-        .ok_or_else(|| fail(&remote, "no cache directory; set ODOOSCAN_CACHE_DIR"))?;
+    let root = cache_root().ok_or_else(|| fail(&remote, "no cache directory; set ODOOSCAN_CACHE_DIR"))?;
     let cache = Cache {
-        core: std::path::absolute(&root).unwrap_or(root).join("core"),
+        core: root.join("core"),
         branch,
         series: &series,
         remote: &remote,
@@ -303,7 +308,7 @@ fn remove_stale(dir: &Path, now: SystemTime, doomed: impl Fn(&str) -> bool) {
         return;
     };
     for entry in entries.flatten() {
-        if !doomed(&entry.file_name().to_string_lossy()) || !is_stale(&entry, now) {
+        if !doomed(&entry.file_name().to_string_lossy()) || !is_stale(&entry, now, STALE) {
             continue;
         }
         let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -323,24 +328,11 @@ fn commits_in(file: &Path) -> Vec<String> {
         .collect()
 }
 
-fn is_stale(entry: &std::fs::DirEntry, now: SystemTime) -> bool {
-    let modified = entry.metadata().and_then(|m| m.modified());
-    modified.is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > STALE))
-}
-
 /// Moves the modification time of `dir` by adding and removing an entry, which works on every
 /// platform: setting it directly needs a handle Windows gives a directory only on request.
 fn touch(dir: &Path) {
     let mark = dir.join(temporary(""));
     let _ = std::fs::File::create_new(&mark).and_then(|_| std::fs::remove_file(&mark));
-}
-
-/// A name no other run draws: the process id alone repeats across containers sharing the cache.
-/// It stays short, which keeps the paths git checks out on Windows under 260 characters.
-fn temporary(prefix: &str) -> String {
-    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-    format!(".{prefix}{}-{:08x}", std::process::id(), hasher.finish() as u32)
 }
 
 /// The first of `names` that `create_dir` makes in `core`, so that no two runs share one.
@@ -475,12 +467,12 @@ static GUARD_EXE: OnceLock<PathBuf> = OnceLock::new();
 /// The image oscn runs from. An upgrade replacing the binary while oscn runs leaves its path naming
 /// a deleted file or another build; on Linux the `/proc` link still reaches the running image.
 #[cfg(target_os = "linux")]
-fn running_exe() -> Option<PathBuf> {
+pub fn running_exe() -> Option<PathBuf> {
     Some(PathBuf::from("/proc/self/exe"))
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
-fn running_exe() -> Option<PathBuf> {
+#[cfg(not(target_os = "linux"))]
+pub fn running_exe() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 

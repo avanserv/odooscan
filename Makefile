@@ -65,11 +65,11 @@ oracle-fetch: ## Fetch the pinned Odoo core of SERIES (default 18.0) into .oracl
 # A fixed finding fails the gate as much as a new one, so the recorded list stays exact.
 oracle: build ## Scan the fetched Odoo core of SERIES; fail unless the findings are those in tests/oracle/
 	cp tests/oracle/$(SERIES).json $(ORACLE)/baseline.json
-	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --baseline $(ORACLE)/baseline.json \
+	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --no-cache --baseline $(ORACLE)/baseline.json \
 		2>$(ORACLE)/notices.txt || { cat $(ORACLE)/notices.txt; exit 1; }
 	cat $(ORACLE)/notices.txt
 	! grep -q 'are fixed' $(ORACLE)/notices.txt
 
 oracle-update: build ## Record the findings of the fetched Odoo core of SERIES in tests/oracle/
-	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --baseline $(ORACLE)/baseline.json --write-baseline
+	target/release/oscn check $(ORACLE) --odoo-version $(SERIES) --no-cache --baseline $(ORACLE)/baseline.json --write-baseline
 	cp $(ORACLE)/baseline.json tests/oracle/$(SERIES).json

@@ -1,25 +1,29 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use odooscan_core::cache::Cache;
 use odooscan_core::rules::{Kind, RULES, Severity, rule};
 use odooscan_core::series::Series;
-use odooscan_core::{ScanOptions, TaintTable, scan};
+use odooscan_core::{Report, ScanOptions, TaintTable, scan};
 
-#[test]
-fn fixtures() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+/// The scan of `custom/` against `core/`, with the facts kept in `cache` when given.
+fn scan_fixtures(root: &Path, cache: Option<Cache>) -> Report {
     // As an odooscan.toml names them, for bad_sale/controllers/configured.py.
     let mut taint = TaintTable::default();
     taint.source("lib.read_form").unwrap();
     taint.sink("OD701", "lib.run_query").unwrap();
     taint.sanitizer("lib.clean_term").unwrap();
-    let report = scan(&ScanOptions {
+    scan(&ScanOptions {
         paths: vec![root.join("custom")],
         addons_paths: vec![root.join("core")],
         default_series: None,
         target_series: None,
         taint,
+        cache,
         ..Default::default()
-    });
+    })
+}
+
+fn lines(root: &Path, report: &Report) -> String {
     let lines: Vec<String> = report
         .diagnostics
         .iter()
@@ -27,7 +31,7 @@ fn fixtures() {
             let related = d.related_lines(usize::MAX).map(|l| format!(" ({l})"));
             format!(
                 "{}:{}:{}: {} {}{}",
-                d.path.strip_prefix(&root).unwrap().display(),
+                d.path.strip_prefix(root).unwrap().display(),
                 d.line,
                 d.column,
                 d.code,
@@ -36,7 +40,40 @@ fn fixtures() {
             )
         })
         .collect();
-    insta::assert_snapshot!(lines.join("\n"));
+    lines.join("\n")
+}
+
+/// A run that fills the cache and one that reads it are held to the snapshot of one without. The
+/// second parses only the manifests the scan refuses, which the cache never holds.
+#[test]
+fn fixtures() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let report = scan_fixtures(&root, None);
+    insta::assert_snapshot!("fixtures", lines(&root, &report));
+    assert!(!report.reused);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("facts");
+    let _ = std::fs::remove_dir_all(&dir);
+    let [cold, warm] = [(); 2].map(|()| scan_fixtures(&root, Some(Cache::new(dir.clone(), "1.0.0", b"scanner"))));
+    for cached in [&cold, &warm] {
+        insta::assert_snapshot!("fixtures", lines(&root, cached));
+        assert_eq!(cached.notices, report.notices);
+    }
+    assert!(!cold.reused && cold.parsed == report.parsed);
+    assert!(warm.reused);
+    let refused = [
+        "manifest_bom",
+        "manifest_bom11",
+        "manifest_ignored",
+        "manifest_latin1",
+        "manifest_unclosed",
+        "manifest_unhashable",
+        "manifest_unliteral",
+        "manifest_unpaired",
+        "manifest_unpaired9",
+        "suppressed_manifest",
+    ];
+    let refused = refused.map(|name| root.join("custom").join(name).join("__manifest__.py"));
+    assert_eq!(warm.parsed, refused);
 }
 
 #[test]
