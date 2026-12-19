@@ -36,12 +36,16 @@ repos:
         additional_dependencies: ['markdownlint-cli2@0.23.2']
 
   # typos rather than codespell: it splits identifiers, so it reads Rust names as words.
+  # It walks the tree itself, untracked files included: handed file names, it holds over 1 MB for
+  # each, and the batches prek runs side by side can exhaust the memory. The empty `args` drop the
+  # `--write-changes` of the upstream hook, which would rewrite files.
   - repo: https://github.com/crate-ci/typos
     rev: v1.51.1
     hooks:
       - id: typos
         name: all      | spelling (typos)
-        args: ['--force-exclude']
+        args: []
+        pass_filenames: false
 
   # The upstream hook scans the staged diff rather than the files it is handed, so it finds nothing
   # when CI runs `prek run --all-files`: the Security Scan job in ci.yml runs `gitleaks dir` over the
