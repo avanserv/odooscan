@@ -3,7 +3,7 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::facts::{PoFacts, Pos, RawDiag, Step, TemplateEntry};
+use crate::facts::{BOM, PoFacts, Pos, RawDiag, Step, TemplateEntry};
 use crate::placeholders::{self, Fields, Specs};
 use crate::suppress::Suppressions;
 
@@ -64,7 +64,7 @@ struct Partial {
 pub(crate) fn entries(text: &str) -> Vec<Entry> {
     let mut out = vec![];
     let mut partial = Partial::default();
-    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+    for (i, line) in text.trim_start_matches(BOM).lines().enumerate() {
         partial.read(line.trim(), i as u32 + 1, &mut out);
     }
     partial.finish(&mut out);

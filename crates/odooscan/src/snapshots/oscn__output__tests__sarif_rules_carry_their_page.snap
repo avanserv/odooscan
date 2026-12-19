@@ -6,6 +6,7 @@ expression: "serde_json::to_string_pretty(&report).unwrap()"
   "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
   "runs": [
     {
+      "columnKind": "unicodeCodePoints",
       "results": [
         {
           "level": "error",
