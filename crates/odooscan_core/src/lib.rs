@@ -33,6 +33,7 @@ pub mod rules;
 pub mod series;
 mod server_code;
 mod sql;
+mod stored;
 mod superuser;
 mod suppress;
 mod taint;

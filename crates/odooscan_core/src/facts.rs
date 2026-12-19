@@ -3,23 +3,25 @@
 use std::path::PathBuf;
 
 use ruff_text_size::TextSize;
+use serde::{Deserialize, Serialize};
 
 use crate::fix::{Edit, Fix};
 use crate::manifest::AssetEntry;
 use crate::rules::Severity;
+use crate::stored::{self, CalendarAttrs, Codes, Known, Methods, Modifiers};
 
 /// The type of a field the scan cannot tell: an `ir.model.fields` record gives no `ttype` or no
 /// `name` it can read, or a `model` that `Index::model_of_record` cannot use, as its creating write
 /// gives none or another; or a field class's name stands for two types.
 pub(crate) const UNREAD_TYPE: &str = "Unread";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Pos {
     pub line: u32,
     pub col: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spanned<T> {
     pub value: T,
     pub pos: Pos,
@@ -27,22 +29,24 @@ pub struct Spanned<T> {
 
 /// A place a finding points to besides its own position, such as a point on the path of a data
 /// flow or an entry a per-file count covers. `path` is none for a place in the finding's own file.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub path: Option<PathBuf>,
     pub pos: Pos,
     pub label: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RawDiag {
-    pub code: &'static str,
+    #[serde(with = "stored::One::<Codes>")]
+    pub code: Known,
     pub pos: Pos,
     pub message: String,
     /// The path a data flow takes from its source to the finding.
     pub flow: Vec<Step>,
     /// Further places the finding stands for, such as each entry a per-file count covers.
     pub related: Vec<Step>,
+    #[serde(with = "stored::fix")]
     pub fix: Option<Fix>,
     /// The severity of this finding, which replaces the one its rule gives the module's series.
     pub severity: Option<Severity>,
@@ -98,7 +102,7 @@ impl Lines {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelKind {
     Model,
     Transient,
@@ -106,7 +110,7 @@ pub enum ModelKind {
 }
 
 /// The value a field definition gives an attribute, as far as a literal tells it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OptionValue {
     Str(String),
     Bool(bool),
@@ -147,7 +151,7 @@ impl OptionValue {
 }
 
 /// The table a Many2many keeps its rows in, as far as its call tells it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rows {
     /// The literal `relation`.
     Relation(String),
@@ -156,7 +160,7 @@ pub enum Rows {
 }
 
 /// What the call of a field that may be a Many2many tells of its table.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowsTable {
     pub table: Option<Rows>,
     /// The table may be one the scan cannot name: the `relation` is no literal or, without one, the
@@ -165,7 +169,7 @@ pub struct RowsTable {
     pub unread: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FieldFact {
     pub name: String,
     /// Where the class body assigns the field to its name.
@@ -241,13 +245,13 @@ impl FieldFact {
 }
 
 /// The fields a literal domain names, and the model it filters.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DomainFact {
     pub model: String,
     pub fields: Vec<Spanned<String>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ClassFact {
     pub pos: Pos,
     /// The Python name of the class.
@@ -368,7 +372,7 @@ pub struct ClassFact {
 
 /// Where the name a plain base of a class starts from is bound, by the last statement of the module
 /// body that binds it before the class.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BaseSource {
     /// A class of the file, at its name, which the base names bare.
     Local(Pos),
@@ -381,7 +385,7 @@ pub enum BaseSource {
 
 /// A column a literal constraint or index definition names, or a keyed definition that names none
 /// or cannot be read.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Definition {
     pub source: DefinitionSource,
     /// The name Odoo keys the definition by, so that a later one of that name on the model replaces
@@ -395,7 +399,7 @@ pub struct Definition {
 }
 
 /// A view a literal `CREATE VIEW` creates.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SqlView {
     /// The view's name, None for a placeholder such as `%s`.
     pub table: Option<String>,
@@ -405,7 +409,7 @@ pub struct SqlView {
 }
 
 /// Where a constraint or an index definition comes from, which decides the series Odoo reads it in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DefinitionSource {
     /// An entry of `_sql_constraints`, which Odoo reads before 19.0.
     SqlConstraints,
@@ -528,7 +532,7 @@ pub(crate) fn private_name(name: &str, class: &str) -> String {
 }
 
 /// A `def` of a class body.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct MethodDef {
     pub name: Spanned<String>,
     /// Each decorator dotted as written, a call by what it calls: `api.depends` for `@api.depends("x")`.
@@ -538,7 +542,7 @@ pub struct MethodDef {
     pub signature: Option<Signature>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
     /// The default as the source spells it.
@@ -546,7 +550,7 @@ pub struct Param {
 }
 
 /// The parameters of a `def`, as a call through an instance fills them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
     /// The parameter the instance or the class fills, none for a `staticmethod` or a `def` that takes
     /// nothing by position, whose `*args` then takes it.
@@ -659,14 +663,14 @@ impl Signature {
 }
 
 /// The methods a call can run: those of a model, or of the same Python class in the file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Receiver {
     Model(String),
     Class(String),
 }
 
 /// Whose rights a called method runs with, as the receiver of the call shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunsAs {
     /// Under `sudo()`, `with_user(SUPERUSER_ID)` or an environment built for the superuser, with
     /// no later call that leaves superuser mode.
@@ -677,7 +681,7 @@ pub enum RunsAs {
     User,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSite {
     pub receiver: Receiver,
     pub method: String,
@@ -687,7 +691,7 @@ pub struct CallSite {
 
 /// Where a tainted value comes from within a function: a source, a parameter (by position, without
 /// `self`), or what the call of that index in `FlowSummary::calls` returns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowOrigin {
     Source,
     Param(usize),
@@ -713,16 +717,16 @@ impl FlowOrigin {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArgSlot {
     Pos(usize),
     Name(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowTarget {
     /// The call a rule reports, by the rule's code.
-    Sink(&'static str),
+    Sink(#[serde(with = "stored::One::<Codes>")] Known),
     Arg(usize, ArgSlot),
     Return,
     /// `write()` or `create()` on the records of a model method, which run as superuser when the
@@ -730,11 +734,11 @@ pub enum FlowTarget {
     SelfWrite,
     /// A call a rule reports, by the rule's code, only when the scanned modules grant public or
     /// portal users the right it needs, as a public attachment created with the user's rights.
-    Granted(&'static str),
+    Granted(#[serde(with = "stored::One::<Codes>")] Known),
 }
 
 /// The OD7 codes a tainted value is harmless for, as bits by the number after `OD7`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Safe(u32);
 
 impl Safe {
@@ -762,7 +766,7 @@ fn bit(code: &str) -> u32 {
         .unwrap_or(0)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FlowEdge {
     pub origin: FlowOrigin,
     pub target: FlowTarget,
@@ -781,7 +785,7 @@ pub struct FlowEdge {
 }
 
 /// How data moves through one function, for the flows that cross into the methods it calls.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FlowSummary {
     /// What `self` is in the function: a model, or a Python class of the file.
     pub owner: Option<Receiver>,
@@ -796,7 +800,7 @@ pub struct FlowSummary {
 }
 
 /// An attribute an import-time statement sets on what the file imports from `odoo`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ImportPatch {
     pub pos: Pos,
     /// The object as written, `name...` when an item or a call breaks the chain.
@@ -808,7 +812,7 @@ pub struct ImportPatch {
 }
 
 /// A `table.column` or `alias.column` reference of a literal query, on the table the query binds.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SqlColumn {
     pub table: String,
     pub column: String,
@@ -826,7 +830,7 @@ pub struct SqlColumn {
 
 /// A class that is no model and has a base, so it may be a field class: Odoo takes any instance of
 /// a subclass of `fields.Field` as a field of the class that holds it.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FieldClass {
     pub name: String,
     /// The field type a base of the ORM's `fields` proves.
@@ -838,7 +842,7 @@ pub struct FieldClass {
 }
 
 /// What a route's own decorator gives one key of its routing.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum RouteKey<T> {
     /// Left to the route it overrides, or to Odoo's default.
     #[default]
@@ -849,7 +853,7 @@ pub enum RouteKey<T> {
 }
 
 /// A method's own `@route`, which Odoo merges with those of the methods it overrides.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RouteDef {
     pub method: String,
     /// The `def`'s name.
@@ -863,7 +867,7 @@ pub struct RouteDef {
 }
 
 /// A base of a class that is no model, as the file's imports name it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClassBase {
     /// `odoo.http.Controller`, from 20.0 `odoo.http.routing_map.Controller`, which makes the class a
     /// controller of its own and gives no route.
@@ -880,7 +884,7 @@ pub enum ClassBase {
 }
 
 /// A class at the top of a file that is no model and has a base, so it may be a controller.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ControllerFact {
     pub name: String,
     /// The class name.
@@ -894,7 +898,7 @@ pub struct ControllerFact {
 }
 
 /// The imports of a Python file, which decide the files Odoo runs once it imports the module.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FileImports {
     /// Every import statement, those in a function or a class included, as any may run.
     pub list: Vec<ImportFact>,
@@ -908,7 +912,7 @@ pub struct FileImports {
 }
 
 /// An import statement, or a call of `import_module()` or `__import__()` on a literal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportFact {
     /// The module after `from`, else the statement or the call.
     pub pos: Pos,
@@ -928,7 +932,7 @@ pub struct ImportFact {
 
 /// Which failures of an import change nothing, ordered from none to any, so the innermost of
 /// nested guards counts only where it catches more.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ImportGuard {
     #[default]
     Unguarded,
@@ -941,7 +945,7 @@ pub enum ImportGuard {
 }
 
 /// The `__all__` of a file, which decides the submodules a star import of its package runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Exports {
     #[default]
     Absent,
@@ -951,7 +955,7 @@ pub enum Exports {
     Unread,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PyFacts {
     pub classes: Vec<ClassFact>,
     pub field_classes: Vec<FieldClass>,
@@ -1015,11 +1019,13 @@ pub struct PyFacts {
     /// The OD125 and OD126 fixes of `diags` that rename a method the file does not bind, each as
     /// the old name and an edit of the fix: `lib.rs` drops the fix when another file of the scan
     /// binds that name, as a call on a receiver of unknown model may reach it there.
-    pub method_renames: Vec<(&'static str, Edit)>,
+    #[serde(with = "stored::Firsts::<Methods>")]
+    pub method_renames: Vec<(Known, Edit)>,
     /// Every method name an OD125 or OD126 fix may rename that the file binds, in a class body or
     /// as an attribute, whether or not the file holds such a fix: `lib.rs` checks the
     /// `method_renames` of the other files against it.
-    pub renamed_definitions: Vec<&'static str>,
+    #[serde(with = "stored::List::<Methods>")]
+    pub renamed_definitions: Vec<Known>,
     /// Where the file stops parsing as Python 3, in a module of a series on Python 2 where it parses
     /// once its Python 2 forms are read: such a file gets a notice instead of OD000.
     pub python2: Option<Pos>,
@@ -1051,7 +1057,7 @@ pub struct PyFacts {
 }
 
 /// A message of a module's `i18n/<module>.pot` template.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateEntry {
     pub msgid: String,
     /// The line of `msgid`.
@@ -1067,7 +1073,7 @@ pub struct TemplateEntry {
 
 /// A message the export of a module's template may take from a `_()` or `_lt()` call, or from a
 /// parenthesis one of Odoo's extractors reads as such a call.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub text: String,
     /// The name of the call, or the parenthesis.
@@ -1080,7 +1086,7 @@ pub struct Message {
 
 /// What a Python file binds to `migrate` at import, which Odoo requires of an upgrade script and
 /// calls with the cursor and the installed version (18.0 `odoo/modules/migration.py:221-255`).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Migrate {
     /// The file is not a stage script, does not parse, or binds `migrate` as Odoo takes it or in
     /// a way the scan does not judge.
@@ -1093,7 +1099,7 @@ pub enum Migrate {
     Refused { pos: Pos, params: String },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct XmlDef {
     pub id: String,
     pub model: Option<String>,
@@ -1113,7 +1119,7 @@ pub struct XmlDef {
     pub spelled: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct XmlRef {
     pub id: String,
     pub pos: Pos,
@@ -1128,7 +1134,7 @@ pub type Way = Vec<Subject>;
 pub type Proven = Option<Vec<Way>>;
 
 /// What a runtime test shows installed once it has passed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Subject {
     Module(String),
     /// A model, there once a module that introduces it is installed.
@@ -1136,7 +1142,7 @@ pub enum Subject {
 }
 
 /// An `env.ref()` behind the runtime tests in reach of it.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GuardedRef {
     pub xml_ref: XmlRef,
     /// For each way through those tests, what every test names on it, or `None` when one names
@@ -1145,7 +1151,7 @@ pub struct GuardedRef {
 }
 
 /// A `<field>` in a view arch. `path` holds the x2many fields whose subviews enclose it.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchField {
     pub path: Vec<String>,
     pub pos: Pos,
@@ -1157,7 +1163,7 @@ pub struct ArchField {
 
 /// Fields a literal domain or `group_by` in an arch names, on the model of the arch position `path`
 /// (the x2many fields whose subviews enclose it, as in `ArchField`).
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchDomain {
     pub path: Vec<String>,
     pub fields: Vec<Spanned<String>>,
@@ -1167,7 +1173,7 @@ pub struct ArchDomain {
 }
 
 /// An arch element as an inheriting view locates it: its tag and its `name`, `id` or `t-call`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ArchElement {
     pub tag: String,
     pub attr: String,
@@ -1176,7 +1182,7 @@ pub struct ArchElement {
 
 /// A `<button type="object">` in a view arch, which calls `method` on the model of the arch position
 /// `path` (the x2many fields whose subviews enclose it, as in `ArchField`).
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchButton {
     pub path: Vec<String>,
     pub method: Spanned<String>,
@@ -1186,7 +1192,7 @@ pub struct ArchButton {
 }
 
 /// The element a spec places its content against, located by one name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ArchAnchor {
     pub element: ArchElement,
     /// When set, Odoo takes the first element of that name in document order. When not, the spec
@@ -1199,13 +1205,14 @@ pub struct ArchAnchor {
 
 /// An expression of a view modifier, or the text an `<attribute>` spec gives one, at its arch
 /// position `path` (the x2many fields whose subviews enclose it, as in `ArchField`).
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchModifier {
     pub path: Vec<String>,
     /// The subviews its own arch shows around it, innermost last: those the arch opens and those an
     /// xpath names on its way in.
     pub subviews: Vec<ArchSubview>,
-    pub attr: &'static str,
+    #[serde(with = "stored::One::<Modifiers>")]
+    pub attr: Known,
     pub value: Spanned<String>,
     /// The element an `add` joins this value to, unless the spec locates none or a `remove` may
     /// empty what it joins.
@@ -1223,27 +1230,29 @@ pub struct ArchModifier {
 
 /// An element an arch adds, by each name that locates it, with each modifier it gives a non-empty
 /// value and that value.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchValued {
     /// The tag's arch position: the x2many fields whose subviews enclose it, as in `ArchField`,
     /// without the tag's own name.
     pub path: Vec<String>,
     pub elements: Vec<ArchElement>,
-    pub attrs: Vec<(&'static str, String)>,
+    #[serde(with = "stored::Firsts::<Modifiers>")]
+    pub attrs: Vec<(Known, String)>,
 }
 
 /// A modifier an `<attribute>` spec may leave empty, on the element the spec names. A spec that names
 /// none may reach any element.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchEmptied {
-    pub attr: &'static str,
+    #[serde(with = "stored::One::<Modifiers>")]
+    pub attr: Known,
     pub target: Option<ArchElement>,
 }
 
 /// A name an `<attribute>` spec gives the element it locates, which a later spec of the tree may
 /// locate it by. A spec that locates no element by name gives it to the first element its xpath
 /// finds, which may hold no name the tree knows.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchGivenName {
     pub target: Option<ArchElement>,
     /// The new name, with the tag the spec locates.
@@ -1252,16 +1261,18 @@ pub struct ArchGivenName {
 
 /// A subview at its arch position: opened inline, on a `<groupby>` or inside a field a spec locates,
 /// which keeps the locator in its `path`, or only named by an xpath, whose arch lacks its content.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArchSubview {
     pub path: Vec<String>,
     pub tag: String,
     /// The fields it loads without showing them in a `<field>`, each with the calendar attribute
     /// that names it, None for a `<filter>`.
-    pub attribute_fields: Vec<(String, Option<&'static str>)>,
+    #[serde(with = "stored::Seconds::<CalendarAttrs>")]
+    pub attribute_fields: Vec<(String, Option<Known>)>,
     /// The calendar attributes a spec's `<attribute>` children set outright, whatever the value,
     /// so the field the old value named no longer loads.
-    pub overwrites: Vec<&'static str>,
+    #[serde(with = "stored::List::<CalendarAttrs>")]
+    pub overwrites: Vec<Known>,
     /// Where the spec of an inheriting arch that adds it starts, telling apart the view's specs.
     pub spec: Option<Pos>,
     /// Put beside a subview an xpath locates, so `path` lacks the steps above the located field
@@ -1272,7 +1283,7 @@ pub struct ArchSubview {
 }
 
 /// A widget an arch names, which the web client looks up in a registry by its name.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArchWidget {
     pub name: Spanned<String>,
     /// A `<widget>`'s `name`, rather than a `<field>`'s `widget` or the text an `<attribute
@@ -1283,7 +1294,7 @@ pub struct ArchWidget {
 }
 
 /// OD325 on one `t-esc` of an arch.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Escape {
     /// Worded and fixed as a QWeb view needs it.
     pub diag: RawDiag,
@@ -1293,13 +1304,13 @@ pub struct Escape {
 }
 
 /// A `kanban-box` template of an arch, which OD326 reports where the kanban has no `card`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct KanbanBox {
     pub pos: Pos,
     pub place: BoxPlace,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoxPlace {
     /// In a `<kanban>` the arch opens, which has no `card`.
     Own,
@@ -1310,14 +1321,14 @@ pub enum BoxPlace {
 }
 
 /// A `div.oe_chatter` of an arch, which OD327 reports in a form.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Chatter {
     pub pos: Pos,
     /// The tag of the view the arch puts it in. None when only the type of the tree tells.
     pub drawn_in: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ViewFact {
     pub id: Option<String>,
     pub model: Option<Spanned<String>>,
@@ -1406,7 +1417,7 @@ pub struct ViewFact {
     pub assets: Vec<AssetEntry>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordFact {
     pub model: Spanned<String>,
     pub fields: Vec<Spanned<String>>,
@@ -1416,7 +1427,7 @@ pub struct RecordFact {
 
 /// A CSV column such as `line_ids/name`, which goes through a field of the model to one of its
 /// records.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct NestedColumn {
     /// The field each step names, without a last `id` or `.id`.
     pub path: Vec<String>,
@@ -1428,7 +1439,7 @@ pub struct NestedColumn {
 }
 
 /// What one `<field>` or CSV cell writes, as far as its text tells without a run.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum WrittenValue {
     /// XML ids of records of the field's comodel.
     Ids(Vec<Spanned<String>>),
@@ -1438,7 +1449,7 @@ pub enum WrittenValue {
     Opaque,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FieldWrite {
     pub name: String,
     pub value: WrittenValue,
@@ -1456,7 +1467,7 @@ pub struct FieldWrite {
 
 /// A CSV column, with what the rows of one record give it: the row that opens the record and those
 /// that continue it.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CsvCell {
     /// The field each step of the column names, without a last `id` or `.id`.
     pub path: Vec<String>,
@@ -1469,7 +1480,7 @@ pub struct CsvCell {
 }
 
 /// The record whose `<field>` encloses another, or writes it by an x2many command.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Enclosing {
     pub model: String,
     pub field: String,
@@ -1479,7 +1490,7 @@ pub struct Enclosing {
 }
 
 /// One write of a data file to a record: a `<record>` or a CSV row.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordWrite {
     pub id: Option<String>,
     pub model: String,
@@ -1501,7 +1512,7 @@ pub struct RecordWrite {
 }
 
 /// The operations an access row or a record rule applies to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Perms {
     pub read: bool,
     pub write: bool,
@@ -1517,7 +1528,7 @@ impl Perms {
 }
 
 /// A row that grants access: a row of `ir.access` with no group restricts instead.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AccessRow {
     pub id: Option<String>,
     /// An `ir.model` XML id, or a model name when `by_name`: a plain `model_id` CSV column, which
@@ -1541,14 +1552,14 @@ pub struct AccessRow {
 }
 
 /// A `<function>` of a data file, which Odoo calls when it loads the file.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FunctionCall {
     pub model: String,
     pub method: Spanned<String>,
 }
 
 /// One write to an `ir.default`: a record, a CSV row or a call of `set()`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DefaultFact {
     pub id: Option<String>,
     pub pos: Pos,
@@ -1565,7 +1576,7 @@ pub struct DefaultFact {
 }
 
 /// A `<delete>`: the record its `id` names, and with a `search` any record of its model.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DeleteFact {
     pub model: String,
     pub id: Option<String>,
@@ -1574,7 +1585,7 @@ pub struct DeleteFact {
 
 /// What one element writes to a field of a window action or a record rule. A write that is no
 /// literal still replaces what an earlier one gave, so it differs from no write at all.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub enum ActionValue {
     #[default]
     Unset,
@@ -1600,7 +1611,7 @@ impl ActionValue {
 
 /// What one write gives a many2one. `Cleared` replaces the record an earlier write gave, which
 /// `Unset` leaves.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Many2oneValue {
     #[default]
     Unset,
@@ -1613,7 +1624,7 @@ pub enum Many2oneValue {
 
 /// One write to a window action: a `<record>`, an `<act_window>`, or a row of its `view_ids` in a
 /// `<record>` of its own, whose `id` here is that of the action.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ActionFact {
     pub id: Option<String>,
     pub model: ActionValue,
@@ -1638,7 +1649,7 @@ pub struct ActionFact {
 }
 
 /// Whether a write of an x2many, such as the `view_ids` of an action, drops every row before it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RowsClear {
     /// It keeps them on every series.
     #[default]
@@ -1659,7 +1670,7 @@ impl ActionFact {
 }
 
 /// What one write gives a boolean field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Flag {
     #[default]
     Unset,
@@ -1668,7 +1679,7 @@ pub enum Flag {
 }
 
 /// What one write gives the groups of a rule: `groups` of an `ir.rule`, `group_id` of an `ir.access`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RuleGroups {
     /// The XML ids it adds, as the write's module spells them.
     pub added: Vec<String>,
@@ -1690,7 +1701,7 @@ impl Default for RuleGroups {
 }
 
 /// One write to an `ir.rule`, or to an `ir.access` with a domain, by a `<record>` or a CSV row.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RuleFact {
     pub id: Option<String>,
     /// The record or the row.
@@ -1715,7 +1726,7 @@ pub struct RuleFact {
 }
 
 /// One write to an `ir.actions.server` or an `ir.cron`, by a `<record>`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ServerFact {
     pub id: Option<String>,
     pub cron: bool,
@@ -1746,7 +1757,7 @@ impl ServerFact {
 const QWEB_REPORT: &str = "qweb-";
 
 /// One write to an `ir.actions.report`, by a `<record>` or a `<report>` tag.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ReportFact {
     pub id: Option<String>,
     /// It comes from a `<report>` tag, which only some series read.
@@ -1769,7 +1780,7 @@ impl ReportFact {
 }
 
 /// Facts from an XML or CSV data file.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DataFacts {
     /// The file is Odoo data (an `<odoo>` document or a CSV), not an asset template.
     pub is_data: bool,
@@ -1818,7 +1829,7 @@ impl DataFacts {
 /// What `@odoo-module` says about a JS file where Odoo's pattern finds it: on the first non-blank
 /// line, which opens a comment, the tag coming anywhere later on that line. Before saas~17.2 the tag
 /// may also start a later line that only whitespace separates from the first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Annotation {
     #[default]
     None,
@@ -1830,7 +1841,7 @@ pub enum Annotation {
 }
 
 /// `@odoo-module` and what follows it, under one series' reading of Odoo's pattern.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ModuleTag {
     pub annotation: Annotation,
     pub alias: Option<JsAlias>,
@@ -1838,7 +1849,7 @@ pub struct ModuleTag {
 
 /// `@odoo-module alias=<name>`, a second module name Odoo registers for the file, as written: which
 /// part of it a series reads is `JsAlias::registered`'s call.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsAlias {
     pub name: String,
     /// The value of `default=` right after the name.
@@ -1846,7 +1857,7 @@ pub struct JsAlias {
 }
 
 /// A name a JS file imports, or re-exports, from another module.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct JsName {
     pub specifier: String,
     /// The exported name asked for; `default` for a default import.
@@ -1856,7 +1867,7 @@ pub struct JsName {
 }
 
 /// What a class extends.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Heritage {
     None,
     Name(String),
@@ -1866,7 +1877,7 @@ pub enum Heritage {
     Other,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct JsClass {
     pub name: String,
     pub extends: Heritage,
@@ -1883,14 +1894,14 @@ pub struct JsClass {
 }
 
 /// A literal `static props`: a list of names, or an object whose keys name the props.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsProps {
     pub list: bool,
     pub items: Vec<PropItem>,
 }
 
 /// What a `static props` holds, in source order.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PropItem {
     /// A prop, or `*` for any. Required unless listed as `x?`, or given an object whose `optional`
     /// is not a literal `false` or that holds a spread.
@@ -1904,7 +1915,7 @@ pub enum PropItem {
 }
 
 /// What a `static components` holds, in source order.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComponentItem {
     /// A key and the binding its value names; None for a value that is not a name.
     Entry {
@@ -1919,7 +1930,7 @@ pub enum ComponentItem {
 }
 
 /// The static members of a component that Owl reads to render its children.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Static {
     Props,
     Components,
@@ -1927,7 +1938,7 @@ pub enum Static {
 
 /// A change to the `props` or `components` of a class, other than a literal assignment: the class
 /// `binding` names, or the one reached from it through the keys of `through`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticWrite {
     pub binding: String,
     /// The `components` keys that lead from the class `binding` names to the class written, as
@@ -1943,7 +1954,7 @@ pub struct StaticWrite {
 }
 
 /// `patch(Target.prototype, { ... })`, or `patch(Target.prototype, "name", { ... })` when `named`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct JsPatch {
     pub target: String,
     pub members: Vec<String>,
@@ -1955,7 +1966,7 @@ pub struct JsPatch {
 
 /// A call of the `orm` service, `x._rpc({...})` or `rpc.query({...})` with a literal model or
 /// method, such as `this.orm.call("x", "m", ...)`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct OrmCall {
     /// The model when it is a literal; a call naming a private method fails whatever the model.
     pub model: Option<Spanned<String>>,
@@ -1964,7 +1975,7 @@ pub struct OrmCall {
     pub method: Option<Spanned<String>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct JsFacts {
     /// The tag as Odoo reads it from saas~17.2; `JsFacts::annotation` and `JsFacts::alias` pick
     /// a series' reading.
@@ -2010,7 +2021,7 @@ pub struct JsFacts {
 }
 
 /// An `odoo.define()` call.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsDefine {
     /// The name it registers; without one Odoo makes one up.
     pub name: Option<String>,
@@ -2021,7 +2032,7 @@ pub struct JsDefine {
 }
 
 /// A template of a bundle's XML file, the child of its root element.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct OwlTemplate {
     /// The name it registers; none for an extension, which modifies its parent in place.
     pub name: Option<String>,
@@ -2035,7 +2046,7 @@ pub struct OwlTemplate {
 }
 
 /// An element Owl renders as a child component: a tag that does not start lowercase.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ComponentTag {
     pub name: Spanned<String>,
     /// The props its attributes not starting `t-` pass when they have no suffix or one Owl accepts,
@@ -2049,7 +2060,7 @@ pub struct ComponentTag {
     pub content: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct TemplateFacts {
     pub templates: Vec<OwlTemplate>,
     /// The file is not UTF-8 or does not parse, so these facts say nothing of what it holds. A
@@ -2058,7 +2069,7 @@ pub struct TemplateFacts {
 }
 
 /// A translation catalog yields findings alone: nothing in it is indexed.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PoFacts {
     pub diags: Vec<RawDiag>,
 }

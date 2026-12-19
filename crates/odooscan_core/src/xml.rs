@@ -100,10 +100,10 @@ pub const TEMPLATE_VIEWS: [&str; 4] = ["kanban", "activity", "gantt", "hierarchy
 /// Attributes of a calendar whose value starts with a field the view loads, through 19.0. saas~19.1
 /// drops `date_delay` (`40c75d3635b4`, 20.0 `odoo/addons/base/models/ir_ui_view.py:1943-1949`), so
 /// a rule reading these fields from saas~19.1 must leave it out.
-const CALENDAR_FIELD_ATTRS: [&str; 5] = ["date_start", "date_delay", "date_stop", "color", "all_day"];
+pub(crate) const CALENDAR_FIELD_ATTRS: [&str; 5] = ["date_start", "date_delay", "date_stop", "color", "all_day"];
 
 /// Attributes Odoo reads as Python expressions on the records of an arch.
-const MODIFIERS: [&str; 4] = ["column_invisible", "invisible", "readonly", "required"];
+pub(crate) const MODIFIERS: [&str; 4] = ["column_invisible", "invisible", "readonly", "required"];
 
 /// Tags a spec may locate in the main view or in the subview of any x2many field.
 const AMBIGUOUS_SPECS: &[&str] = &["list", "tree", "kanban", "column", "calendar"];
