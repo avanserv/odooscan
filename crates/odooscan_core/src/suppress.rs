@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::absent::Absent;
-use crate::facts::{Pos, RawDiag, Spanned, Step};
+use crate::facts::{BOM, Pos, RawDiag, Spanned, Step};
 use crate::fix;
 use crate::index::{Index, Scope};
 use crate::project::{self, Broken};
@@ -43,9 +43,9 @@ struct Comment {
 
 impl Suppressions {
     pub fn parse(text: &str) -> Self {
-        // The Python rules count no column for a byte order mark, and it would hide that a comment
-        // opens the first line.
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        // A column leaves out a byte order mark that opens the file, and the mark would hide that a
+        // comment opens the first line.
+        let text = text.strip_prefix(BOM).unwrap_or(text);
         let count = text.lines().count() as u32;
         let lines = (1..).zip(text.lines());
         let mut comments: Vec<Comment> = lines.flat_map(|(n, line)| Comment::parse(n, line)).collect();

@@ -144,13 +144,14 @@ text as its `snippet`, and its `insertedContent` holds the replacement. A findin
 neither, and the text, `github`, `gitlab`, `markdown` and `junit` formats carry no fix.
 
 The offsets count bytes into the file as read, a byte order mark included. The column of a finding
-counts characters in Python and bytes in XML, so only a byte region is exact for both. The SARIF
-replacements of a fix come last first, so applying them one after the other or each against the
-original gives the same text. `--fix` writes an edit only while the file still holds the expected
-text there, and a tool applying a report should check the same. A fix that overlaps another stays
-in both findings, though `--fix` applies only the first, as [What is fixed](#what-is-fixed) says.
-A report also carries the fix of a finding in a file that `--fix` leaves alone, such as a read-only
-or hard-linked one.
+counts Unicode code points instead, whatever the format and the kind of file, and leaves out a byte
+order mark that opens the file: `é` takes one column, where UTF-8 has two bytes. A SARIF run
+declares this as its `columnKind`, `unicodeCodePoints`. The SARIF replacements of a fix come last
+first, so applying them one after the other or each against the original gives the same text.
+`--fix` writes an edit only while the file still holds the expected text there, and a tool applying
+a report should check the same. A fix that overlaps another stays in both findings, though `--fix`
+applies only the first, as [What is fixed](#what-is-fixed) says. A report also carries the fix of a
+finding in a file that `--fix` leaves alone, such as a read-only or hard-linked one.
 
 ## Exit status and flags
 

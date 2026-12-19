@@ -235,13 +235,13 @@ pub fn sarif(diags: &[&Diagnostic], rel: &dyn Fn(&Path) -> String, with_kind: bo
     json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [{"tool": {"driver": {"name": "odooscan", "version": env!("CARGO_PKG_VERSION"), "rules": rules}}, "results": results}],
+        "runs": [{"tool": {"driver": {"name": "odooscan", "version": env!("CARGO_PKG_VERSION"), "rules": rules}}, "columnKind": "unicodeCodePoints", "results": results}],
     })
 }
 
-/// The edits of `fix` as SARIF replacements, in bytes since columns are characters in Python and
-/// bytes in XML. Last edit first, so that each offset holds whether a reader applies them one by
-/// one or all against the original.
+/// The edits of `fix` as SARIF replacements, in bytes since a column counts characters and leaves
+/// out a byte order mark that opens the file. Last edit first, so that each offset holds whether a
+/// reader applies them one by one or all against the original.
 fn replacements(fix: &Fix) -> Vec<serde_json::Value> {
     let mut edits: Vec<_> = fix.edits.iter().collect();
     edits.sort_by_key(|e| std::cmp::Reverse(e.start));

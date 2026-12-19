@@ -2,13 +2,13 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
-use roxmltree::{Attribute, Document, ExpandedName, Node, ParsingOptions};
+use roxmltree::{Attribute, Document, Error, ExpandedName, Node, ParsingOptions, TextPos};
 
 use crate::checks::CHILD_ACTION_MODEL;
 use crate::domain;
 use crate::facts::{
     AccessRow, ActionFact, ActionValue, ArchAnchor, ArchButton, ArchDomain, ArchElement, ArchEmptied, ArchField,
-    ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, BoxPlace, Chatter, DataFacts, DefaultFact,
+    ArchGivenName, ArchModifier, ArchSubview, ArchValued, ArchWidget, BOM, BoxPlace, Chatter, DataFacts, DefaultFact,
     DeleteFact, DomainFact, Enclosing, Escape, FieldWrite, Flag, FunctionCall, KanbanBox, Lines, Many2oneValue, Perms,
     Pos, RawDiag, RecordFact, RecordWrite, ReportFact, RowsClear, RuleFact, RuleGroups, ServerFact, Spanned, ViewFact,
     WrittenValue, XmlDef, XmlRef,
@@ -168,14 +168,24 @@ pub fn analyze_on(text: &str, series: Option<Series>, database: Option<Series>) 
     if text.trim().is_empty() {
         return facts;
     }
-    let opts = ParsingOptions {
-        allow_dtd: true,
-        ..ParsingOptions::default()
+    let parse = |text| {
+        let opts = ParsingOptions {
+            allow_dtd: true,
+            ..ParsingOptions::default()
+        };
+        Document::parse_with_options(text, opts)
     };
-    let doc = match Document::parse_with_options(text, opts) {
+    let doc = match parse(text) {
         Ok(doc) => doc,
         Err(e) => {
             facts.unreadable = true;
+            // The parser counts a column for a byte order mark, in its message too.
+            let e = match text.strip_prefix(BOM) {
+                // Parsed alone, the rest would have this second mark skipped, which is the fault.
+                Some(rest) if rest.starts_with(BOM) => Error::UnknownToken(TextPos::new(1, 1)),
+                Some(rest) => parse(rest).err().unwrap_or(e),
+                None => e,
+            };
             let p = e.pos();
             facts.diags.push(RawDiag::new(
                 "OD000",
@@ -6501,7 +6511,7 @@ mod tests {
         assert_eq!(refused_tag("a b"), (2, 37));
         assert_eq!(refused_tag("a &lt; b c"), (2, 44));
         assert_eq!(refused_tag("'&#xE9;' b"), (2, 44));
-        assert_eq!(refused_tag("'\u{e9}' b"), (2, 40));
+        assert_eq!(refused_tag("'\u{e9}' b"), (2, 39));
         assert_eq!(refused_tag("(a,&#10;b) c"), (2, 46));
     }
 
@@ -7451,6 +7461,48 @@ mod tests {
             r#"<xpath expr="//p" position="after"><x:tree xmlns:x="urn:x"/></xpath>"#,
         ] {
             assert_eq!(noted(arch), none, "{arch}");
+        }
+    }
+
+    #[test]
+    fn a_column_counts_characters_and_a_fix_offset_bytes() {
+        let arch = |wide: &str| arch_record(&format!("<tree string=\"{wide}\"><field name=\"a\"/></tree>"));
+        for (wide, gap, line) in [("\u{e9}", "", 1), ("\u{1f600}", "", 1), ("\u{1f600}", "\r\n", 2)] {
+            let text = format!("\u{feff}{gap}<!-- {wide} -->{}\r\n", arch(wide));
+            let facts = analyze(&text);
+            let found = renames(&facts);
+            let tag = text.find("<tree").unwrap();
+            let col = format!("<!-- x -->{}", arch("x")).find("<tree").unwrap() + 1;
+            let pos = found[0].pos;
+            assert_eq!((pos.line, pos.col as usize), (line, col), "{text}");
+            let edits = &found[0].fix.as_ref().unwrap().edits;
+            assert_eq!(edits[0].start, tag + 1);
+            assert_eq!(rewrites(&text), text.replace("tree", "list"));
+        }
+    }
+
+    #[test]
+    fn a_syntax_error_counts_no_byte_order_mark() {
+        for text in [
+            "<odoo a='\u{e9}\u{1f600}'></data>\r\n",
+            "<!-- \u{e9} --><odoo a=1/>\r\n",
+        ] {
+            let (plain, marked) = (analyze(text), analyze(&format!("\u{feff}{text}")));
+            let (plain, marked) = (&plain.diags[0], &marked.diags[0]);
+            assert_eq!(marked.pos, plain.pos, "{text}");
+            assert_eq!(marked.message, plain.message, "{text}");
+            let at = format!("{}:{}", marked.pos.line, marked.pos.col);
+            assert!(marked.message.ends_with(&at), "{}", marked.message);
+        }
+    }
+
+    #[test]
+    fn a_second_byte_order_mark_is_the_syntax_error() {
+        for rest in ["<odoo/>", "<odoo></data>", "\r\n<odoo></data>", "\u{feff}<odoo/>", ""] {
+            let facts = analyze(&format!("\u{feff}\u{feff}{rest}"));
+            let found = &facts.diags[0];
+            assert_eq!((found.pos.line, found.pos.col), (1, 1), "{rest:?}");
+            assert_eq!(found.message, "unknown token at 1:1", "{rest:?}");
         }
     }
 }

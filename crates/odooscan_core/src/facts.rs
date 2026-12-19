@@ -81,23 +81,36 @@ impl RawDiag {
     }
 }
 
-/// Byte offset to 1-based line and column, for parsers that only give offsets.
+pub(crate) const BOM: char = '\u{feff}';
+
+/// Byte offset to 1-based line and column, for parsers that only give offsets. A column counts
+/// characters and leaves out a byte order mark that opens the file, as `Locator` does for Python.
 pub struct Lines {
     starts: Vec<usize>,
+    /// The offsets of the bytes that add no column, in order. A position searches them rather than
+    /// its line, which a minified file makes as long as the file.
+    silent: Vec<usize>,
 }
 
 impl Lines {
     pub fn new(text: &str) -> Self {
         let mut starts = vec![0];
         starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        Self { starts }
+        let mark = if text.starts_with(BOM) { BOM.len_utf8() } else { 0 };
+        let silent = (0..mark).chain((mark..text.len()).filter(|&i| !text.is_char_boundary(i)));
+        Self {
+            starts,
+            silent: silent.collect(),
+        }
     }
 
     pub fn pos(&self, offset: usize) -> Pos {
         let line = self.starts.partition_point(|&s| s <= offset);
+        let start = self.starts[line - 1];
+        let silent_before = |at| self.silent.partition_point(|&s| s < at);
         Pos {
             line: line as u32,
-            col: (offset - self.starts[line - 1] + 1) as u32,
+            col: (offset - start + 1 - (silent_before(offset) - silent_before(start))) as u32,
         }
     }
 }
@@ -2077,6 +2090,43 @@ pub struct PoFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_counts_characters_and_no_byte_order_mark() {
+        let text = "\u{feff}\u{e9}a\r\n\u{1f600}\u{feff}b\r\n\r\nc";
+        let lines = Lines::new(text);
+        let at = |what: &str| {
+            let pos = lines.pos(text.find(what).unwrap());
+            (pos.line, pos.col)
+        };
+        assert_eq!(at("\u{feff}"), (1, 1));
+        assert_eq!(at("\u{e9}"), (1, 1));
+        assert_eq!(at("a"), (1, 2));
+        assert_eq!(at("\r\n"), (1, 3));
+        assert_eq!(at("\u{1f600}"), (2, 1));
+        // A mark anywhere but at the start of the file is a character of its line.
+        assert_eq!(at("b"), (2, 3));
+        assert_eq!(at("c"), (4, 1));
+        let end = lines.pos(text.len());
+        assert_eq!((end.line, end.col), (4, 2));
+    }
+
+    #[test]
+    fn a_column_is_the_one_python_findings_count() {
+        for text in [
+            "",
+            "a\n",
+            "\u{feff}",
+            "\u{feff}\u{e9}\r\n\u{1f600}x\n",
+            "\u{e9}\u{feff}x\n\n\u{1f600}",
+        ] {
+            let (lines, locator) = (Lines::new(text), crate::python::Locator::new(text));
+            for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                let python = locator.pos(TextSize::try_from(at).unwrap());
+                assert_eq!(lines.pos(at), python, "{text:?} at {at}");
+            }
+        }
+    }
 
     fn sig(def: &str) -> Signature {
         let src = format!(

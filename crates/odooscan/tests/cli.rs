@@ -1237,6 +1237,87 @@ fn sarif_and_json_fixes_write_what_fix_writes() {
     assert_eq!(replace_all(src.as_bytes(), edits), written);
 }
 
+/// One finding a file, in a file that opens with a byte order mark, behind a letter of two bytes and
+/// an emoji of four, which UTF-16 counts as two.
+#[test]
+fn formats_count_the_same_column_in_xml_js_python_and_csv() {
+    let dir = scratch("wide_columns");
+    let view = tree_view("wide", "").replace("res.partner", "res.partner<!--\u{e9}\u{1f600}-->");
+    let sources = [
+        ("wide.xml", view.as_str(), "OD306", "<tree"),
+        ("broken.xml", "<!--\u{e9}\u{1f600}--><a></b>", "OD000", "</b>"),
+        ("wide.js", "/*\u{e9}\u{1f600}*/ debugger;", "OD612", "debugger"),
+        (
+            "x.py",
+            "X = '\u{e9}\u{1f600}'  # odooscan: ignore[OD997]",
+            "OD001",
+            "OD997",
+        ),
+        ("res.partner.csv", "id,name\r\n\u{e9}\u{1f600},A,B", "OD333", "B"),
+    ];
+    let texts = sources.map(|(_, text, ..)| format!("\u{feff}{text}\r\n"));
+    let files: Vec<(&str, &[u8])> = sources.iter().zip(&texts).map(|(s, t)| (s.0, t.as_bytes())).collect();
+    let models = module(&dir, "wide", "18.0", &files);
+    load(&models, &["wide.xml", "broken.xml", "res.partner.csv"]);
+    let root = models.parent().unwrap();
+    fs::create_dir_all(root.join("static/src")).unwrap();
+    fs::rename(models.join("wide.js"), root.join("static/src/wide.js")).unwrap();
+    let manifest = root.join("__manifest__.py");
+    let bundled = "\"assets\": {\"web.assets_backend\": [\"wide/static/src/wide.js\"]}, \"depends\"";
+    let listed = fs::read_to_string(&manifest).unwrap().replace("\"depends\"", bundled);
+    fs::write(&manifest, listed).unwrap();
+
+    let report = |format: &str| {
+        let (code, stdout, stderr) = run(check_in(&dir, &["mods", "--format", format]));
+        assert_eq!(code, Some(1), "{stderr}");
+        stdout
+    };
+    let parsed = |format: &str| serde_json::from_str::<serde_json::Value>(&report(format)).unwrap();
+    let (json, sarif) = (parsed("json"), parsed("sarif"));
+    let [text, github, markdown, junit] = ["text", "github", "markdown", "junit"].map(report);
+    assert_eq!(sarif["runs"][0]["columnKind"], "unicodeCodePoints");
+    for ((file, _, code, at), source) in sources.iter().zip(&texts) {
+        let before = &source[..source.find(at).unwrap()];
+        let line = before.matches('\n').count() + 1;
+        let start = before.rfind('\n').map_or("\u{feff}".len(), |at| at + 1);
+        let column = before[start..].chars().count() + 1;
+        let of = |list: &serde_json::Value, key: &str| {
+            let mut found = list.as_array().unwrap().iter();
+            found.find(|f| f[key] == *code).unwrap().clone()
+        };
+        let finding = of(&json, "code");
+        assert_eq!(
+            (&finding["line"], &finding["column"]),
+            (&line.into(), &column.into()),
+            "{file}"
+        );
+        let result = of(&sarif["runs"][0]["results"], "ruleId");
+        let region = &result["locations"][0]["physicalLocation"]["region"];
+        assert_eq!(
+            (&region["startLine"], &region["startColumn"]),
+            (&line.into(), &column.into()),
+            "{file}"
+        );
+        assert!(text.contains(&format!("{file}:{line}:{column}: {code} ")), "{text}");
+        assert!(
+            github.contains(&format!("{file},line={line},col={column},title={code} ")),
+            "{github}"
+        );
+        assert!(
+            markdown.contains(&format!("- **{line}:{column}** [{code}]")),
+            "{markdown}"
+        );
+        assert!(junit.contains(&format!("{file}:{line}:{column} ")), "{junit}");
+        if *code == "OD306" {
+            let offset = serde_json::Value::from(before.len() + 1);
+            assert_eq!(finding["fix"]["edits"][0]["start"], offset);
+            let change = &result["fixes"][0]["artifactChanges"][0];
+            let first = change["replacements"].as_array().unwrap().last().unwrap();
+            assert_eq!(first["deletedRegion"]["byteOffset"], offset);
+        }
+    }
+}
+
 /// A list view of `id` in an `<odoo>` document, its lines ended by `eol`.
 fn tree_view(id: &str, eol: &str) -> String {
     [

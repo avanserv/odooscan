@@ -9,7 +9,7 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::decode;
-use crate::facts::{Pos, RawDiag, Spanned};
+use crate::facts::{BOM, Pos, RawDiag, Spanned};
 use crate::module_state;
 use crate::python::{Locator, str_lit};
 use crate::python2;
@@ -20,7 +20,7 @@ use crate::series::Series;
 const LITERAL_EVAL: Series = Series { major: 10, minor: 0 };
 
 /// OD000's message on a manifest starting with a byte order mark.
-const BOM: &str = "a byte order mark: Odoo reads the manifest as text, where ast.literal_eval refuses U+FEFF";
+const BOM_REFUSED: &str = "a byte order mark: Odoo reads the manifest as text, where ast.literal_eval refuses U+FEFF";
 
 /// OD000's message on a node of the manifest `ast.literal_eval` refuses.
 const NOT_LITERAL: &str = "not a literal: Odoo reads the manifest with ast.literal_eval";
@@ -777,7 +777,7 @@ fn unreadable(body: &str, loc: &Source, not_utf8: Option<Pos>, series: Option<Se
     if let Some(pos) = not_utf8 {
         return Some(error(pos, "the manifest is not UTF-8"));
     }
-    body.starts_with('\u{feff}').then(|| error(loc.pos(0.into()), BOM))
+    body.starts_with(BOM).then(|| error(loc.pos(0.into()), BOM_REFUSED))
 }
 
 /// `bytes` as text, each byte one character when they are not UTF-8, with the position of the
@@ -1954,7 +1954,7 @@ mod tests {
             );
             assert_eq!(odoo_reads(bom, series), Some(OdooReads::No), "{series}");
         }
-        assert_eq!(parse("\u{feff}{'name': 'x'}").unwrap_err().value, BOM);
+        assert_eq!(parse("\u{feff}{'name': 'x'}").unwrap_err().value, BOM_REFUSED);
         for series in ["9.0", "9.saas~11", "10.0"] {
             assert!(parse_bytes(bom, series).is_ok(), "{series}");
         }

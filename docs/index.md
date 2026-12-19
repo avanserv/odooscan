@@ -31,7 +31,8 @@ Other options:
   20 lines in text, `github`, `gitlab`, `markdown` and `junit`, lists them all in `json`, and
   lists the first 1,000 in `sarif`, following GitHub code scanning's limit of 1,000 locations per
   result, past which it rejects the whole file. `json` and `sarif` also carry the fix of each
-  finding that has one, as [Fixes in reports](fixing.md#fixes-in-reports) describes.
+  finding that has one, as [Fixes in reports](fixing.md#fixes-in-reports) describes. A column counts
+  Unicode code points in every format, as the same section explains.
 - `--select OD3` and `--ignore OD111` filter by code prefix.
 - `--exclude migrations/,tests/` hides findings in files matching gitignore-style patterns.
 - `--statistics` prints counts per rule.

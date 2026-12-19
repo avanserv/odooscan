@@ -2233,4 +2233,14 @@ P["props"].x = 1;
         let facts = analyze("const a = ;\n");
         assert_eq!(facts.syntax_error.map(|e| e.pos.line), Some(1));
     }
+
+    #[test]
+    fn a_column_counts_characters_and_no_byte_order_mark() {
+        let source = "\u{feff}/* \u{e9} */ debugger;\r\n/* \u{1f600} */ console.log(x);\r\n";
+        assert_eq!(shown(source), ["OD612@1:9", "OD611@2:9"]);
+        let broken = analyze("\u{feff}/* \u{e9}\u{1f600} */ const a = ;\r\n")
+            .syntax_error
+            .unwrap();
+        assert_eq!((broken.pos.line, broken.pos.col), (1, 20));
+    }
 }
