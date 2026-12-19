@@ -1996,6 +1996,62 @@ fn baseline_prune_drops_a_deleted_file_and_keeps_a_deleted_module() {
     );
 }
 
+/// The findings the notice of `check` calls fixed, then those prune drops from the same file, each
+/// `None` without the message. The file is left as it was.
+fn fixed_and_pruned(dir: &Path, args: &[&str]) -> (Option<usize>, Option<usize>) {
+    let file = dir.join("odooscan-baseline.json");
+    let recorded = fs::read(&file).unwrap();
+    let count = |stderr: &str, before: &str, after: &str| {
+        let line = stderr.lines().find(|l| l.starts_with(before) && l.contains(after))?;
+        let number = line[before.len()..].split(' ').next().unwrap();
+        Some(number.parse().unwrap())
+    };
+    let baselined = [args, &["--baseline=odooscan-baseline.json"]].concat();
+    let (_, _, stderr) = run(check_in(dir, &baselined));
+    let fixed = count(&stderr, "notice: ", " findings in the baseline are fixed");
+    assert_eq!(fixed.is_some(), stderr.contains("are fixed"), "{stderr}");
+    let (code, _, stderr) = run(prune_in(dir, &baselined));
+    let pruned = count(&stderr, "pruned ", " from ");
+    assert!(pruned.is_none() || code == Some(0), "{stderr}");
+    assert_eq!(pruned.is_none(), fs::read(&file).unwrap() == recorded, "{stderr}");
+    fs::write(&file, recorded).unwrap();
+    (fixed, pruned)
+}
+
+#[test]
+fn the_baseline_notice_counts_what_prune_drops() {
+    let dir = scratch("baseline_notice");
+    let fixed = AVERAGED.replace("group_operator", "aggregator");
+    let a = module(&dir, "a", "18.0", &[("x.py", AVERAGED.as_bytes())]);
+    baselined_then_fixed(&dir, "b");
+    fs::write(a.join("x.py"), &fixed).unwrap();
+    for (args, count) in [
+        (&["mods"][..], Some(2)),
+        (&["mods/a"], Some(1)),
+        (&["mods", "--exclude", "mods/b/models/x.py"], Some(1)),
+        (&["mods", "--exclude", "x.py"], None),
+        (&["mods", "--ignore", "OD108"], None),
+        (&["mods/a/models"], None),
+    ] {
+        assert_eq!(fixed_and_pruned(&dir, args), (count, count), "{args:?}");
+    }
+    // OD108 starts at 18.0, so a 17.0 module cannot show its finding fixed.
+    module(&dir, "b", "17.0", &[("x.py", fixed.as_bytes())]);
+    assert_eq!(fixed_and_pruned(&dir, &["mods"]), (Some(1), Some(1)));
+}
+
+/// The file may silence findings elsewhere, so the notice leaves out the entries of every file.
+#[test]
+fn the_baseline_notice_counts_nothing_while_a_file_does_not_parse() {
+    let dir = scratch("baseline_notice_syntax");
+    let models = baselined_then_fixed(&dir, "a");
+    assert_eq!(fixed_and_pruned(&dir, &["mods"]), (Some(1), Some(1)));
+    fs::write(models.join("y.py"), "def (:\n").unwrap();
+    assert_eq!(fixed_and_pruned(&dir, &["mods"]), (None, None));
+    let (code, _, stderr) = run(prune_in(&dir, &["mods"]));
+    assert_eq!(code, Some(2), "{stderr}");
+}
+
 /// The baseline is read before the scan and before the core a target series fetches.
 #[test]
 fn baseline_prune_without_a_readable_baseline_file_fails() {

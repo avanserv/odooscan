@@ -454,7 +454,7 @@ fn reported<'r>(
         diags.extend(on);
     }
     if let Some(path) = &settings.baseline {
-        apply_baseline(path, &mut diags, notify).map_err(fail)?;
+        apply_baseline(path, settings, report, &mut diags, notify).map_err(fail)?;
     }
     if let Some(mut changed) = changed {
         let before = diags.len();
@@ -575,14 +575,29 @@ fn write_baseline(path: &Path, diags: &[&Diagnostic]) -> ExitCode {
     }
 }
 
-fn apply_baseline(path: &Path, diags: &mut Vec<&Diagnostic>, notify: bool) -> Result<(), String> {
+/// Drops the findings of `diags` that the baseline holds. Its notice of fixed findings counts those
+/// `prune` would drop with the same paths and settings.
+fn apply_baseline(
+    path: &Path,
+    settings: &Settings,
+    report: &Report,
+    diags: &mut Vec<&Diagnostic>,
+    notify: bool,
+) -> Result<(), String> {
     let mut baseline = Baseline::read(path)?;
     let hidden = baseline.hide(diags);
-    if notify && hidden > 0 {
+    if !notify {
+        return Ok(());
+    }
+    if hidden > 0 {
         eprintln!("notice: the baseline hid {hidden} findings");
     }
-    let stale = baseline.stale();
-    if notify && stale > 0 {
+    if report.analysed.unread().is_some() {
+        // `prune` refuses to write then.
+        return Ok(());
+    }
+    let stale = baseline.stale(|p, code| settings.covers(&report.analysed, code, p));
+    if stale > 0 {
         eprintln!("notice: {stale} findings in the baseline are fixed; run `oscn baseline prune` to drop them");
     }
     Ok(())

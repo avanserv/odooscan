@@ -46,6 +46,12 @@ fn key(dir: &Path, d: &Diagnostic) -> Key {
     (rel, d.code.to_owned(), d.message.clone())
 }
 
+/// The file `key` records, for a baseline in `dir`.
+fn file_of(dir: &Path, key: &Key) -> PathBuf {
+    // The file stores `/`, which a verbatim Windows path does not take as a separator.
+    dir.join(key.0.replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
 fn write_counts(path: &Path, counts: impl IntoIterator<Item = (Key, usize)>) -> Result<(), String> {
     let mut findings: Vec<Entry> = counts
         .into_iter()
@@ -101,9 +107,7 @@ impl Baseline {
         }
         let mut removed = 0;
         for (k, n) in &mut self.counts {
-            // The file stores `/`, which a verbatim Windows path does not take as a separator.
-            let path = self.dir.join(k.0.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if scoped(&path, &k.1) {
+            if scoped(&file_of(&self.dir, k), &k.1) {
                 let kept = (*n).min(found.get(k).copied().unwrap_or(0));
                 removed += *n - kept;
                 *n = kept;
@@ -127,9 +131,15 @@ impl Baseline {
         before - diags.len()
     }
 
-    /// Recorded findings that no longer occur, after `hide`.
-    pub fn stale(&self) -> usize {
-        self.counts.values().sum()
+    /// After `hide`, the recorded findings that no longer occur among those `scoped` accepts: as
+    /// many as `prune` drops with the same `scoped`.
+    pub fn stale(&self, scoped: impl Fn(&Path, &str) -> bool) -> usize {
+        let left = self.counts.iter().filter(|(k, n)| {
+            // The count comes first: `Analysed::covers` resolves the path of every checked file on
+            // its first call, which a baseline with nothing fixed must not pay for.
+            **n > 0 && scoped(&file_of(&self.dir, k), &k.1)
+        });
+        left.map(|(_, n)| n).sum()
     }
 }
 
@@ -191,5 +201,46 @@ mod tests {
             .collect();
         assert_eq!(saved, [("a.py", "OD108", "m", 1), ("c.py", "OD999", "kept", 1)]);
         assert_eq!((removed, again), (2, 0));
+    }
+
+    #[test]
+    fn stale_counts_what_prune_drops() {
+        let dir = scratch("baseline-stale");
+        for file in ["a.py", "b.py"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let [a, b] = ["a.py", "b.py"].map(|f| dir.join(f));
+        let recorded = [
+            found(&a, "OD108", "m"),
+            found(&a, "OD108", "m"),
+            found(&a, "OD108", "m"),
+            found(&a, "OD999", "refused code"),
+            found(&b, "OD108", "refused file"),
+        ];
+        let path = dir.join(DEFAULT_FILE);
+        Baseline::write(&path, &recorded.iter().collect::<Vec<_>>()).unwrap();
+        let left = [found(&a, "OD108", "m"), found(&a, "OD108", "new")];
+        let left: Vec<&Diagnostic> = left.iter().collect();
+        let scoped = |p: &Path, code: &str| p.ends_with("a.py") && code != "OD999";
+        let mut baseline = Baseline::read(&path).unwrap();
+        let hidden = baseline.hide(&mut left.clone());
+        let stale = baseline.stale(scoped);
+        let pruned = Baseline::read(&path).unwrap().prune(&left, scoped);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((hidden, stale, pruned), (1, 2, 2));
+    }
+
+    #[test]
+    fn stale_asks_nothing_about_a_finding_that_still_occurs() {
+        let dir = scratch("baseline-stale-clean");
+        let file = dir.join("a.py");
+        std::fs::write(&file, "").unwrap();
+        let recorded = found(&file, "OD108", "m");
+        let path = dir.join(DEFAULT_FILE);
+        Baseline::write(&path, &[&recorded]).unwrap();
+        let mut baseline = Baseline::read(&path).unwrap();
+        baseline.hide(&mut vec![&recorded]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(baseline.stale(|p, _| panic!("asked about {}", p.display())), 0);
     }
 }
