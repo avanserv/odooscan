@@ -26,7 +26,8 @@ const OWNED_APART: &str = "belongs to another user";
 /// The notice of a file whose group `fchown` refuses with EPERM.
 #[cfg(unix)]
 const NOT_IN_GROUP: &str = "belongs to a group its owner is not in";
-/// The notice of a file whose group the user namespace does not map, so `fchown` gives EINVAL.
+/// The notice of a file whose group the user namespace does not map, so `fchown` gives EINVAL, or
+/// may not map, when it shows as `OVERFLOW_ID`.
 #[cfg(unix)]
 const UNGIVEABLE: &str = "belongs to a group the rewrite cannot be given";
 
@@ -299,10 +300,6 @@ impl Ids {
         gid == self.gid || self.groups.contains(&gid)
     }
 
-    fn maps(&self, gid: u32) -> bool {
-        in_ranges(&self.gid_ranges, gid)
-    }
-
     /// Whether the mode of `of` grants the user every one of `bits` (`0o2` write, `0o1` search) in
     /// the class they fall in, or CAP_DAC_OVERRIDE bypasses the check, as it does for both. Linux
     /// honours the capability only over a file whose owner and group are both mapped.
@@ -405,7 +402,8 @@ fn in_ranges(ranges: &[(u64, u64)], id: u32) -> bool {
 /// Whether `id`, as `stat` gives it, is surely one that `ranges` maps. The usual rootless map of
 /// 65536 ids holds `OVERFLOW_ID`, which `stat` then gives both for the namespace's own `nobody` and
 /// for every unmapped id. It is taken for an unmapped one, the likelier of the two, unless the map
-/// leaves no id out. For the real one, `may` denies root, or a member, a write that Linux allows.
+/// leaves no id out. For the real one, `may` denies root, or a member, a write that Linux allows, and
+/// both `--fix` and `--diff` leave alone a file whose group the rewrite could take.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn surely_mapped(ranges: &[(u64, u64)], id: u32) -> bool {
     let whole = || ranges.iter().map(|&(_, count)| count).sum::<u64>() >= u64::from(u32::MAX);
@@ -449,8 +447,8 @@ struct Facts {
 
 /// The notice `--fix` gives the file of `facts` when `ids` run it, in the order `kept`,
 /// `create_beside`, `owned_apart` and `regroup` check: the write bits of the file, the hard links,
-/// the directory, the owner, then a group the rewrite does not take on its own. An unmapped group
-/// gives EINVAL before CAP_CHOWN or membership is weighed.
+/// the directory, the owner, then the group. One that may be unmapped is refused before the group a
+/// new file takes, CAP_CHOWN or membership is weighed.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn refused(ids: &Ids, facts: &Facts) -> Option<&'static str> {
     let file = facts.file;
@@ -468,17 +466,12 @@ fn refused(ids: &Ids, facts: &Facts) -> Option<&'static str> {
     if file.uid != ids.uid {
         return Some(OWNED_APART);
     }
-    if file.gid == facts.made_gid {
-        return None;
-    }
-    // Not `surely_mapped`: `--fix` gives the rewrite the gid that `stat` shows, and Linux takes
-    // `OVERFLOW_ID` from CAP_CHOWN where the map holds it, even if the group of the file is unmapped.
-    // Without CAP_CHOWN, an unmapped supplementary group, which reads as `OVERFLOW_ID`, counts here
-    // as the user's.
-    if !ids.maps(file.gid) {
+    // First, since `made_gid` and an unmapped group of the user read as `OVERFLOW_ID` too.
+    if !surely_mapped(&ids.gid_ranges, file.gid) {
         return Some(UNGIVEABLE);
     }
-    (!ids.chown && !ids.is_in(file.gid)).then_some(NOT_IN_GROUP)
+    let given = file.gid == facts.made_gid || ids.chown || ids.is_in(file.gid);
+    (!given).then_some(NOT_IN_GROUP)
 }
 
 /// Whether the file at the canonical `path`, of metadata `original`, has other hard links.
@@ -574,17 +567,45 @@ fn owned_apart(_: &Metadata, _: &Metadata) -> Option<&'static str> {
 /// Gives `file` the group of `original`, since a new file takes the user's primary group, or the
 /// directory's under setgid, on a Linux `grpid` mount, or on BSD and macOS. The user may give it
 /// only a group they are in (EPERM otherwise), and a user namespace only a group it maps (EINVAL
-/// otherwise), so a file of such a group is left alone rather than handed over.
+/// otherwise), so a file of such a group, or of one that may be unmapped, is left alone rather than
+/// handed over.
 #[cfg(unix)]
 fn regroup(file: &File, made: &Metadata, original: &Metadata) -> io::Result<Option<&'static str>> {
     use std::os::unix::fs::MetadataExt;
-    if made.gid() == original.gid() {
+    give_group(file, made.gid(), original.gid(), Ids::read)
+}
+
+/// Gives `file`, made with the group `made`, the group `gid`, where `ids` reads who runs the check.
+#[cfg(unix)]
+fn give_group(file: &File, made: u32, gid: u32, ids: impl FnOnce() -> Option<Ids>) -> io::Result<Option<&'static str>> {
+    // First, since two unmapped groups read as the same gid, and since root of a namespace that maps
+    // `OVERFLOW_ID` may give that group, which may not be the one of the file.
+    if may_be_unmapped(gid, ids) {
+        return Ok(Some(UNGIVEABLE));
+    }
+    if made == gid {
         return Ok(None);
     }
-    match std::os::unix::fs::fchown(file, None, Some(original.gid())) {
+    match std::os::unix::fs::fchown(file, None, Some(gid)) {
         Ok(()) => Ok(None),
         Err(e) => ungiven(e),
     }
+}
+
+/// Whether `gid`, as `stat` gives it, may stand for a group the user namespace does not map. Any
+/// other than `OVERFLOW_ID` is taken for a real one, so `ids` is read for that one alone, and where
+/// `/proc` gives no ids it may be unmapped. Two unmapped groups pass for real: one that shows as
+/// another id, where `kernel.overflowgid` was changed, and one that an ID-mapped mount shows as
+/// `OVERFLOW_ID` by its own map, where the gid map of the process is whole.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn may_be_unmapped(gid: u32, ids: impl FnOnce() -> Option<Ids>) -> bool {
+    gid == OVERFLOW_ID && !ids().is_some_and(|ids| surely_mapped(&ids.gid_ranges, gid))
+}
+
+/// Only Linux has user namespaces: elsewhere 65534 is a group like any other.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn may_be_unmapped(_: u32, _: impl FnOnce() -> Option<Ids>) -> bool {
+    false
 }
 
 /// Why the rewrite is left alone when `fchown` failed with `e` because the group cannot be given,
@@ -828,7 +849,10 @@ mod tests {
         let ids = Ids::parse(STATUS, None, Some("         0          0 4294967295\n")).unwrap();
         let read = (ids.uid, ids.gid, ids.groups.clone(), ids.chown, ids.dac_override);
         assert_eq!(read, (1003, 2003, vec![10, 993, 2003], true, true));
-        assert!(ids.maps(0) && ids.maps(u32::MAX - 1) && !ids.maps(u32::MAX));
+        assert_eq!(
+            [0, u32::MAX - 1, u32::MAX].map(|gid| in_ranges(&ids.gid_ranges, gid)),
+            [true, true, false]
+        );
         let alone = STATUS.replace("10 993 2003 ", "").replace("0003\n", "0000\n");
         let ids = Ids::parse(&alone, None, None).unwrap();
         assert_eq!((ids.groups, ids.chown, ids.dac_override), (vec![], false, false));
@@ -850,7 +874,7 @@ mod tests {
     fn a_map_gives_the_ids_inside_the_namespace() {
         let ids = Ids::parse(STATUS, Some("0 1000 1\n"), Some("0 100000 65536\n")).unwrap();
         assert_eq!(
-            [0, 65_535, 65_536, 100_000].map(|gid| ids.maps(gid)),
+            [0, 65_535, 65_536, 100_000].map(|gid| in_ranges(&ids.gid_ranges, gid)),
             [true, true, false, false]
         );
         assert_eq!(
@@ -870,6 +894,16 @@ mod tests {
             dac_override,
             uid_ranges: vec![(0, 10_000)],
             gid_ranges: vec![(0, 10_000)],
+        }
+    }
+
+    /// The user of `user`, under a namespace mapping the first `count` ids.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn mapping(count: u64, chown: bool, dac_override: bool) -> Ids {
+        Ids {
+            uid_ranges: vec![(0, count)],
+            gid_ranges: vec![(0, count)],
+            ..user(chown, dac_override)
         }
     }
 
@@ -971,12 +1005,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_overflow_id_is_unmapped_unless_the_map_is_whole() {
-        let root = |count| Ids {
-            uid_ranges: vec![(0, count)],
-            gid_ranges: vec![(0, count)],
-            ..user(true, true)
-        };
-        let (partial, whole) = (root(65_536), root(u64::from(u32::MAX)));
+        let (partial, whole) = (mapping(65_536, true, true), mapping(u64::from(u32::MAX), true, true));
         let (owner, group) = (file(65_534, 1000, 0o644, 1), file(1000, 65_534, 0o444, 1));
         assert_eq!(
             [
@@ -1029,6 +1058,69 @@ mod tests {
         assert_eq!(
             [of(root(65_536, false)), of(root(u64::from(u32::MAX), false))],
             [denied, granted]
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_rewrite_is_not_given_a_group_that_may_be_unmapped() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = scratch("overflow-group");
+        let file = File::create(dir.join("x.py")).unwrap();
+        let own = file.metadata().unwrap().gid();
+        let give = |made, ids: Option<Ids>| give_group(&file, made, OVERFLOW_ID, || ids).unwrap();
+        let given = [
+            give(own, Some(mapping(65_536, true, false))),
+            give(OVERFLOW_ID, Some(mapping(65_536, true, false))),
+            give(OVERFLOW_ID, Some(mapping(1, true, false))),
+            give(own, None),
+            give(OVERFLOW_ID, None),
+            give(OVERFLOW_ID, Some(mapping(u64::from(u32::MAX), false, false))),
+        ];
+        let left = file.metadata().unwrap().gid();
+        let _ = std::fs::remove_dir_all(&dir);
+        let ungiveable = Some("belongs to a group the rewrite cannot be given");
+        assert_eq!(
+            given,
+            [ungiveable, ungiveable, ungiveable, ungiveable, ungiveable, None]
+        );
+        assert_eq!(left, own);
+        assert!(!may_be_unmapped(1000, || None));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_group_that_may_be_unmapped_is_left_out_of_the_diff() {
+        let whole = u64::from(u32::MAX);
+        let of = |ids: Ids, made_gid| {
+            let facts = Facts {
+                made_gid,
+                ..file(1000, OVERFLOW_ID, 0o644, 1)
+            };
+            refused(&ids, &facts)
+        };
+        let member = |count| Ids {
+            groups: vec![1000, OVERFLOW_ID],
+            ..mapping(count, false, false)
+        };
+        let ungiveable = Some("belongs to a group the rewrite cannot be given");
+        assert_eq!(
+            [
+                of(mapping(65_536, true, false), 1000),
+                of(member(65_536), 1000),
+                of(mapping(1, false, false), OVERFLOW_ID),
+                of(mapping(65_536, false, false), OVERFLOW_ID),
+            ],
+            [ungiveable; 4]
+        );
+        assert_eq!(
+            [
+                of(mapping(whole, true, false), 1000),
+                of(member(whole), 1000),
+                of(mapping(whole, false, false), OVERFLOW_ID),
+                of(mapping(whole, false, false), 1000),
+            ],
+            [None, None, None, Some("belongs to a group its owner is not in")]
         );
     }
 
