@@ -1,7 +1,15 @@
 # The custom fixture modules are wrong on purpose: a misspelled field name is how a test proves
-# that an unknown-field rule fires. The oracle baselines quote Odoo identifiers.
+# that an unknown-field rule fires, and the snapshots quote it. The oracle baselines quote Odoo
+# identifiers.
 [files]
-extend-exclude = ["crates/*/tests/fixtures/custom/", "tests/oracle/"]
+ignore-hidden = false
+extend-exclude = [
+    ".git",
+    "crates/*/src/snapshots/",
+    "crates/*/tests/fixtures/custom/",
+    "crates/*/tests/snapshots/",
+    "tests/oracle/",
+]
 
 # The spelling of a BaseModel method of Odoo 17.0.
 [default.extend-identifiers]
