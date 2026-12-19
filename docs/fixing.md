@@ -9,15 +9,17 @@ oscn check path/to/module --addons-path ~/repos/odoo/odoo --diff > fixes.patch
 patch -p1 < fixes.patch    # writes what --fix writes, with the exceptions below
 ```
 
-On Linux, `--diff` reads the ids, the groups and the capabilities of the user running it from
-`/proc`, and leaves out each file that `--fix` leaves alone unless only trying the write reveals
-the refusal; on a mount that sets the group or owner of a new file itself, as `grpid`, vfat, CIFS
-with `gid=` or WSL drvfs, it may also leave out a file that `--fix` writes. On macOS and
-the BSDs, where only `unsafe` code reaches the ids, and on Linux in a sandbox without `/proc`,
-`--diff` reads only the metadata of the file: it then shows a file that `--fix` leaves alone, as
-one of another user, and under root leaves out a read-only file that `--fix` writes. On Windows,
-`--fix` checks no owner or group, so `--diff` misses only a refusal that the write reveals, as from
-an ACL. [What is fixed](#what-is-fixed) lists the skips and where `--diff` misses them.
+On Linux, `--diff` reads the ids, the groups and the capabilities of the user running it, and the
+ids its user namespace maps, from `/proc`, and leaves out each file that `--fix` leaves alone unless
+only trying the write reveals the refusal. On a mount that sets the group or owner of a new file
+itself, as `grpid`, vfat, CIFS with `gid=` or WSL drvfs, it may also leave out a file that `--fix`
+writes, and in a user namespace that maps only some ids it may differ from `--fix` either way on a
+file or directory whose owner or group shows as 65534. On macOS and the BSDs, where only `unsafe`
+code reaches the ids, and on Linux in a sandbox without `/proc`, `--diff` reads only the metadata of
+the file: it then shows a file that `--fix` leaves alone, as one of another user, and under root
+leaves out a read-only file that `--fix` writes. On Windows, `--fix` checks no owner or group, so
+`--diff` misses only a refusal that the write reveals, as from an ACL.
+[What is fixed](#what-is-fixed) lists the skips and where `--diff` misses them.
 
 The diff names each file as the check reports it, relative to the current directory, so `patch
 -p1` applies it from that directory when every path checked is under it. The diff joins the
@@ -112,16 +114,23 @@ setgid directory does, any directory on BSD and macOS, and any directory of a Li
 `grpid`: when the user running the fix is not in it, or a user namespace, as in a rootless
 container, does not map it.
 
-`--diff` gives the same notice and leaves the file out of the diff when its text changed, which
-both find by comparing it with what the check read. On Linux it foresees the other skips without
-opening the file for write, from the mode, the owner and the group of the file and its directory,
-and from the ids, the groups and the capabilities of the user running it, which `/proc` gives. A
-refusal that only trying the write reveals, as from a read-only mount, an immutable file or a
-security module, leaves the file in the diff. So does a directory where the user cannot create a
-file, which `--fix` reports as an error. On a mount that sets the group or owner of a new file
-itself, `--diff` may leave out a file that `--fix` writes: on a `grpid` mount, one of the group of
-its directory that the user is not in; on vfat, CIFS with `uid=` or `gid=`, or WSL drvfs, one whose
-owner or group the mount gives.
+`--diff` leaves the file out of the diff and gives the same notice, except in the cases below.
+`--diff` and `--fix` both find a changed text by comparing it with what the check read. On Linux
+`--diff` foresees the other skips without opening the file for write, from the mode, the owner and
+the group of the file and its directory, and from the ids, the groups and the capabilities of the
+user running it and the ids its user namespace maps, which `/proc` gives. A refusal that only trying
+the write reveals, as from a read-only mount, an immutable file or a security module, leaves the
+file in the diff. So does a directory where the user cannot create a file, which `--fix` reports as
+an error. On a mount that sets the group or owner of a new file itself, `--diff` may leave out a
+file that `--fix` writes: on a `grpid` mount, one of the group of its directory that the user is not
+in; on vfat, CIFS with `uid=` or `gid=`, or WSL drvfs, one whose owner or group the mount gives.
+
+Where a user namespace maps only some ids, Linux shows each unmapped owner or group as 65534. To
+tell whether the user may write a file or its directory, `--diff` takes 65534 as unmapped and as no
+group of the user. Where it is an id the namespace maps, an unmapped group the user is in, or the
+user's own uid, as in a container running as `nobody` or under a bare `unshare -U`, `--diff` may give
+another notice than `--fix`, leave out a file that `--fix` writes, or show one that `--fix` leaves
+alone.
 
 On macOS and the BSDs, and on Linux where `/proc` gives no ids, `--diff` leaves a file out only
 when its mode lets no one write it or it has other hard links. It then also prints the rewrite of,

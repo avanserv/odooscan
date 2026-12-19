@@ -249,9 +249,9 @@ fn kept_unopened(path: &Path, original: &Metadata) -> io::Result<Option<&'static
 }
 
 /// Who runs the check, as Linux sees them when it checks a write and a `fchown`: the filesystem ids,
-/// the supplementary groups, the capabilities that bypass both checks, and the groups the user
-/// namespace maps. The standard library reads none of them, and the crates that do (`libc`, `nix`,
-/// `rustix`) call `geteuid` and `getgroups` through `unsafe`, so they come from `/proc`.
+/// the supplementary groups, the capabilities that bypass both checks, and the users and groups the
+/// user namespace maps. The standard library reads none of them, and the crates that do (`libc`,
+/// `nix`, `rustix`) call `geteuid` and `getgroups` through `unsafe`, so they come from `/proc`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 struct Ids {
     uid: u32,
@@ -259,38 +259,39 @@ struct Ids {
     groups: Vec<u32>,
     chown: bool,
     dac_override: bool,
-    /// The first gid and the count of each range that the user namespace maps.
-    mapped: Vec<(u64, u64)>,
+    /// The first id and the count of each range of uids that the user namespace maps.
+    uid_ranges: Vec<(u64, u64)>,
+    /// The same for the gids.
+    gid_ranges: Vec<(u64, u64)>,
 }
+
+/// The uid and gid that `stat` gives for an id the user namespace does not map, unless
+/// `/proc/sys/kernel/overflowuid` or `overflowgid` was changed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const OVERFLOW_ID: u32 = 65_534;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl Ids {
     /// The ids of this process, or `None` when `/proc` does not give them.
     fn read() -> Option<Self> {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        // A kernel built without user namespaces has no `gid_map`, and maps every group.
-        let gid_map = match std::fs::read_to_string("/proc/self/gid_map") {
-            Ok(map) => Some(map),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        Self::parse(&status, gid_map.as_deref())
+        let (uid_map, gid_map) = (id_map("/proc/self/uid_map").ok()?, id_map("/proc/self/gid_map").ok()?);
+        Self::parse(&status, uid_map.as_deref(), gid_map.as_deref())
     }
 
-    /// The ids `status` and `gid_map` give, in the formats of `/proc/self/status` and
-    /// `/proc/self/gid_map`, or `None` when a line is missing or malformed.
-    fn parse(status: &str, gid_map: Option<&str>) -> Option<Self> {
-        // The fourth id of `Uid:` and `Gid:` is the one the kernel checks file access against.
-        let fs_id = |key| field(status, key)?.split_whitespace().nth(3)?.parse().ok();
+    /// The ids `status`, `uid_map` and `gid_map` give, in the formats of the files of those names in
+    /// `/proc/self`, or `None` when a line is missing or malformed.
+    fn parse(status: &str, uid_map: Option<&str>, gid_map: Option<&str>) -> Option<Self> {
         let caps = u64::from_str_radix(field(status, "CapEff")?.trim(), 16).ok()?;
         Some(Self {
-            uid: fs_id("Uid")?,
-            gid: fs_id("Gid")?,
+            uid: fs_id(status, "Uid")?,
+            gid: fs_id(status, "Gid")?,
             groups: groups(field(status, "Groups")?)?,
             // Bits 0 and 1 of the effective set: CAP_CHOWN and CAP_DAC_OVERRIDE.
             chown: caps & 1 != 0,
             dac_override: caps & 2 != 0,
-            mapped: mapped(gid_map)?,
+            uid_ranges: mapped(uid_map)?,
+            gid_ranges: mapped(gid_map)?,
         })
     }
 
@@ -299,23 +300,27 @@ impl Ids {
     }
 
     fn maps(&self, gid: u32) -> bool {
-        let gid = u64::from(gid);
-        self.mapped
-            .iter()
-            .any(|&(first, count)| (first..first + count).contains(&gid))
+        in_ranges(&self.gid_ranges, gid)
     }
 
     /// Whether the mode of `of` grants the user every one of `bits` (`0o2` write, `0o1` search) in
-    /// the class they fall in, or CAP_DAC_OVERRIDE bypasses the check, as it does for both.
+    /// the class they fall in, or CAP_DAC_OVERRIDE bypasses the check, as it does for both. Linux
+    /// honours the capability only over a file whose owner and group are both mapped.
     fn may(&self, of: Owned, bits: u32) -> bool {
+        let group_mapped = surely_mapped(&self.gid_ranges, of.gid);
+        // The user's own unmapped ids read as `OVERFLOW_ID` too. As a group it is likelier foreign,
+        // so it is none of the user's, who loses the bits of one they are in, unmapped or the
+        // namespace's own 65534. As the user's uid, it gives them the owner bits of every unmapped
+        // owner's file.
         let shift = if of.uid == self.uid {
             6
-        } else if self.is_in(of.gid) {
+        } else if group_mapped && self.is_in(of.gid) {
             3
         } else {
             0
         };
-        self.dac_override || (of.mode >> shift) & bits == bits
+        let overrides = self.dac_override && group_mapped && surely_mapped(&self.uid_ranges, of.uid);
+        overrides || (of.mode >> shift) & bits == bits
     }
 
     /// What `refused` says of the file at the canonical `path`, whose directory takes the rewrite.
@@ -347,28 +352,64 @@ fn field<'s>(status: &'s str, key: &str) -> Option<&'s str> {
     status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
 }
 
+/// The fourth id on the `Uid:` or `Gid:` line of `status`, the one the kernel checks file access
+/// against.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn fs_id(status: &str, key: &str) -> Option<u32> {
+    field(status, key)?.split_whitespace().nth(3)?.parse().ok()
+}
+
 /// The gids of the value of a `Groups:` line, which is empty for a user in no supplementary group.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn groups(line: &str) -> Option<Vec<u32>> {
     line.split_whitespace().map(|g| g.parse().ok()).collect()
 }
 
-/// The ranges `gid_map` maps, every gid when there is none.
+/// The text of the `uid_map` or `gid_map` at `path`, or `None` when there is none, as under a kernel
+/// built without user namespaces, which maps every id.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn mapped(gid_map: Option<&str>) -> Option<Vec<(u64, u64)>> {
-    match gid_map {
+fn id_map(path: &str) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(map) => Ok(Some(map)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The ranges that the `uid_map` or `gid_map` in `text` maps, or every id when there is none.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn mapped(text: Option<&str>) -> Option<Vec<(u64, u64)>> {
+    match text {
         None => Some(vec![(0, 1 << 32)]),
         Some(map) => map.lines().map(range).collect(),
     }
 }
 
-/// The first gid and the count of an `inside outside count` line of `gid_map`.
+/// The first inside id and the count of an `inside outside count` line of `uid_map` or `gid_map`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn range(line: &str) -> Option<(u64, u64)> {
     let mut ids = line.split_whitespace().map(str::parse::<u64>);
     let first = ids.next()?.ok()?;
     ids.next()?.ok()?;
     Some((first, ids.next()?.ok()?))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn in_ranges(ranges: &[(u64, u64)], id: u32) -> bool {
+    let id = u64::from(id);
+    ranges
+        .iter()
+        .any(|&(first, count)| (first..first + count).contains(&id))
+}
+
+/// Whether `id`, as `stat` gives it, is surely one that `ranges` maps. The usual rootless map of
+/// 65536 ids holds `OVERFLOW_ID`, which `stat` then gives both for the namespace's own `nobody` and
+/// for every unmapped id. It is taken for an unmapped one, the likelier of the two, unless the map
+/// leaves no id out. For the real one, `may` denies root, or a member, a write that Linux allows.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn surely_mapped(ranges: &[(u64, u64)], id: u32) -> bool {
+    let whole = || ranges.iter().map(|&(_, count)| count).sum::<u64>() >= u64::from(u32::MAX);
+    in_ranges(ranges, id) && (id != OVERFLOW_ID || whole())
 }
 
 /// Off Linux, `--diff` keeps to the metadata: macOS has no `/proc`, the ids FreeBSD's `linprocfs`
@@ -430,6 +471,10 @@ fn refused(ids: &Ids, facts: &Facts) -> Option<&'static str> {
     if file.gid == facts.made_gid {
         return None;
     }
+    // Not `surely_mapped`: `--fix` gives the rewrite the gid that `stat` shows, and Linux takes
+    // `OVERFLOW_ID` from CAP_CHOWN where the map holds it, even if the group of the file is unmapped.
+    // Without CAP_CHOWN, an unmapped supplementary group, which reads as `OVERFLOW_ID`, counts here
+    // as the user's.
     if !ids.maps(file.gid) {
         return Some(UNGIVEABLE);
     }
@@ -780,17 +825,41 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_filesystem_ids_groups_capabilities_and_mapped_groups_are_parsed() {
-        let ids = Ids::parse(STATUS, Some("         0          0 4294967295\n")).unwrap();
+        let ids = Ids::parse(STATUS, None, Some("         0          0 4294967295\n")).unwrap();
         let read = (ids.uid, ids.gid, ids.groups.clone(), ids.chown, ids.dac_override);
         assert_eq!(read, (1003, 2003, vec![10, 993, 2003], true, true));
         assert!(ids.maps(0) && ids.maps(u32::MAX - 1) && !ids.maps(u32::MAX));
         let alone = STATUS.replace("10 993 2003 ", "").replace("0003\n", "0000\n");
-        let ids = Ids::parse(&alone, None).unwrap();
+        let ids = Ids::parse(&alone, None, None).unwrap();
         assert_eq!((ids.groups, ids.chown, ids.dac_override), (vec![], false, false));
-        assert!(Ids::parse(&STATUS.replace("Uid:", "Uids:"), None).is_none());
+        assert!(Ids::parse(&STATUS.replace("Uid:", "Uids:"), None, None).is_none());
     }
 
-    /// A user 1000 of group 1000, in group 20 too, under a namespace mapping gids 0 to 9999.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn each_capability_is_read_from_its_own_bit() {
+        let caps = |set: &str| {
+            let ids = Ids::parse(&STATUS.replace("0003\n", set), None, None).unwrap();
+            (ids.chown, ids.dac_override)
+        };
+        assert_eq!((caps("0001\n"), caps("0002\n")), ((true, false), (false, true)));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_map_gives_the_ids_inside_the_namespace() {
+        let ids = Ids::parse(STATUS, Some("0 1000 1\n"), Some("0 100000 65536\n")).unwrap();
+        assert_eq!(
+            [0, 65_535, 65_536, 100_000].map(|gid| ids.maps(gid)),
+            [true, true, false, false]
+        );
+        assert_eq!(
+            [0, 1, 1000].map(|uid| in_ranges(&ids.uid_ranges, uid)),
+            [true, false, false]
+        );
+    }
+
+    /// A user 1000 of group 1000, in group 20 too, under a namespace mapping ids 0 to 9999.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn user(chown: bool, dac_override: bool) -> Ids {
         Ids {
@@ -799,7 +868,8 @@ mod tests {
             groups: vec![20, 1000],
             chown,
             dac_override,
-            mapped: vec![(0, 10_000)],
+            uid_ranges: vec![(0, 10_000)],
+            gid_ranges: vec![(0, 10_000)],
         }
     }
 
@@ -845,6 +915,123 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn root_in_a_namespace_overrides_no_mode_of_an_unmapped_owner_or_group() {
+        let root = user(true, true);
+        let in_unmapped_dir = Facts {
+            dir: Owned {
+                uid: 20_000,
+                gid: 1000,
+                mode: 0o40755,
+            },
+            ..file(0, 0, 0o666, 1)
+        };
+        assert_eq!(
+            [
+                refused(&root, &file(20_000, 1000, 0o644, 1)),
+                refused(&root, &file(20_000, 1000, 0o666, 1)),
+                refused(&root, &file(0, 0, 0o644, 1)),
+                refused(&root, &file(1000, 1000, 0o444, 1)),
+                refused(&root, &file(1000, 20_000, 0o444, 1)),
+                refused(&root, &in_unmapped_dir),
+            ],
+            [
+                Some("is not writable"),
+                Some("belongs to another user"),
+                Some("belongs to another user"),
+                None,
+                Some("is not writable"),
+                None,
+            ]
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_owner_is_checked_against_the_uid_map_and_the_group_against_the_gid_map() {
+        let root = Ids {
+            uid: 0,
+            gid: 0,
+            uid_ranges: vec![(0, 65_536)],
+            gid_ranges: vec![(0, 1)],
+            ..user(true, true)
+        };
+        let owned = |uid, mode| Owned { uid, gid: 0, mode };
+        let facts = Facts {
+            file: owned(5, 0o100_644),
+            links: 1,
+            dir: owned(0, 0o40755),
+            made_gid: 0,
+        };
+        assert_eq!(refused(&root, &facts), Some("belongs to another user"));
+    }
+
+    /// `stat` gives 65534 for an unmapped id, and a map of 65536 ids holds a 65534 of its own.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_overflow_id_is_unmapped_unless_the_map_is_whole() {
+        let root = |count| Ids {
+            uid_ranges: vec![(0, count)],
+            gid_ranges: vec![(0, count)],
+            ..user(true, true)
+        };
+        let (partial, whole) = (root(65_536), root(u64::from(u32::MAX)));
+        let (owner, group) = (file(65_534, 1000, 0o644, 1), file(1000, 65_534, 0o444, 1));
+        assert_eq!(
+            [
+                refused(&partial, &owner),
+                refused(&whole, &owner),
+                refused(&partial, &group),
+                refused(&whole, &group),
+            ],
+            [
+                Some("is not writable"),
+                Some("belongs to another user"),
+                Some("is not writable"),
+                None,
+            ]
+        );
+    }
+
+    /// Root of `unshare -r`, whose supplementary groups are unmapped, weighing a file and a directory
+    /// of another unmapped owner and group. Only a map that leaves no id out makes 65534 its group.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn an_unmapped_group_is_not_taken_for_one_of_the_user() {
+        let root = |count, dac_override| Ids {
+            uid: 0,
+            gid: 0,
+            groups: vec![65_534, 65_534, 0],
+            chown: true,
+            dac_override,
+            uid_ranges: vec![(0, count)],
+            gid_ranges: vec![(0, count)],
+        };
+        let owned = |id, mode| Owned { uid: id, gid: id, mode };
+        let foreign = |mode, dir| Facts {
+            file: owned(65_534, mode),
+            links: 1,
+            dir,
+            made_gid: 0,
+        };
+        let (in_own, in_foreign) = (
+            foreign(0o664, owned(0, 0o40755)),
+            foreign(0o666, owned(65_534, 0o40775)),
+        );
+        let of = |ids: Ids| [refused(&ids, &in_own), refused(&ids, &in_foreign)];
+        let (denied, granted) = (
+            [Some("is not writable"), None],
+            [Some("belongs to another user"), Some("belongs to another user")],
+        );
+        assert_eq!([of(root(1, true)), of(root(65_536, true))], [denied, denied]);
+        // Without the capability, only the group can grant the write.
+        assert_eq!(
+            [of(root(65_536, false)), of(root(u64::from(u32::MAX), false))],
+            [denied, granted]
+        );
+    }
+
     /// `--fix` fails on a directory it cannot create the rewrite in before it weighs the owner.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
@@ -885,7 +1072,8 @@ mod tests {
             groups: vec![],
             chown: false,
             dac_override: false,
-            mapped: vec![(0, 1 << 32)],
+            uid_ranges: vec![(0, 1 << 32)],
+            gid_ranges: vec![(0, 1 << 32)],
         };
         let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits)).unwrap();
         // A directory made under a setgid one is setgid already.
